@@ -12,15 +12,17 @@ import {
   migrationsLedgerPath,
   migrationsLockPath,
   migrationsSummary,
+  pruneBackupsUnderLock,
   readMigrationsHold,
   readMigrationsLedger,
   restoreRequestPath,
   runBootMigrations,
   runMigrations,
   staleLockReason,
+  startDailyBackupPrune,
   trainAtOrBelow,
 } from '../server/migrations.js';
-import { backupDataDir, listBackups, pruneBackups } from '../server/backup.js';
+import { backupDataDir, listBackups, pinBackup, pruneBackups, restoreBackup } from '../server/backup.js';
 import { bootCms, fakeHub, waitFor } from './_cms-boot.js';
 
 const quiet = { error() {}, warn() {}, log() {} };
@@ -509,6 +511,114 @@ test('cms-backup CLI: list, create, request-restore (applied at the next boot), 
     assert.equal(readFileSync(path.join(root, 'cms', 'products.json'), 'utf8'), '[{"id":"p1","name":"Genser"}]');
     assert.equal(run(['prune', '--data', root], log), 0);
     assert.equal(run(['list', '--data', path.join(root, 'missing')], log), 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+
+test('every boot prunes expired backups whatever its outcome, and so does the daily tick', () => {
+  const root = site();
+  try {
+    const keep = backupDataDir(root, 'pinned', { now: new Date(NOW - 40 * DAY) });
+    pinBackup(root, keep.id, { reason: 'test', now: new Date(NOW - 40 * DAY) });
+    const old = backupDataDir(root, 'old', { now: new Date(NOW - 31 * DAY) });
+    const recent = backupDataDir(root, 'recent', { now: new Date(NOW - 2 * DAY) });
+    // Nothing pending: the 31-day-old set still goes, without any new backup being taken.
+    const none = runBootMigrations({ dataPath: root, version: '2.3.0', migrations: [], now: NOW, log: quiet });
+    assert.equal(none.status, 'none');
+    assert.deepEqual(none.pruned, [old.id]);
+    assert.deepEqual(listBackups(root).map((s) => s.id).sort(), [keep.id, recent.id].sort(), 'the pinned set stays');
+
+    // Held after a restore: still pruned.
+    const held = counter('t-held');
+    mkdirSync(cmsStateDir(root), { recursive: true });
+    writeFileSync(migrationsHoldPath(root), JSON.stringify({ version: '2.3.0', at: new Date(NOW).toISOString() }));
+    const heldBoot = runBootMigrations({ dataPath: root, version: '2.3.0', migrations: [held], now: NOW + 29 * DAY, log: quiet });
+    assert.equal(heldBoot.status, 'held');
+    assert.deepEqual(heldBoot.pruned, [recent.id]);
+    assert.equal(held.calls, 0);
+    rmSync(migrationsHoldPath(root));
+
+    // A broken registry (boot fails before the lock) still prunes.
+    const another = backupDataDir(root, 'another', { now: new Date(NOW) });
+    const broken = runBootMigrations({ dataPath: root, version: '2.3.0', migrations: [counter('dup'), counter('dup')], now: NOW + 31 * DAY, log: quiet });
+    assert.equal(broken.status, 'failed');
+    assert.ok(!listBackups(root).some((s) => s.id === another.id), 'expired even though the boot failed');
+
+    // The daily tick, with an injected clock and timer.
+    const later = backupDataDir(root, 'later', { now: new Date(NOW + 40 * DAY) });
+    const timers = [];
+    let clockNow = NOW + 41 * DAY;
+    const daily = startDailyBackupPrune({
+      dataPath: root, log: quiet, clock: () => clockNow,
+      every: (fn, ms) => { timers.push({ fn, ms }); return { unref() { timers.unrefd = true; } }; },
+      cancel: () => { timers.cancelled = true; },
+    });
+    assert.deepEqual([timers.length, timers[0].ms, timers.unrefd], [1, 24 * 60 * 60 * 1000, true]);
+    assert.deepEqual(timers[0].fn(), { status: 'ok', removed: [] }, 'nothing has expired yet');
+    clockNow = NOW + 71 * DAY;
+    writeLock(root, { pid: process.ppid, host: hostname(), at: new Date().toISOString() });
+    assert.deepEqual(timers[0].fn(), { status: 'locked', removed: [] }, 'a day whose prune finds a live lock waits for the next one');
+    assert.ok(listBackups(root).some((s) => s.id === later.id));
+    rmSync(migrationsLockPath(root));
+    assert.deepEqual(timers[0].fn(), { status: 'ok', removed: [later.id] });
+    assert.deepEqual(listBackups(root).map((s) => s.id), [keep.id], 'only the pinned set is left');
+    assert.ok(!existsSync(migrationsLockPath(root)), 'the tick releases the lock');
+    daily.stop();
+    assert.equal(timers.cancelled, true);
+    assert.deepEqual(pruneBackupsUnderLock(root, { now: NOW + 100 * DAY, log: quiet }), { status: 'ok', removed: [] });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a restore removes data files made after the set, so the fixed migration runs on a clean folder', () => {
+  const root = site();
+  try {
+    // Creates features.json once (the data-exists rule: an existing file is left alone).
+    const writeFeatures = (welcome) => (ctx) => {
+      if (ctx.readJson('features.json', null)) return { changed: 0 };
+      ctx.writeJson('features.json', { email: { welcome } });
+      return { changed: 1 };
+    };
+    const bad = counter('2.3.0-features-json', '2.3.0', writeFeatures(true));
+    const first = runMigrations({ dataPath: root, version: '2.3.0', migrations: [bad], now: NOW, log: quiet });
+    assert.equal(first.status, 'ok');
+    assert.deepEqual(JSON.parse(readFileSync(path.join(root, 'cms', 'features.json'), 'utf8')), { email: { welcome: true } }, 'the bad migration wrote the wrong default');
+    writeFileSync(path.join(root, 'cms', 'shop', 'carts.json'), '[]');
+    writeFileSync(path.join(root, 'cms', 'admin.json'), '{"passwordHash":"rotated"}');
+    writeFileSync(restoreRequestPath(root), JSON.stringify({ backupId: first.backup, requestedBy: 'developer', reason: 'wrong features.json' }));
+    const boot = runBootMigrations({ dataPath: root, version: '2.3.0', migrations: [bad], now: NOW + 60000, log: quiet });
+    assert.equal(boot.restore.status, 'ok');
+    assert.deepEqual(boot.restore.removed, ['features.json', 'shop/carts.json']);
+    assert.deepEqual(boot.restore.skipped, ['admin.json'], 'a sign-in store made after the set is left alone');
+    assert.ok(!existsSync(path.join(root, 'cms', 'features.json')), 'the bad migration output is gone');
+    assert.equal(readFileSync(path.join(root, 'cms', 'admin.json'), 'utf8'), '{"passwordHash":"rotated"}');
+    const safety = listBackups(root).find((s) => s.id === boot.restore.safety);
+    assert.ok(safety.files.includes('features.json') && safety.files.includes('shop/carts.json'), 'the pre-restore set keeps the removed files');
+    assert.deepEqual(readMigrationsLedger(root).runs.at(-1).removed, ['features.json', 'shop/carts.json'], 'the ledger records the removal');
+    assert.equal(boot.status, 'held');
+
+    const fixed = counter('2.3.0-features-json', '2.3.0', writeFeatures(false));
+    const forward = runMigrations({ dataPath: root, version: '2.3.1', migrations: [fixed], now: NOW + 120000, log: quiet });
+    assert.equal(forward.status, 'ok');
+    assert.deepEqual(forward.ran, ['2.3.0-features-json']);
+    assert.deepEqual(JSON.parse(readFileSync(path.join(root, 'cms', 'features.json'), 'utf8')), { email: { welcome: false } }, 'the fixed migration wrote its content');
+
+    writeFileSync(restoreRequestPath(root), JSON.stringify({ backupId: first.backup, includeAuth: true, holdMigrations: false }));
+    const withAuth = applyRestoreRequest(root, { now: NOW + 180000, log: quiet, version: '2.3.1' });
+    assert.deepEqual(withAuth.removed, ['admin.json', 'features.json'], 'with includeAuth, sign-in stores made after the set go too');
+
+    // A set whose manifest lost its file list is refused before anything changes.
+    const set = backupDataDir(root, 'no-list', { now: new Date(NOW + 240000) });
+    const manifest = JSON.parse(readFileSync(path.join(set.dir, 'manifest.json'), 'utf8'));
+    delete manifest.files;
+    writeFileSync(path.join(set.dir, 'manifest.json'), JSON.stringify(manifest));
+    const before = readdirSync(path.join(root, 'cms')).sort();
+    assert.throws(() => restoreBackup(root, set.id), /no file list/);
+    assert.deepEqual(readdirSync(path.join(root, 'cms')).sort(), before);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

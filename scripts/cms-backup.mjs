@@ -10,7 +10,8 @@
  *   node scripts/cms-backup.mjs release-hold --data <dataPath>
  *   node scripts/cms-backup.mjs prune --data <dataPath>
  *
- * Restores leave admin and user credentials, sessions, one-time tokens, SSO nonces and audit logs
+ * A restore copies the set back and removes data files the set does not have (made after it);
+ * the replaced data is kept as a pre-restore set. Restores leave admin and user credentials, sessions, one-time tokens, SSO nonces and audit logs
  * as they are unless --include-auth is given (RESTORE_SKIPPED_BY_DEFAULT in server/backup.js).
  */
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
@@ -57,6 +58,7 @@ export function run(argv, log = console.log) {
     const result = restoreBackup(data, set.id, { includeAuth: f['include-auth'] === true });
     const reverted = revertMigrationsSince(data, set.createdAt, { backupId: set.id });
     log(`Restored ${result.restored.length} files from ${set.id}. The replaced data is in ${result.safety}.`);
+    if (result.removed.length) log(`Removed files made after the set: ${result.removed.join(', ')} (kept in ${result.safety}).`);
     if (result.skipped.length) log(`Left as they are (sign-in, sessions, audit): ${result.skipped.join(', ')}. Pass --include-auth to restore them too.`);
     if (reverted.length) log(`Migrations that will run again at the next start of a version that has them: ${reverted.join(', ')}.`);
     return 0;

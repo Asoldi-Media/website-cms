@@ -41,7 +41,7 @@ import { clearInitialAdminFile, initialAdminCredentials, readInitialAdminFile, r
 import { createTokenSigner, LOCAL_TOKEN_MS, LOGIN_TOKEN_MS } from './admin-token.js';
 import { createLoginLimiter, clientAddressMode, clientIp, guardLogin, readLoginBody } from './login-limiter.js';
 import { publicConfig, readPackageBuild } from './public-config.js';
-import { MIGRATIONS, migrationsSummary, runBootMigrations } from './migrations.js';
+import { MIGRATIONS, migrationsSummary, runBootMigrations, startDailyBackupPrune } from './migrations.js';
 import { applyFieldMap, errorMessageFor, formsRuntimeScript, looksLikeBot, publicSubmission, safeReturnPath, successMessageFor, wantsJson, } from './forms.js';
 export { resolveCmsDataPath } from './data-path.js';
 export { loadSiteSeed, normalizeSiteSeed } from './site-seed.js';
@@ -97,6 +97,8 @@ function withPackageVersion(data) {
         packageVersion: PACKAGE_VERSION,
     };
 }
+/** Data folders whose daily backup prune runs in this process (one timer each). */
+const dailyPruneStarted = new Set();
 /** CMS router. Pass hubUrl, siteKey, and optional dataPath, siteSeed, siteSeedPath, publicPath, adminSecret (else env or the private data folder). `migrations` replaces the migration registry (tests only). */
 export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: siteSeedInput, siteSeedPath, publicPath, adminSecret: adminSecretOption, migrations: migrationsOption = MIGRATIONS, } = {}) {
     const resolvedDataPath = resolveCmsDataPath({ dataPath, siteKey });
@@ -126,6 +128,11 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         migrations: migrationsOption,
         onUpdate: (result) => { bootMigrations = result; },
     });
+    // Boot pruned expired backups; a long-running site also prunes once a day (backups expire after 30 days).
+    if (!dailyPruneStarted.has(resolvedDataPath)) {
+        dailyPruneStarted.add(resolvedDataPath);
+        startDailyBackupPrune({ dataPath: resolvedDataPath });
+    }
     seedTestBlogPosts(store, resolvedDataPath);
     startLocalBlogScheduler({
         store,

@@ -23,14 +23,19 @@
  * developer, see docs/rollback.md) is applied under the same lock, before migrations. Migrations
  * that finished after the restored set was made are marked 'reverted' (they run again), and are
  * held while the version that applied the restore runs (migrations-hold.json; another version, or
- * deleting the file, releases the hold).
+ * deleting the file, releases the hold). A restore also removes data files made after the set
+ * (backup.js), so a migration that created a damaged file runs again on a clean folder.
+ *
+ * Expired backup sets are pruned at every boot that gets the lock (whatever the outcome) and once
+ * a day (startDailyBackupPrune, under the same lock), so copies of personal data expire within
+ * 30 days even when no new backup is taken.
  */
 import { closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'fs';
 import { randomBytes } from 'crypto';
 import { hostname } from 'os';
 import { join } from 'path';
 import { removeStaleTemps, writeJsonAtomic } from './atomic-write.js';
-import { backupDataDir, listBackups, pinBackup, releaseBackupPin, restoreBackup } from './backup.js';
+import { BACKUP_MAX_SETS, backupDataDir, listBackups, pinBackup, pruneBackups, releaseBackupPin, restoreBackup } from './backup.js';
 
 const LEDGER_VERSION = 1;
 const LOCK_STALE_MS = 10 * 60 * 1000;
@@ -349,8 +354,8 @@ export function applyRestoreRequest(dataPath, { now = Date.now(), log = console,
             mkdirSync(cmsStateDir(dataPath), { recursive: true });
             writeJsonAtomic(migrationsHoldPath(dataPath), held);
         }
-        result = { at, action: 'restore', backupId, restored: restored.restored, skipped: restored.skipped, safety: restored.safety, reverted, held: held ? held.version : null, status: 'ok' };
-        log.warn?.(`[cms] Restored backup ${backupId} (${restored.restored.length} files). Safety copy: ${restored.safety}.${reverted.length ? ` Migrations to run again: ${reverted.join(', ')}${held ? ` (held while ${held.version} runs)` : ''}.` : ''}`);
+        result = { at, action: 'restore', backupId, restored: restored.restored, removed: restored.removed, skipped: restored.skipped, safety: restored.safety, reverted, held: held ? held.version : null, status: 'ok' };
+        log.warn?.(`[cms] Restored backup ${backupId} (${restored.restored.length} files${restored.removed.length ? `, removed ${restored.removed.length} made after it` : ''}). Safety copy: ${restored.safety}.${reverted.length ? ` Migrations to run again: ${reverted.join(', ')}${held ? ` (held while ${held.version} runs)` : ''}.` : ''}`);
     }
     catch (error) {
         result = { at, action: 'restore', backupId, status: 'failed', error: String(error?.message || error) };
@@ -372,8 +377,12 @@ export function applyRestoreRequest(dataPath, { now = Date.now(), log = console,
  * @param {number} [options.now] clock for tests
  * @param {object} [options.log] console-like logger
  * @param {number} [options.lockWaitMs] how long to wait for another process's lock (default 0)
- * @param {Function} [options.beforeRun] called once the lock is held, before the ledger is read (boot applies a restore request here)
- * @returns {{status: 'ok'|'failed'|'locked'|'held'|'none', ran: string[], failed: string|null, backup: string|null, pending: string[], reusedBackup?: boolean, holder?: object, hold?: object}}
+ * @param {Function} [options.beforeRun] called once the lock is held, before the ledger is read (boot applies a restore request here); a truthy return means data was restored
+ * @returns {{status: 'ok'|'failed'|'locked'|'held'|'none', ran: string[], failed: string|null, backup: string|null, pending: string[], reusedBackup?: boolean, holder?: object, hold?: object, pruned?: string[]}}
+ *
+ * Expired backup sets are pruned on every run that gets the lock, whatever its outcome (after a
+ * restore request, which may need an old set), so they expire on time even when no new backup is
+ * taken; `pruned` lists them when there were any.
  */
 export function runMigrations({ dataPath, version, migrations = MIGRATIONS, now = Date.now(), log = console, lockWaitMs = 0, beforeRun = null } = {}) {
     if (!dataPath)
@@ -387,7 +396,10 @@ export function runMigrations({ dataPath, version, migrations = MIGRATIONS, now 
         return { status: waiting ? 'locked' : 'none', ran: [], failed: null, backup: null, pending, holder: lock.holder };
     }
     try {
-        beforeRun?.();
+        const restoredNow = beforeRun?.();
+        // A restore keeps one set more (its safety copy), as restoreBackup does.
+        const pruned = pruneQuietly(dataPath, { now, log, maxSets: restoredNow ? BACKUP_MAX_SETS + 1 : BACKUP_MAX_SETS });
+        const done = (result) => (pruned.length ? { ...result, pruned } : result);
         const ledger = readMigrationsLedger(dataPath);
         const pending = pendingMigrations(ledger, version, migrations);
         const hold = readMigrationsHold(dataPath);
@@ -397,10 +409,10 @@ export function runMigrations({ dataPath, version, migrations = MIGRATIONS, now 
         }
         else if (hold && pending.length) {
             log.warn?.(`[cms] Migrations are held for ${hold.version} after a restore (${migrationsHoldPath(dataPath)}); pending: ${pending.map((m) => m.id).join(', ')}.`);
-            return { status: 'held', ran: [], failed: null, backup: null, pending: pending.map((m) => m.id), hold };
+            return done({ status: 'held', ran: [], failed: null, backup: null, pending: pending.map((m) => m.id), hold });
         }
         if (!pending.length)
-            return { status: 'none', ran: [], failed: null, backup: null, pending: [] };
+            return done({ status: 'none', ran: [], failed: null, backup: null, pending: [] });
         const iso = new Date(now).toISOString();
         // One backup per pending set, before its first attempt; retries reuse it (pinned, see backup.js).
         let backup = null;
@@ -456,11 +468,64 @@ export function runMigrations({ dataPath, version, migrations = MIGRATIONS, now 
         }
         ledger.runs = [...ledger.runs, { at: iso, version, backup, reusedBackup, ran, failed }].slice(-MAX_RUNS);
         writeJsonAtomic(migrationsLedgerPath(dataPath), ledger);
-        return { status: failed ? 'failed' : 'ok', ran, failed, backup, reusedBackup, pending: failed ? pendingMigrations(ledger, version, migrations).map((m) => m.id) : [] };
+        return done({ status: failed ? 'failed' : 'ok', ran, failed, backup, reusedBackup, pending: failed ? pendingMigrations(ledger, version, migrations).map((m) => m.id) : [] });
     }
     finally {
         lock.release();
     }
+}
+
+/** pruneBackups that logs instead of throwing (a set that cannot be removed now is tried again later). */
+function pruneQuietly(dataPath, { now = Date.now(), log = console, maxSets = BACKUP_MAX_SETS } = {}) {
+    try {
+        const removed = pruneBackups(dataPath, { now: new Date(now), maxSets });
+        if (removed.length)
+            log.log?.(`[cms] Removed expired backups: ${removed.join(', ')}.`);
+        return removed;
+    }
+    catch (error) {
+        log.warn?.(`[cms] Could not prune backups: ${error?.message || error}`);
+        return [];
+    }
+}
+
+/**
+ * Prune expired backup sets under the migration lock, so a prune never removes a set that a
+ * restore in another process is reading. Returns { status: 'ok'|'locked', removed }.
+ */
+export function pruneBackupsUnderLock(dataPath, { now = Date.now(), log = console } = {}) {
+    // The lock is judged by the real clock; `now` only decides which sets have expired.
+    const lock = takeLock(dataPath, { now: Date.now(), waitMs: 0, log });
+    if (!lock.release)
+        return { status: 'locked', removed: [] };
+    try {
+        return { status: 'ok', removed: pruneQuietly(dataPath, { now, log }) };
+    }
+    finally {
+        lock.release();
+    }
+}
+
+export const BACKUP_PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Prune expired backups once a day from an unref'd timer (a long-running site may take no new
+ * backup for months). A day whose prune finds the lock held simply waits for the next one.
+ * Returns { tick, stop }; `clock` and `every` are for tests.
+ */
+export function startDailyBackupPrune({ dataPath, log = console, intervalMs = BACKUP_PRUNE_INTERVAL_MS, clock = () => Date.now(), every = setInterval, cancel = clearInterval } = {}) {
+    const tick = () => {
+        try {
+            return pruneBackupsUnderLock(dataPath, { now: clock(), log });
+        }
+        catch (error) {
+            log.warn?.(`[cms] Daily backup prune failed: ${error?.message || error}`);
+            return { status: 'failed', removed: [] };
+        }
+    };
+    const timer = every(tick, intervalMs);
+    timer?.unref?.();
+    return { tick, stop: () => cancel(timer) };
 }
 
 function defaultSchedule(fn, ms) {
@@ -482,8 +547,10 @@ export function runBootMigrations({ dataPath, version, migrations = MIGRATIONS, 
     let restore = null;
     // The restore runs under the migration lock, so it never overlaps another process's migration.
     const beforeRun = () => {
-        if (!restore)
-            restore = applyRestoreRequest(dataPath, { now, log, version });
+        if (restore)
+            return false;
+        restore = applyRestoreRequest(dataPath, { now, log, version });
+        return restore?.status === 'ok';
     };
     try {
         const first = runMigrations({ dataPath, version, migrations, now, log, lockWaitMs, beforeRun });
@@ -511,6 +578,11 @@ export function runBootMigrations({ dataPath, version, migrations = MIGRATIONS, 
     }
     catch (error) {
         log.error?.(`[cms] Migrations could not run: ${error?.message || error}`);
+        // Expired backups still go, so a broken registry does not keep personal data past its 30 days.
+        try {
+            pruneBackupsUnderLock(dataPath, { now, log });
+        }
+        catch { /* logged by the next prune */ }
         return { status: 'failed', ran: [], failed: 'boot', backup: null, pending: [], restore, error: String(error?.message || error) };
     }
 }

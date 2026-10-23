@@ -10,9 +10,14 @@
  * migrations pin the copy taken before their first attempt until they succeed, and then for
  * 30 more days, so repeated failing boots never prune away the only copy of the original data.
  *
- * A restore leaves sign-in, session and audit stores (RESTORE_SKIPPED_BY_DEFAULT) as they are
- * unless includeAuth is set, so a data rollback never undoes a password change or brings back
- * a revoked session or a used one-time token.
+ * A restore brings cms/*.json and cms/shop/*.json back to the set's point in time: files in the
+ * set are copied back and files the set does not have (created later, for example by a migration)
+ * are removed; the pre-restore safety set keeps both. Sign-in, session and audit stores
+ * (RESTORE_SKIPPED_BY_DEFAULT) are left as they are unless includeAuth is set, so a data rollback
+ * never undoes a password change or brings back a revoked session or a used one-time token.
+ *
+ * Pruning runs whenever a set is made, at every boot and once a day (migrations.js), so a set
+ * never outlives its 30 days by much even on a site where no new backup is taken.
  *
  * Secrets (cms/private/**), uploads and media are not copied. Nothing here is served by URL.
  */
@@ -232,35 +237,61 @@ export function releaseBackupPin(dataPath, id, { now = new Date(), keepDays = BA
  */
 export const RESTORE_SKIPPED_BY_DEFAULT = Object.freeze(['admin.json', 'users.json', 'sso-nonces.json', 'audit.json', 'shop/sessions.json', 'shop/loginTokens.json', 'shop/audit.json']);
 
+/** The data files a set or the live folder holds: cms/*.json as 'x.json', cms/shop/*.json as 'shop/x.json'. */
+function liveDataFiles(dataPath) {
+    const cmsDir = join(dataPath, 'cms');
+    return [...jsonFilesIn(cmsDir), ...jsonFilesIn(join(cmsDir, 'shop')).map((name) => `shop/${name}`)];
+}
+
 /**
- * Put a complete backup set back into {dataPath}/cms (rollback). The current data is first
- * backed up as `pre-restore`. Files that the set does not contain are left as they are, and so
- * are RESTORE_SKIPPED_BY_DEFAULT unless includeAuth is true.
- * Returns { restored: [files], skipped: [files], safety: <id of the pre-restore set> }.
+ * Put a complete backup set back into {dataPath}/cms (rollback), so cms/*.json and
+ * cms/shop/*.json are as they were when the set was made. The current data is first backed up
+ * as `pre-restore`. Then the set's files are copied back, and data files the set does not
+ * contain (made after it, for example by a migration) are removed; the safety set holds them.
+ * RESTORE_SKIPPED_BY_DEFAULT are neither copied back nor removed unless includeAuth is true.
+ * Returns { restored: [files], removed: [files], skipped: [files], safety: <id of the pre-restore set> }.
  */
 export function restoreBackup(dataPath, id, { now = new Date(), includeAuth = false } = {}) {
     const set = listBackups(dataPath).find((entry) => entry.id === id);
     if (!set || !set.complete)
         throw new Error(`No complete backup set ${id}.`);
+    // Without a file list the set cannot say which files to remove; refuse rather than guess.
+    if (!Array.isArray(readManifest(set.dir)?.files))
+        throw new Error(`Backup set ${id} has no file list in its manifest.`);
+    const isAuth = (file) => !includeAuth && RESTORE_SKIPPED_BY_DEFAULT.includes(file);
     // Read the set first: the safety backup below prunes, and may remove an old set.
     const contents = [];
     const skipped = [];
     for (const file of set.files) {
         if (!/^(shop\/)?[^/\\]+\.json$/.test(file))
             continue;
-        if (!includeAuth && RESTORE_SKIPPED_BY_DEFAULT.includes(file)) {
+        if (isAuth(file)) {
             skipped.push(file);
             continue;
         }
         const from = join(set.dir, ...file.split('/'));
-        if (existsSync(from))
-            contents.push([file, readFileSync(from)]);
+        if (!existsSync(from))
+            throw new Error(`Backup set ${id} is missing ${file}.`);
+        contents.push([file, readFileSync(from)]);
     }
     const safety = backupDataDir(dataPath, 'pre-restore', { now, maxSets: BACKUP_MAX_SETS + 1 });
+    const inSet = new Set(set.files);
     const restored = [];
     for (const [file, data] of contents) {
         writeFileAtomic(join(dataPath, 'cms', ...file.split('/')), data);
         restored.push(file);
     }
-    return { restored, skipped, safety: safety.id };
+    const removed = [];
+    for (const file of liveDataFiles(dataPath)) {
+        if (inSet.has(file))
+            continue;
+        if (isAuth(file)) {
+            if (!skipped.includes(file))
+                skipped.push(file);
+            continue;
+        }
+        rmSync(join(dataPath, 'cms', ...file.split('/')), { force: true });
+        removed.push(file);
+    }
+    return { restored, removed, skipped, safety: safety.id };
 }
