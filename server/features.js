@@ -230,6 +230,17 @@ export function createFeatureRegistry(tree) {
         return aliases[raw] || raw;
     }
 
+    /** {key: value} with alias keys mapped to their real key; a real key given as well wins. */
+    function normalizeKeyMap(map) {
+        const out = {};
+        for (const [key, value] of Object.entries(asObject(map))) {
+            const real = normalizeFeatureKey(key);
+            if (real === key || !Object.prototype.hasOwnProperty.call(map, real))
+                out[real] = value;
+        }
+        return out;
+    }
+
     function isServiceId(id) {
         return catalogIds.includes(String(id ?? ''));
     }
@@ -280,10 +291,24 @@ export function createFeatureRegistry(tree) {
         return { services, tierId, source, unknown };
     }
 
-    /** Input for resolveFeatures from a pre-tree hub config: legacy flags + websitePlan (+ catalog type). */
+    /**
+     * Input for resolveFeatures from a pre-tree hub config: legacy flags + websitePlan (+ catalog type).
+     * The legacy analytics flag maps to the seo service (statistics and basic reports). When that
+     * flag is the only source of seo (the tier does not include it), automatic posts default off:
+     * they belong to the paid SEO package (owner decision Q19), and a statistics flag never asked
+     * for AI-written posts. The spec it returns carries that default.
+     */
     function treeInputFromLegacy({ features, websitePlan, ecommerceCatalogType } = {}) {
         const result = servicesFor({ websitePlan, legacyFeatures: features });
-        return { services: result.services, tierId: result.tierId, catalogType: ecommerceCatalogType || null, source: 'legacy', unknown: result.unknown };
+        const seoFromFlagOnly = asObject(features).analytics === true && !tierServicesFor(result.tierId).includes('seo');
+        return {
+            services: result.services,
+            tierId: result.tierId,
+            catalogType: ecommerceCatalogType || null,
+            source: 'legacy',
+            unknown: result.unknown,
+            ...(seoFromFlagOnly ? { spec: { defaults: { 'blog.autoPosts': false } } } : {}),
+        };
     }
 
     /** Lowest tier whose services entitle the key, and the services whose bundle carries it. */
@@ -327,9 +352,9 @@ export function createFeatureRegistry(tree) {
      * @param {object} [input.client]      client toggles: {enabled:{key:boolean}} or {key:boolean}
      * @param {string} [input.catalogType] sitePlan.catalogType, feeds shop.catalog
      * @param {string[]} [input.hubEntitled]       entitled keys as computed by the hub ...
-     * @param {string} [input.hubRegistryVersion]  ... with this registry version; newer keys come from services
+     * @param {string} [input.hubRegistryVersion]  ... with this registry version (x.y.z); newer keys come from services. An unparseable version ignores hubEntitled.
      * @param {string} [input.lang]        'nb' (default) or 'en' for labels
-     * @returns {{v:number, registryVersion:string, tierId:string|null, services:string[], unknownServices:string[], nodes:object[], entitled:Set<string>, effective:Set<string>, values:object, includedFrom:object, has:(key:string)=>boolean}}
+     * @returns {{v:number, registryVersion:string, tierId:string|null, services:string[], unknownServices:string[], nodes:object[], entitled:Set<string>, effective:Set<string>, values:object, includedFrom:object, warnings:string[], has:(key:string)=>boolean}}
      */
     function resolveFeatures(input = {}) {
         const spec = asObject(input.spec);
@@ -349,19 +374,40 @@ export function createFeatureRegistry(tree) {
         }
         const revoke = new Set(asList(spec.revoke).map(normalizeFeatureKey));
         const locks = new Set(asList(spec.locks).map(normalizeFeatureKey));
-        const specDefaults = asObject(spec.defaults);
-        const specValues = asObject(spec.values);
+        const specDefaults = normalizeKeyMap(spec.defaults);
+        const specValues = normalizeKeyMap(spec.values);
         const clientRaw = asObject(input.client);
-        const clientEnabled = asObject(clientRaw.enabled && typeof clientRaw.enabled === 'object' ? clientRaw.enabled : clientRaw);
-        const hubEntitled = Array.isArray(input.hubEntitled) && input.hubRegistryVersion ? new Set(input.hubEntitled.map(normalizeFeatureKey)) : null;
+        const clientEnabled = normalizeKeyMap(clientRaw.enabled && typeof clientRaw.enabled === 'object' ? clientRaw.enabled : clientRaw);
         const serviceBundles = services.map((id) => bundles.get(id)).filter(Boolean);
+        const bundled = (key) => serviceBundles.some((bundle) => bundle.keys.has(key));
+        const warnings = [];
+        let hubEntitled = null;
+        if (Array.isArray(input.hubEntitled) && input.hubRegistryVersion) {
+            if (semverParts(input.hubRegistryVersion))
+                hubEntitled = new Set(input.hubEntitled.map(normalizeFeatureKey));
+            else
+                warnings.push(`hubRegistryVersion "${String(input.hubRegistryVersion).slice(0, 40)}" is not a version; the hub's entitled list was ignored and the CMS bundles decide`);
+        }
+        const hubKnows = (key) => Boolean(hubEntitled) && compareVersions(byKey.get(key).since, input.hubRegistryVersion) !== 1;
+        // A hub that collapsed a parent's children into the parent (for example 'blog' without
+        // 'blog.posts') would switch the children off everywhere. When the hub entitles a parent
+        // but none of the children it knows, while the CMS bundles entitle some, the bundles decide.
+        const hubCollapsed = new Set();
+        if (hubEntitled) {
+            for (const [parent, kids] of childrenOf) {
+                const known = kids.filter(hubKnows);
+                if (!known.length || !hubEntitled.has(parent) || known.some((kid) => hubEntitled.has(kid)) || !known.some(bundled))
+                    continue;
+                for (const kid of known)
+                    hubCollapsed.add(kid);
+                warnings.push(`the hub entitles ${parent} but none of ${known.join(', ')}; the CMS bundles decide those keys`);
+            }
+        }
 
         const planEnt = (key) => {
-            const node = byKey.get(key);
-            const hubKnows = hubEntitled && compareVersions(node.since, input.hubRegistryVersion) !== 1;
-            if (hubKnows)
+            if (hubKnows(key) && !hubCollapsed.has(key))
                 return hubEntitled.has(key);
-            return serviceBundles.some((bundle) => bundle.keys.has(key));
+            return bundled(key);
         };
         const entitled = new Set();
         for (const node of nodes) {
@@ -469,6 +515,7 @@ export function createFeatureRegistry(tree) {
             effective,
             values,
             includedFrom,
+            warnings,
             has: (key) => effective.has(normalizeFeatureKey(key)),
         };
     }

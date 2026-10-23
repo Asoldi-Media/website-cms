@@ -261,6 +261,58 @@ test('version skew: keys newer than the hub registry come from the CMS bundles',
   assert.ok(!resolved.entitled.has('shop.digital'), 'for keys the hub knows, its list decides');
   assert.equal(compareVersions('2.3.0', '2.4.0'), -1);
   assert.equal(compareVersions('x', '2.4.0'), null);
+  assert.deepEqual(resolved.warnings, []);
+});
+
+test('an unparseable hub registry version never lets the hub list decide every key', () => {
+  const tier2 = servicesFor({ sitePlan: { tierId: 'tier-2-seo' } });
+  for (const version of ['1', 'v2.3', 'garbage']) {
+    const resolved = resolveFeatures({ services: tier2.services, tierId: tier2.tierId, hubEntitled: ['shop', 'shop.checkout'], hubRegistryVersion: version });
+    assert.ok(resolved.entitled.has('users') && resolved.entitled.has('forms') && resolved.entitled.has('blog.autoPosts'), `${version}: the CMS bundles decide`);
+    assert.ok(!resolved.entitled.has('shop.checkout'), `${version}: the ignored hub list grants nothing either`);
+    assert.match(resolved.warnings[0], /is not a version/);
+  }
+});
+
+test('a hub that collapses a parent\'s children into the parent does not switch them off', () => {
+  const tier1 = servicesFor({ sitePlan: { tierId: 'tier-1-standard' } });
+  const full = [...resolveFeatures({ services: tier1.services, tierId: tier1.tierId }).entitled];
+  assert.ok(full.includes('blog.posts'));
+  // An older WS8 vocabulary mapped blog.posts to blog before sending the list.
+  const collapsed = full.filter((k) => !k.startsWith('blog.'));
+  const resolved = resolveFeatures({ services: tier1.services, tierId: tier1.tierId, hubEntitled: collapsed, hubRegistryVersion: '2.3.0' });
+  assert.ok(resolved.effective.has('blog.posts'), 'client-written posts stay on (owner decision Q19)');
+  assert.ok(!resolved.entitled.has('blog.autoPosts'), 'the CMS bundles still keep auto posts at tier 2+');
+  assert.ok(resolved.warnings.some((w) => /entitles blog but none of/.test(w)));
+  // A hub that lists a child is trusted for that parent's children.
+  const partial = resolveFeatures({ services: tier1.services, tierId: tier1.tierId, hubEntitled: [...collapsed, 'blog.posts'], hubRegistryVersion: '2.3.0' });
+  assert.deepEqual(partial.warnings, []);
+});
+
+test('aliases work in client toggles, spec defaults and spec values; the real key wins', () => {
+  const tier2 = servicesFor({ sitePlan: { tierId: 'tier-2-seo' } });
+  const base = { services: tier2.services, tierId: tier2.tierId };
+  assert.ok(resolveFeatures(base).effective.has('blog.autoPosts'));
+  assert.ok(!resolveFeatures({ ...base, client: { 'blog.localPosts': false } }).effective.has('blog.autoPosts'), 'a stored toggle under the old name turns auto posts off');
+  assert.ok(!resolveFeatures({ ...base, client: { enabled: { 'blog.localPosts': false } } }).effective.has('blog.autoPosts'));
+  assert.ok(!resolveFeatures({ ...base, spec: { defaults: { 'blog.localPosts': false } } }).effective.has('blog.autoPosts'), 'a hub default under the old name');
+  assert.ok(resolveFeatures({ ...base, client: { 'blog.localPosts': false, 'blog.autoPosts': true } }).effective.has('blog.autoPosts'), 'the real key wins over its alias');
+  assert.ok(!resolveFeatures({ ...base, spec: { defaults: { 'seo.backlinkNetwork': false } } }).effective.has('seo.linkNetwork'));
+  assert.equal(normalizeFeatureKey('seo.meta'), 'seo.contentHead');
+});
+
+test('legacy analytics alone gives statistics, not automatic posts', () => {
+  const custom = treeInputFromLegacy({ websitePlan: 'custom', features: { users: true, analytics: true } });
+  assert.deepEqual(custom.spec, { defaults: { 'blog.autoPosts': false } });
+  const resolved = resolveFeatures(custom);
+  assert.ok(resolved.effective.has('analytics'));
+  assert.equal(resolved.values['analytics.level'], 'basic');
+  assert.ok(resolved.entitled.has('blog.autoPosts') && !resolved.effective.has('blog.autoPosts'), 'entitled through seo, but off unless someone turns it on');
+  assert.ok(resolveFeatures({ ...custom, client: { 'blog.autoPosts': true } }).effective.has('blog.autoPosts'), 'the client can still turn it on');
+  const tier2 = treeInputFromLegacy({ websitePlan: 'tier-2-seo', features: { users: true, analytics: true } });
+  assert.equal(tier2.spec, undefined, 'a plan that includes seo keeps its default');
+  assert.ok(resolveFeatures(tier2).effective.has('blog.autoPosts'));
+  assert.equal(treeInputFromLegacy({ websitePlan: 'custom', features: { users: true } }).spec, undefined);
 });
 
 test('validateFeatureSpec returns paths an AI writer can act on', () => {
