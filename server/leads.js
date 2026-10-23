@@ -21,12 +21,20 @@ export function normalizeList(raw) {
         updatedAt: raw.updatedAt || createdAt,
     };
 }
-/** One lead. marketingAccept is true or empty, never a stored false. */
+function acceptFlag(value) {
+    return value === true || value === 'true' || value === '1';
+}
+/**
+ * One lead. marketingAccept is true or empty, never a stored false.
+ * termsAccept records that a terms or privacy box was ticked (with termsAcceptedAt);
+ * it is separate from marketing consent and never changes marketingAccept.
+ */
 export function normalizeLead(raw) {
     if (!raw || typeof raw !== 'object')
         return null;
     const createdAt = raw.createdAt || raw.signupAt || new Date().toISOString();
-    const marketingAccept = raw.marketingAccept === true || raw.marketingAccept === 'true' || raw.marketingAccept === '1';
+    const marketingAccept = acceptFlag(raw.marketingAccept);
+    const termsAccept = acceptFlag(raw.termsAccept);
     return {
         id: String(raw.id || ''),
         listId: String(raw.listId || '').trim(),
@@ -38,6 +46,8 @@ export function normalizeLead(raw) {
         signupAt: String(raw.signupAt || createdAt),
         marketingAccept: marketingAccept ? true : false,
         marketingAcceptAt: marketingAccept ? String(raw.marketingAcceptAt || createdAt) : '',
+        termsAccept,
+        termsAcceptedAt: termsAccept ? String(raw.termsAcceptedAt || createdAt) : '',
         source: String(raw.source || '').trim(),
         /** Set when the lead came from a Step 3 form binding. */
         formId: String(raw.formId || '').trim(),
@@ -89,6 +99,8 @@ export function publicLead(lead) {
         signupAt: lead.signupAt,
         marketingAccept: lead.marketingAccept ? true : '',
         marketingAcceptAt: lead.marketingAcceptAt,
+        termsAccept: lead.termsAccept ? true : '',
+        termsAcceptedAt: lead.termsAcceptedAt || '',
         source: lead.source,
         formId: lead.formId || '',
         extra: lead.extra || {},

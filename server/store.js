@@ -574,6 +574,10 @@ export function createStore(dataPath) {
                     marketingAcceptAt: lead.marketingAccept
                         ? lead.marketingAcceptAt || now
                         : leads[existing].marketingAcceptAt,
+                    termsAccept: lead.termsAccept || leads[existing].termsAccept,
+                    termsAcceptedAt: lead.termsAccept
+                        ? lead.termsAcceptedAt || now
+                        : leads[existing].termsAcceptedAt,
                 });
                 leads[existing] = merged;
                 writeJson(LEADS_PATH, leads);

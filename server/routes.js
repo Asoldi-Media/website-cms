@@ -873,10 +873,14 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         const list = store.getListById(body.listId) ||
             store.getListBySlug(body.listSlug || body.list || body.source) ||
             store.ensureDefaultList();
+        const termsAccept = body.termsAccept === true || body.termsAccept === 'true' || body.termsAccept === '1';
         const result = store.upsertLead({
             ...body,
             listId: list.id,
             source: body.source || body.listSlug || list.slug,
+            /** The terms time is always the server's. */
+            termsAccept,
+            termsAcceptedAt: termsAccept ? new Date().toISOString() : '',
         });
         if (!result.ok) {
             res.status(400).json({ message: result.error });

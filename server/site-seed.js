@@ -28,6 +28,24 @@ export function normalizeSeedList(raw) {
         description: text(raw.description),
     };
 }
+const CONSENT_EVIDENCE_KEYS = ['label', 'termsLabel', 'formHeading', 'buttonText', 'route', 'source'];
+const CONSENT_EVIDENCE_MAX = 1000;
+/**
+ * `consentEvidence` from Website Creator (2.3.0): what the visitor saw when submitting a bound form —
+ * the consent box text, the terms box text, the form heading and the button text. Text only; absent on older seeds.
+ */
+export function normalizeConsentEvidence(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        return null;
+    const out = {};
+    for (const key of CONSENT_EVIDENCE_KEYS)
+        out[key] = text(raw[key]).slice(0, CONSENT_EVIDENCE_MAX);
+    return out;
+}
+function consentEvidenceEntry(raw) {
+    const evidence = normalizeConsentEvidence(raw);
+    return evidence ? { consentEvidence: evidence } : {};
+}
 /** One cms.site.json form binding. Unknown field targets are dropped. */
 export function normalizeSeedForm(raw) {
     if (!raw || typeof raw !== 'object')
@@ -62,6 +80,7 @@ export function normalizeSeedForm(raw) {
             .filter((f) => f.key),
         pages: [...new Set((Array.isArray(raw.pages) ? raw.pages : []).map(text).filter(Boolean))],
         reviewed: raw.reviewed === true,
+        ...consentEvidenceEntry(raw.consentEvidence),
     };
 }
 /** One cms.site.json page, including its slot map. */

@@ -43,6 +43,11 @@ export function applyFieldMap(body = {}, form = {}) {
             mapped.marketingAccept = TRUTHY.has(value.toLowerCase()) || (value !== '' && value !== 'false' && value !== '0');
             continue;
         }
+        if (target === 'termsAccept') {
+            /** A terms or privacy box: kept as its own flag, never read as marketing consent. */
+            mapped.termsAccept = mapped.termsAccept === true || TRUTHY.has(value.toLowerCase()) || (value !== '' && value !== 'false' && value !== '0');
+            continue;
+        }
         if (mapped[target]) {
             /** Two fields mapped to one key: keep both, joined. */
             mapped[target] = `${mapped[target]} ${value}`.trim();
