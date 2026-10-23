@@ -138,10 +138,11 @@ Hub flag `emailMarketing`. **Maler** (GrapesJS, HTML-import, emne + preheader) l
 
 ```
 POST /api/cms/leads
-{ email, name, sms, whatsapp, language, marketingAccept, listSlug? }
+{ email, name, sms, whatsapp, language, marketingAccept, termsAccept, listSlug? }
 ```
 
-`marketingAccept` is stored as `true` or empty (never a visible `false` in the admin table).
+`marketingAccept` is stored as `true` or empty (never a visible `false` in the admin table). `termsAccept` (since 2.3.0)
+records that a terms or privacy box was ticked, with the server time in `termsAcceptedAt`; it is never marketing consent.
 
 ---
 
@@ -153,8 +154,9 @@ Website Creator's **Step 3 “CMS hookup”** ships a `cms.site.json` next to `s
 - `lists` — email lists the developer created before deploy. Seeded **once** into `lists.json` with their ids kept, so
   bindings resolve 1:1; an existing list with the same slug is reused.
 - `forms` — every frontend form bound to this CMS: `destination` (`list` → `listId`, or `inbox`), `fieldMap`
-  (`{ formField: email|name|firstName|lastName|sms|whatsapp|language|marketingAccept|message|subject|company|extra|skip }`),
-  `notify`, `successMessage`, `fields`, `pages`.
+  (`{ formField: email|name|firstName|lastName|sms|whatsapp|language|marketingAccept|message|subject|company|extra|skip|termsAccept }`),
+  `notify`, `successMessage`, `fields`, `pages`, and (since 2.3.0) `consentEvidence`: the visible consent box text
+  (`label`), terms box text (`termsLabel`), form heading (`formHeading`) and button text (`buttonText`) the visitor saw.
 - `pages` — the page map with kinds (`home`, `about`, …, `blog-post`, `product-page`, `cta`, `legal`); `isTemplate` marks
   the layouts the CMS fills.
 
@@ -170,7 +172,8 @@ GET  /api/cms/submissions?formId=&unread=true   admin; inbox log (PUT /:id {read
 ```
 
 `list` destinations upsert a lead (`formId`, unmapped fields in `extra`); `inbox` destinations store a submission and
-forward it to the hub's `/api/client-forms/:siteKey` so the client still gets the e-mail. Honeypot `_gotcha`.
+forward it to the hub's `/api/client-forms/:siteKey` so the client still gets the e-mail (a consent or terms box an
+inbox form maps is kept in `extra` as `yes`/`no`; submissions have no consent fields). Honeypot `_gotcha`.
 Admin UI: **General → Pages / Forms & inbox**; Email marketing lists show which website forms feed them.
 
 ---

@@ -43,6 +43,11 @@ export function applyFieldMap(body = {}, form = {}) {
             mapped.marketingAccept = TRUTHY.has(value.toLowerCase()) || (value !== '' && value !== 'false' && value !== '0');
             continue;
         }
+        if (target === 'termsAccept') {
+            /** A terms or privacy box: kept as its own flag, never read as marketing consent. */
+            mapped.termsAccept = mapped.termsAccept === true || TRUTHY.has(value.toLowerCase()) || (value !== '' && value !== 'false' && value !== '0');
+            continue;
+        }
         if (mapped[target]) {
             /** Two fields mapped to one key: keep both, joined. */
             mapped[target] = `${mapped[target]} ${value}`.trim();
@@ -55,6 +60,23 @@ export function applyFieldMap(body = {}, form = {}) {
         mapped.name = [mapped.firstName, mapped.lastName].filter(Boolean).join(' ');
     }
     return { mapped, extra, skipped };
+}
+const CONSENT_FLAGS = ['marketingAccept', 'termsAccept'];
+/**
+ * Inbox rows have no consent columns. A consent or terms box that an inbox form maps
+ * (an older or hand-edited seed) is kept in `extra` as 'yes' or 'no' instead of being dropped.
+ */
+export function consentFlagsToExtra(mapped = {}, extra = {}) {
+    const rest = { ...mapped };
+    const kept = { ...extra };
+    for (const key of CONSENT_FLAGS) {
+        if (!(key in rest))
+            continue;
+        if (!(key in kept))
+            kept[key] = rest[key] === true ? 'yes' : 'no';
+        delete rest[key];
+    }
+    return { mapped: rest, extra: kept };
 }
 /** One inbox row. Returns null when the input is not an object. */
 export function normalizeSubmission(raw) {

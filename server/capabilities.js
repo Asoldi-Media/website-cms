@@ -63,6 +63,8 @@ export const LEAD_SCHEMA = Object.freeze([
     { key: 'company', label: 'Company' },
     { key: 'extra', label: 'Keep as extra field' },
     { key: 'skip', label: 'Do not store' },
+    /** 2.3.0: a terms or privacy checkbox. Stored on the lead as `termsAcceptedAt`; never marketing consent. */
+    { key: 'termsAccept', label: 'Terms/privacy accepted' },
 ]);
 export const INBOX_SCHEMA = Object.freeze([
     { key: 'email', label: 'E-mail (reply-to)' },

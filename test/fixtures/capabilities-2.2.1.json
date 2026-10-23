@@ -1,0 +1,295 @@
+{
+  "contractVersion": 1,
+  "formPurposes": [
+    "newsletter",
+    "contact",
+    "booking",
+    "order",
+    "search",
+    "login",
+    "other"
+  ],
+  "destinationTypes": [
+    "list",
+    "inbox",
+    "ignore"
+  ],
+  "seedDestinationTypes": [
+    "list",
+    "inbox"
+  ],
+  "pageKinds": [
+    "home",
+    "about",
+    "services",
+    "menu",
+    "pricing",
+    "gallery",
+    "faq",
+    "contact",
+    "blog-index",
+    "blog-post",
+    "product-index",
+    "product-page",
+    "cta",
+    "legal",
+    "other"
+  ],
+  "leadSchema": [
+    {
+      "key": "email",
+      "label": "E-mail",
+      "required": true
+    },
+    {
+      "key": "name",
+      "label": "Full name"
+    },
+    {
+      "key": "firstName",
+      "label": "First name"
+    },
+    {
+      "key": "lastName",
+      "label": "Last name"
+    },
+    {
+      "key": "sms",
+      "label": "Phone / SMS"
+    },
+    {
+      "key": "whatsapp",
+      "label": "WhatsApp"
+    },
+    {
+      "key": "language",
+      "label": "Language"
+    },
+    {
+      "key": "marketingAccept",
+      "label": "Marketing consent"
+    },
+    {
+      "key": "message",
+      "label": "Message"
+    },
+    {
+      "key": "subject",
+      "label": "Subject"
+    },
+    {
+      "key": "company",
+      "label": "Company"
+    },
+    {
+      "key": "extra",
+      "label": "Keep as extra field"
+    },
+    {
+      "key": "skip",
+      "label": "Do not store"
+    }
+  ],
+  "inboxSchema": [
+    {
+      "key": "email",
+      "label": "E-mail (reply-to)"
+    },
+    {
+      "key": "name",
+      "label": "Name"
+    },
+    {
+      "key": "sms",
+      "label": "Phone"
+    },
+    {
+      "key": "subject",
+      "label": "Subject"
+    },
+    {
+      "key": "message",
+      "label": "Message"
+    },
+    {
+      "key": "company",
+      "label": "Company"
+    },
+    {
+      "key": "extra",
+      "label": "Keep as extra field"
+    },
+    {
+      "key": "skip",
+      "label": "Do not store"
+    }
+  ],
+  "schemaKeys": [
+    "email",
+    "name",
+    "firstName",
+    "lastName",
+    "sms",
+    "whatsapp",
+    "language",
+    "marketingAccept",
+    "message",
+    "subject",
+    "company",
+    "extra",
+    "skip"
+  ],
+  "slots": [
+    "product.name",
+    "product.subtitle",
+    "product.image",
+    "product.price",
+    "product.comparePrice",
+    "product.contactInsteadOfPrice",
+    "product.description",
+    "product.included",
+    "product.allergens",
+    "product.extraTexts",
+    "product.extraOptions",
+    "product.cta",
+    "product.stockQty",
+    "product.soldOut",
+    "product.category",
+    "product.href",
+    "post.title",
+    "post.slug",
+    "post.authorName",
+    "post.publishedAt",
+    "post.body",
+    "post.href",
+    "listing.item",
+    "listing.empty",
+    "listing.item.name",
+    "listing.item.image",
+    "listing.item.price",
+    "listing.item.href",
+    "listing.item.excerpt",
+    "listing.item.date",
+    "listing.item.author"
+  ],
+  "slotAttr": "data-cms-slot",
+  "whenAttr": "data-cms-when",
+  "injectOrder": [
+    "forms-runtime",
+    "asoldi-hydrator",
+    "content-runtime"
+  ],
+  "content": {
+    "cmsSlotAttr": "data-cms-slot",
+    "injectOrder": [
+      "forms-runtime",
+      "asoldi-hydrator",
+      "content-runtime"
+    ],
+    "asoldiHydratorSkipsCmsSlots": true
+  },
+  "publicEndpoints": [
+    {
+      "id": "forms.submit",
+      "method": "POST",
+      "path": "/api/cms/forms/:id/submit"
+    },
+    {
+      "id": "forms.runtime",
+      "method": "GET",
+      "path": "/api/cms/forms-runtime.js"
+    },
+    {
+      "id": "catalog.public",
+      "method": "GET",
+      "path": "/api/cms/catalog"
+    },
+    {
+      "id": "posts.list",
+      "method": "GET",
+      "path": "/api/cms/posts"
+    },
+    {
+      "id": "posts.one",
+      "method": "GET",
+      "path": "/api/cms/posts/:slug"
+    },
+    {
+      "id": "content.runtime",
+      "method": "GET",
+      "path": "/api/cms/content-runtime.js"
+    },
+    {
+      "id": "site.hydrator",
+      "method": "GET",
+      "path": "/api/cms/site-hydrator.js"
+    },
+    {
+      "id": "site.edits.public",
+      "method": "GET",
+      "path": "/api/cms/site-edits/public"
+    },
+    {
+      "id": "checkout.page",
+      "method": "GET",
+      "path": "/api/cms/checkout?product=:id"
+    },
+    {
+      "id": "checkout.start",
+      "method": "POST",
+      "path": "/api/cms/checkout"
+    }
+  ],
+  "adminEndpoints": [
+    {
+      "id": "posts.admin.list",
+      "method": "GET",
+      "path": "/api/cms/admin/posts"
+    },
+    {
+      "id": "posts.admin.create",
+      "method": "POST",
+      "path": "/api/cms/admin/posts"
+    },
+    {
+      "id": "posts.admin.update",
+      "method": "PUT",
+      "path": "/api/cms/admin/posts/:id"
+    },
+    {
+      "id": "posts.admin.delete",
+      "method": "DELETE",
+      "path": "/api/cms/admin/posts/:id"
+    },
+    {
+      "id": "pages.list",
+      "method": "GET",
+      "path": "/api/cms/pages"
+    },
+    {
+      "id": "content.pages",
+      "method": "GET",
+      "path": "/api/cms/content-pages"
+    },
+    {
+      "id": "site.edits",
+      "method": "GET",
+      "path": "/api/cms/site-edits"
+    },
+    {
+      "id": "site.edits.draft",
+      "method": "PUT",
+      "path": "/api/cms/site-edits/draft"
+    },
+    {
+      "id": "site.edits.publish",
+      "method": "POST",
+      "path": "/api/cms/site-edits/publish"
+    },
+    {
+      "id": "analytics.overview",
+      "method": "GET",
+      "path": "/api/cms/analytics/overview"
+    }
+  ]
+}
