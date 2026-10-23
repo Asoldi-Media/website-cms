@@ -10,9 +10,11 @@
  * synced copy (WS6.7); call createFeatureRegistry(tree) there with its own copy of the JSON.
  * Full rules: docs/feature-entitlements.md.
  */
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 
-const TREE_URL = new URL('./feature-tree.json', import.meta.url);
+// The CMS keeps the tree next to this file; the hub's synced copy of this module (lib/cms-features.js)
+// reads the synced tree from data/cms-feature-tree.json.
+const TREE_CANDIDATES = [new URL('./feature-tree.json', import.meta.url), new URL('../data/cms-feature-tree.json', import.meta.url)];
 const CHILDREN_MARK = '.*';
 const SUBTREE_MARK = '.**';
 const PROMPT_LIMIT = 9000;
@@ -645,8 +647,12 @@ export function createFeatureRegistry(tree) {
 let defaultRegistry = null;
 /** The registry built from server/feature-tree.json (loaded once). */
 export function featureRegistry() {
-    if (!defaultRegistry)
-        defaultRegistry = createFeatureRegistry(JSON.parse(readFileSync(TREE_URL, 'utf8')));
+    if (!defaultRegistry) {
+        const file = TREE_CANDIDATES.find((url) => existsSync(url));
+        if (!file)
+            throw new Error('feature-tree.json not found next to features.js or in ../data/cms-feature-tree.json');
+        defaultRegistry = createFeatureRegistry(JSON.parse(readFileSync(file, 'utf8')));
+    }
     return defaultRegistry;
 }
 

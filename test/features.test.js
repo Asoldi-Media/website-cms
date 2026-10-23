@@ -299,3 +299,23 @@ test('docs/feature-entitlements.md lists every key and the 12-profile matrix', (
   for (const node of FEATURE_NODES) assert.ok(doc.includes(`\`${node.key}\``), `${node.key} is documented`);
   for (const [key, row] of Object.entries(MATRIX.matrix)) assert.ok(doc.includes(`| \`${key}\` | ${row.split('').join(' | ')} |`), `matrix row ${key} matches the doc`);
 });
+
+test('the hub copy (lib/cms-features.js + data/cms-feature-tree.json) loads its synced tree', async () => {
+  const { mkdtempSync, mkdirSync, copyFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { pathToFileURL, fileURLToPath } = await import('node:url');
+  const hub = mkdtempSync(path.join(tmpdir(), 'hub-sim-'));
+  try {
+    mkdirSync(path.join(hub, 'lib'));
+    mkdirSync(path.join(hub, 'data'));
+    copyFileSync(fileURLToPath(new URL('../server/features.js', import.meta.url)), path.join(hub, 'lib', 'cms-features.js'));
+    copyFileSync(fileURLToPath(new URL('../server/feature-tree.json', import.meta.url)), path.join(hub, 'data', 'cms-feature-tree.json'));
+    const hubFeatures = await import(pathToFileURL(path.join(hub, 'lib', 'cms-features.js')).href);
+    assert.equal(hubFeatures.FEATURE_NODES.length, FEATURE_NODES.length);
+    const s = hubFeatures.servicesFor({ sitePlan: { tierId: 'tier-1-standard', services: ['ecom'] } });
+    assert.deepEqual([...hubFeatures.resolveFeatures(s).effective].sort(), [...resolveFeatures(servicesFor({ sitePlan: { tierId: 'tier-1-standard', services: ['ecom'] } })).effective].sort());
+  } finally {
+    rmSync(hub, { recursive: true, force: true });
+  }
+});
