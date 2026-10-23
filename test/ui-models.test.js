@@ -128,8 +128,12 @@ test('dirty state: deep compare and leave guards for the router and the browser'
 
 test('two dirty forms share one beforeunload listener; unmounting one keeps the prompt for the other', () => {
   const win = new EventTarget();
+  // A browser's BeforeUnloadEvent has a settable returnValue; Node 20's plain Event only has a getter.
+  class BeforeUnloadEvent extends Event {
+    returnValue = undefined;
+  }
   const fire = () => {
-    const event = new Event('beforeunload', { cancelable: true });
+    const event = new BeforeUnloadEvent('beforeunload', { cancelable: true });
     win.dispatchEvent(event);
     return event.defaultPrevented;
   };
