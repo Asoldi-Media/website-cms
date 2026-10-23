@@ -623,3 +623,40 @@ test('a restore removes data files made after the set, so the fixed migration ru
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a lock that cannot be read waits like a live one instead of spinning, and is taken over when old', () => {
+  const root = site();
+  try {
+    mkdirSync(migrationsLockPath(root), { recursive: true }); // reading it fails with EISDIR, not ENOENT
+    const a = counter('t-a');
+    const started = Date.now();
+    const locked = runMigrations({ dataPath: root, version: '2.3.0', migrations: [a], log: quiet, lockWaitMs: 400 });
+    const took = Date.now() - started;
+    assert.equal(locked.status, 'locked');
+    assert.ok(took >= 350 && took < 5000, `it waited lockWaitMs and gave up (${took} ms)`);
+    assert.equal(locked.holder.pid, null);
+    assert.ok(locked.holder.error, 'the holder names the read error');
+    assert.equal(a.calls, 0);
+    const old = new Date(Date.now() - 11 * 60 * 1000);
+    utimesSync(migrationsLockPath(root), old, old);
+    assert.equal(runMigrations({ dataPath: root, version: '2.3.0', migrations: [a], log: quiet }).status, 'ok', 'an old unreadable lock is taken over');
+    assert.ok(!existsSync(migrationsLockPath(root)));
+    assert.ok(!readdirSync(cmsStateDir(root)).some((n) => n.includes('.stale-')), 'no renamed lock is left behind');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('release removes only our own lock, never one that another process took over meanwhile', () => {
+  const root = site();
+  try {
+    const other = JSON.stringify({ pid: process.ppid, host: hostname(), at: new Date().toISOString() });
+    // Simulates a run that outlived the 10-minute takeover: another process now holds the lock.
+    const slow = counter('t-slow', '2.3.0', () => { writeFileSync(migrationsLockPath(root), other); return { changed: 0 }; });
+    assert.equal(runMigrations({ dataPath: root, version: '2.3.0', migrations: [slow], log: quiet }).status, 'ok');
+    assert.equal(readFileSync(migrationsLockPath(root), 'utf8'), other, 'the new holder keeps its lock');
+    assert.ok(!readdirSync(cmsStateDir(root)).some((n) => n.includes('.stale-')));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -208,17 +208,27 @@ export function staleLockReason(info, ageMs, { host = hostname(), pid = process.
     return null;
 }
 
+function lockWrittenRecently(text) {
+    try {
+        const at = Date.parse(JSON.parse(text)?.at);
+        return Number.isFinite(at) && Math.abs(Date.now() - at) < LOCK_UNREADABLE_GRACE_MS;
+    }
+    catch {
+        return false;
+    }
+}
+
 function sleepSync(ms) {
     if (ms > 0)
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 /**
- * Remove a stale lock without removing a fresh one that another process wrote in between: the
- * file is renamed away first, and put back (only if the slot is still free) when it is not the
- * one judged stale.
+ * Remove the lock only when it still holds `seenText`, never a fresh one that another process
+ * wrote in between: the file is renamed away first, and put back (only if the slot is still free)
+ * when it is not the one expected. Used for stale locks and for releasing our own.
  */
-function removeStaleLock(lock, seenText) {
+function removeLockIfSame(lock, seenText) {
     const grave = `${lock}.stale-${process.pid}-${randomBytes(4).toString('hex')}`;
     try {
         renameSync(lock, grave);
@@ -230,14 +240,18 @@ function removeStaleLock(lock, seenText) {
     try {
         moved = readFileSync(grave, 'utf8');
     }
-    catch { /* gone */ }
-    if (moved !== null && moved !== seenText) {
+    catch { /* gone, or still unreadable */ }
+    // seenText null: the lock could not be read when it was judged stale. Keep what was moved only
+    // when it turns out to be a lock written moments ago (another process took the slot meanwhile).
+    const keep = moved !== null && (seenText === null ? lockWrittenRecently(moved) : moved !== seenText);
+    if (keep) {
         try {
             linkSync(grave, lock);
         }
         catch { /* someone holds the slot again */ }
     }
-    rmSync(grave, { force: true });
+    // recursive: a lock path that turned into a folder is removed too (it is our renamed copy).
+    rmSync(grave, { force: true, recursive: true });
 }
 
 /**
@@ -250,43 +264,70 @@ function takeLock(dataPath, { now, waitMs = 0, log = console }) {
     const startedReal = Date.now();
     const clock = () => now + (Date.now() - startedReal);
     let takeovers = 0;
+    let quickRetries = 0;
+    let unreadableSince = null;
     for (;;) {
         try {
             const fd = openSync(lock, 'wx');
+            const mine = JSON.stringify({ pid: process.pid, host: hostname(), at: new Date(clock()).toISOString() });
             try {
-                writeSync(fd, JSON.stringify({ pid: process.pid, host: hostname(), at: new Date(clock()).toISOString() }));
+                writeSync(fd, mine);
             }
             finally {
                 closeSync(fd);
             }
-            return { release: () => rmSync(lock, { force: true }), holder: null };
+            // Released only while it is still ours: after a takeover (10 minutes) the lock belongs to another process.
+            return { release: () => removeLockIfSame(lock, mine), holder: null };
         }
         catch (error) {
             if (error?.code !== 'EEXIST')
                 throw error;
         }
-        let text;
-        let ageMs;
+        let text = null;
+        let ageMs = null;
+        let gone = false;
+        let failure = null;
         try {
             text = readFileSync(lock, 'utf8');
             ageMs = clock() - statSync(lock).mtimeMs;
         }
-        catch {
-            continue; // released meanwhile
+        catch (error) {
+            if (error?.code === 'ENOENT')
+                gone = true;
+            else
+                failure = error;
         }
-        let info = null;
-        try {
-            info = JSON.parse(text);
-        }
-        catch { /* unreadable */ }
-        const reason = staleLockReason(info, ageMs);
-        if (reason && takeovers < LOCK_TAKEOVERS) {
-            takeovers += 1;
-            log.warn?.(`[cms] Taking over a stale migration lock (${reason}${info?.pid ? `, pid ${info.pid}` : ''}).`);
-            removeStaleLock(lock, text);
+        // Released meanwhile: try again at once, but never spin (a file being deleted on Windows).
+        if (gone && quickRetries < 50) {
+            quickRetries += 1;
             continue;
         }
-        const holder = info || { pid: null };
+        let info = null;
+        if (failure) {
+            // A lock that cannot be read or checked (permissions, a scanner holding it): judge it
+            // by its age when stat works, else by how long it has been unreadable to us.
+            unreadableSince ??= Date.now();
+            try {
+                ageMs = clock() - statSync(lock).mtimeMs;
+            }
+            catch {
+                ageMs = Date.now() - unreadableSince;
+            }
+        }
+        else if (text !== null) {
+            try {
+                info = JSON.parse(text);
+            }
+            catch { /* unreadable */ }
+        }
+        const reason = ageMs == null ? null : staleLockReason(info, ageMs);
+        if (reason && takeovers < LOCK_TAKEOVERS) {
+            takeovers += 1;
+            log.warn?.(`[cms] Taking over a stale migration lock (${reason}${info?.pid ? `, pid ${info.pid}` : ''}${failure ? `, ${failure.code || failure.message}` : ''}).`);
+            removeLockIfSame(lock, text);
+            continue;
+        }
+        const holder = info || { pid: null, ...(failure ? { error: String(failure.code || failure.message) } : {}) };
         const left = waitMs - (Date.now() - startedReal);
         if (left <= 0)
             return { release: null, holder };
