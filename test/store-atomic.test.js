@@ -12,10 +12,14 @@ import {
   BACKUP_MAX_AGE_DAYS,
   BACKUP_MAX_SETS,
   BACKUP_PERSONAL_DATA_STORE,
+  RESTORE_SKIPPED_BY_DEFAULT,
   backupDataDir,
   backupsDir,
   listBackups,
+  pinBackup,
+  pinHolds,
   pruneBackups,
+  releaseBackupPin,
   restoreBackup,
   safeBackupLabel,
 } from '../server/backup.js';
@@ -107,7 +111,50 @@ test('store.js and shop db write through the atomic writer and leave no temp fil
   }
 });
 
-test('no server module writes a JSON store in place', () => {
+const FS_WRITERS = ['writeFileSync', 'writeFile', 'appendFileSync', 'appendFile', 'createWriteStream'];
+
+/**
+ * fs write calls in a module's source, whatever their arguments: named imports from fs,
+ * fs/promises or node:fs (aliases included), and calls through an fs namespace or default
+ * import (fs.writeFileSync, fs.promises.writeFile, fsp.writeFile).
+ */
+function fsWriteCalls(source) {
+  const calls = [];
+  const named = new Map();
+  const namespaces = new Set();
+  const importRe = /import\s+([^;]*?)\s+from\s+['"](?:node:)?fs(?:\/promises)?['"]/g;
+  for (const [, clause] of source.matchAll(importRe)) {
+    const braces = /\{([^}]*)\}/.exec(clause);
+    if (braces) {
+      for (const part of braces[1].split(',')) {
+        const [name, alias] = part.trim().split(/\s+as\s+/);
+        if (!name) continue;
+        if (name === 'promises') namespaces.add(alias || name);
+        else if (FS_WRITERS.includes(name)) named.set(alias || name, name);
+      }
+    }
+    const outside = clause.replace(/\{[^}]*\}/, '').replace(/\*\s+as\s+/, '').split(',').map((s) => s.trim()).filter(Boolean);
+    for (const name of outside) namespaces.add(name);
+  }
+  for (const [local, name] of named) {
+    for (const m of source.matchAll(new RegExp(`(?<![\\w.$])${local}\\s*\\(`, 'g'))) calls.push({ name, index: m.index });
+  }
+  for (const ns of namespaces) {
+    for (const m of source.matchAll(new RegExp(`(?<![\\w.$])${ns}(?:\\.promises)?\\.(${FS_WRITERS.join('|')})\\s*\\(`, 'g'))) calls.push({ name: m[1], index: m.index });
+  }
+  return calls.map((c) => c.name).sort();
+}
+
+test('the in-place write detector sees writes whatever their arguments', () => {
+  assert.deepEqual(fsWriteCalls("import { writeFileSync } from 'fs';\nconst text = JSON.stringify(x);\nwriteFileSync(file, text);"), ['writeFileSync']);
+  assert.deepEqual(fsWriteCalls("import fs from 'node:fs';\nawait fs.promises.writeFile(file, body);"), ['writeFile']);
+  assert.deepEqual(fsWriteCalls("import * as fs from 'fs';\nfs.writeFile(file, body, (err) => {});"), ['writeFile']);
+  assert.deepEqual(fsWriteCalls("import { promises as fsp } from 'fs';\nawait fsp.writeFile(file, body);"), ['writeFile']);
+  assert.deepEqual(fsWriteCalls("import { writeFile as put } from 'fs/promises';\nawait put(file, body);"), ['writeFile']);
+  assert.deepEqual(fsWriteCalls("import { readFileSync } from 'fs';\nfunction writeFile(path, value) {}\nwriteFile(a, b);"), [], 'a local helper of the same name is not an fs write');
+});
+
+test('no server module writes a file in place outside the reviewed exceptions', () => {
   const dir = new URL('../server/', import.meta.url);
   const files = [];
   const walk = (url) => {
@@ -117,12 +164,23 @@ test('no server module writes a JSON store in place', () => {
     }
   };
   walk(dir);
-  // secret.js creates its files once with an exclusive temp file and a link or rename of its own.
-  const offenders = files
-    .filter((url) => !/\/(secret|atomic-write)\.js$/.test(url.pathname))
-    .filter((url) => /writeFileSync\([^)]*JSON\.stringify/.test(readFileSync(url, 'utf8')))
-    .map((url) => url.pathname.split('/server/')[1]);
-  assert.deepEqual(offenders, [], 'JSON goes through writeJsonAtomic');
+  // Reviewed exceptions: atomic-write.js is the writer; secret.js creates its files once with an
+  // exclusive temp file and a link or rename; test-posts.js writes seed SVG images; the analytics
+  // event log is append-only JSON lines, not a JSON store.
+  const allowed = {
+    'atomic-write.js': FS_WRITERS,
+    'secret.js': ['writeFileSync'],
+    'test-posts.js': ['writeFileSync'],
+    'analytics-events.js': ['appendFileSync'],
+  };
+  const offenders = [];
+  for (const url of files) {
+    const rel = url.pathname.split('/server/')[1];
+    for (const name of fsWriteCalls(readFileSync(url, 'utf8'))) {
+      if (!(allowed[rel] || []).includes(name)) offenders.push(`${rel}: ${name}`);
+    }
+  }
+  assert.deepEqual(offenders, [], 'files go through writeJsonAtomic or writeFileAtomic');
 });
 
 test('temp names are unique per call, never end in .json, and stale ones are removed', () => {
@@ -269,13 +327,51 @@ test('restoreBackup puts a set back after a safety backup', () => {
     const set = backupDataDir(root, 'before', { now: new Date('2026-10-20T00:00:00Z') });
     writeFileSync(path.join(root, 'cms', 'orders.json'), '[{"id":"o1"},{"id":"o2-broken-migration"}]');
     writeFileSync(path.join(root, 'cms', 'shop', 'customers.json'), '[]');
+    const usersAfter = '[{"id":"u1","passwordHash":"changed-after-the-backup"}]';
+    writeFileSync(path.join(root, 'cms', 'users.json'), usersAfter);
     const result = restoreBackup(root, set.id, { now: new Date('2026-10-21T00:00:00Z') });
-    assert.deepEqual(result.restored, ['orders.json', 'users.json', 'shop/customers.json']);
+    assert.deepEqual(result.restored, ['orders.json', 'shop/customers.json']);
+    assert.deepEqual(result.skipped, ['users.json'], 'sign-in stores are left alone by default');
+    assert.equal(readFileSync(path.join(root, 'cms', 'users.json'), 'utf8'), usersAfter, 'a password change made after the backup survives');
     assert.equal(readFileSync(path.join(root, 'cms', 'orders.json'), 'utf8'), '[{"id":"o1"}]');
     assert.equal(readFileSync(path.join(root, 'cms', 'shop', 'customers.json'), 'utf8'), '[{"id":"c1"}]');
     const safety = listBackups(root).find((s) => s.id === result.safety);
     assert.equal(readFileSync(path.join(safety.dir, 'orders.json'), 'utf8'), '[{"id":"o1"},{"id":"o2-broken-migration"}]', 'the replaced data is kept');
+    const all = restoreBackup(root, set.id, { now: new Date('2026-10-21T01:00:00Z'), includeAuth: true });
+    assert.deepEqual(all.restored, ['orders.json', 'users.json', 'shop/customers.json']);
+    assert.notEqual(readFileSync(path.join(root, 'cms', 'users.json'), 'utf8'), usersAfter, 'includeAuth restores them too');
+    assert.deepEqual([...RESTORE_SKIPPED_BY_DEFAULT].sort(), ['admin.json', 'audit.json', 'shop/audit.json', 'shop/loginTokens.json', 'shop/sessions.json', 'sso-nonces.json', 'users.json']);
     assert.throws(() => restoreBackup(root, 'nope'), /No complete backup set/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a pinned set survives count and age pruning until its pin ends', () => {
+  const root = tempDir();
+  try {
+    seedDataDir(root);
+    const start = Date.parse('2026-10-01T00:00:00Z');
+    const pinned = backupDataDir(root, 'pre-migrations', { now: new Date(start) });
+    pinBackup(root, pinned.id, { reason: 'before migrations t-a', now: new Date(start) });
+    for (let i = 1; i <= 14; i += 1) backupDataDir(root, `n${i}`, { now: new Date(start + i * HOUR) });
+    let sets = listBackups(root);
+    assert.ok(sets.some((s) => s.id === pinned.id), 'kept past 10 newer sets');
+    assert.equal(sets.filter((s) => !s.pin).length, BACKUP_MAX_SETS, 'it does not count towards the 10');
+    pruneBackups(root, { now: new Date(start + 60 * DAY) });
+    sets = listBackups(root);
+    assert.deepEqual(sets.map((s) => s.id), [pinned.id], 'kept past 30 days while pinned; the rest expired');
+    assert.equal(sets[0].pin.reason, 'before migrations t-a');
+    const released = releaseBackupPin(root, pinned.id, { now: new Date(start + 60 * DAY) });
+    assert.equal(released.until, new Date(start + 90 * DAY).toISOString());
+    pruneBackups(root, { now: new Date(start + 89 * DAY) });
+    assert.equal(listBackups(root).length, 1, 'still held until the released pin ends');
+    pruneBackups(root, { now: new Date(start + 91 * DAY) });
+    assert.equal(listBackups(root).length, 0, 'then it expires by age');
+    assert.equal(pinHolds(null), false);
+    assert.equal(pinHolds({ until: 'garbage' }), true, 'an unreadable end keeps the set');
+    assert.equal(releaseBackupPin(root, 'missing'), null);
+    assert.throws(() => pinBackup(root, 'missing'), /No complete backup set/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -283,7 +379,8 @@ test('restoreBackup puts a set back after a safety backup', () => {
 
 test('backups are an expiring personal-data store', () => {
   assert.equal(BACKUP_PERSONAL_DATA_STORE.id, 'backups');
-  assert.deepEqual(BACKUP_PERSONAL_DATA_STORE.retention, { days: 30, maxSets: 10, action: 'expire' });
+  assert.deepEqual({ ...BACKUP_PERSONAL_DATA_STORE.retention, pinned: undefined }, { days: 30, maxSets: 10, action: 'expire', pinned: undefined });
+  assert.match(BACKUP_PERSONAL_DATA_STORE.retention.pinned, /until the migration .* succeeds/);
   assert.equal(BACKUP_PERSONAL_DATA_STORE.export('a@example.com'), null);
   assert.deepEqual(BACKUP_PERSONAL_DATA_STORE.erase('a@example.com'), { action: 'expire', withinDays: 30 });
 });

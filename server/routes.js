@@ -41,7 +41,7 @@ import { clearInitialAdminFile, initialAdminCredentials, readInitialAdminFile, r
 import { createTokenSigner, LOCAL_TOKEN_MS, LOGIN_TOKEN_MS } from './admin-token.js';
 import { createLoginLimiter, clientAddressMode, clientIp, guardLogin, readLoginBody } from './login-limiter.js';
 import { publicConfig, readPackageBuild } from './public-config.js';
-import { migrationsSummary, runBootMigrations } from './migrations.js';
+import { MIGRATIONS, migrationsSummary, runBootMigrations } from './migrations.js';
 import { applyFieldMap, errorMessageFor, formsRuntimeScript, looksLikeBot, publicSubmission, safeReturnPath, successMessageFor, wantsJson, } from './forms.js';
 export { resolveCmsDataPath } from './data-path.js';
 export { loadSiteSeed, normalizeSiteSeed } from './site-seed.js';
@@ -97,8 +97,8 @@ function withPackageVersion(data) {
         packageVersion: PACKAGE_VERSION,
     };
 }
-/** CMS router. Pass hubUrl, siteKey, and optional dataPath, siteSeed, siteSeedPath, publicPath, adminSecret (else env or the private data folder). */
-export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: siteSeedInput, siteSeedPath, publicPath, adminSecret: adminSecretOption, } = {}) {
+/** CMS router. Pass hubUrl, siteKey, and optional dataPath, siteSeed, siteSeedPath, publicPath, adminSecret (else env or the private data folder). `migrations` replaces the migration registry (tests only). */
+export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: siteSeedInput, siteSeedPath, publicPath, adminSecret: adminSecretOption, migrations: migrationsOption = MIGRATIONS, } = {}) {
     const resolvedDataPath = resolveCmsDataPath({ dataPath, siteKey });
     const secrets = resolveCmsSecrets({ dataPath: resolvedDataPath, env: process.env, explicit: adminSecretOption });
     if (secrets.warning)
@@ -120,7 +120,12 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     const router = express.Router();
     const store = createStore(resolvedDataPath);
     // Data migrations for this version run once, before any request, after a backup (docs/release-trains.md).
-    runBootMigrations({ dataPath: resolvedDataPath, version: PACKAGE_VERSION });
+    let bootMigrations = runBootMigrations({
+        dataPath: resolvedDataPath,
+        version: PACKAGE_VERSION,
+        migrations: migrationsOption,
+        onUpdate: (result) => { bootMigrations = result; },
+    });
     seedTestBlogPosts(store, resolvedDataPath);
     startLocalBlogScheduler({
         store,
@@ -418,7 +423,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
                 name: config?.name || '',
                 adminApplied: config?.adminSynced === true,
                 initialAdminPending: Boolean(readInitialAdminFile(resolvedDataPath)),
-                migrations: migrationsSummary(resolvedDataPath),
+                migrations: migrationsSummary(resolvedDataPath, { version: PACKAGE_VERSION, migrations: migrationsOption, boot: bootMigrations }),
                 ...loginAddressReport(req),
             }),
         }).catch(() => { });

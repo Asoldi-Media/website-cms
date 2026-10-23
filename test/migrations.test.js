@@ -1,21 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   MIGRATIONS,
   applyRestoreRequest,
   cmsStateDir,
+  migrationsHoldPath,
   migrationsLedgerPath,
+  migrationsLockPath,
   migrationsSummary,
+  readMigrationsHold,
   readMigrationsLedger,
   restoreRequestPath,
   runBootMigrations,
   runMigrations,
+  staleLockReason,
   trainAtOrBelow,
 } from '../server/migrations.js';
-import { backupDataDir, listBackups } from '../server/backup.js';
+import { backupDataDir, listBackups, pruneBackups } from '../server/backup.js';
 import { bootCms, fakeHub, waitFor } from './_cms-boot.js';
 
 const quiet = { error() {}, warn() {}, log() {} };
@@ -67,7 +72,7 @@ test('a pending migration runs once after one backup; the next boot is a no-op',
     assert.equal(ledger.applied['t-a'].attempts, 1);
     assert.ok(migrationsLedgerPath(root).startsWith(cmsStateDir(root)), 'ledger lives in the private state folder');
     const second = runMigrations({ dataPath: root, version: '2.3.0', migrations: [a, b], now: NOW + 1000, log: quiet });
-    assert.deepEqual(second, { status: 'none', ran: [], failed: null, backup: null });
+    assert.deepEqual(second, { status: 'none', ran: [], failed: null, backup: null, pending: [] });
     assert.equal(a.calls, 1);
     assert.equal(listBackups(root).length, 1, 'no second backup');
   } finally {
@@ -128,19 +133,181 @@ test('a failure stops the run, is recorded with the backup, and is retried at th
   }
 });
 
-test('a lock keeps two processes from migrating at once; a stale lock is taken over', () => {
+function writeLock(root, body) {
+  mkdirSync(cmsStateDir(root), { recursive: true });
+  writeFileSync(migrationsLockPath(root), typeof body === 'string' ? body : JSON.stringify(body));
+  return migrationsLockPath(root);
+}
+
+/** A process id that existed a moment ago and is gone now. */
+function deadPid() {
+  return spawnSync(process.execPath, ['-e', '']).pid;
+}
+
+test('staleLockReason: old, unreadable, own id, dead process; live and other-host locks hold', () => {
+  const alive = (pid) => pid === 4242;
+  const opts = { host: 'web-1', pid: 100, alive };
+  assert.equal(staleLockReason({ pid: 4242, host: 'web-1' }, 1000, opts), null, 'a live process holds it');
+  assert.equal(staleLockReason({ pid: 4242, host: 'web-1' }, 11 * 60 * 1000, opts), 'old');
+  assert.equal(staleLockReason({ pid: 100, host: 'web-1' }, 1000, opts), 'own-pid', 'a container restart reuses our id');
+  assert.equal(staleLockReason({ pid: 7, host: 'web-1' }, 1000, opts), 'dead-pid');
+  assert.equal(staleLockReason({ pid: 7 }, 1000, opts), 'dead-pid', 'a lock without host is from this host');
+  assert.equal(staleLockReason({ pid: 7, host: 'web-2' }, 1000, opts), null, 'another host is judged by age only');
+  assert.equal(staleLockReason(null, 1000, opts), null, 'an empty lock may be one being written');
+  assert.equal(staleLockReason(null, 6000, opts), 'unreadable');
+});
+
+test('a live lock keeps two processes from migrating at once; a dead or old one is taken over at once', () => {
   const root = site();
   try {
-    mkdirSync(cmsStateDir(root), { recursive: true });
-    const lock = path.join(cmsStateDir(root), 'migrations.lock');
-    writeFileSync(lock, '{"pid":1}');
     const a = counter('t-a');
-    assert.equal(runMigrations({ dataPath: root, version: '2.3.0', migrations: [a], now: Date.now(), log: quiet }).status, 'locked');
+    // The parent of this test process is alive and is not us.
+    writeLock(root, { pid: process.ppid, host: hostname(), at: new Date().toISOString() });
+    const locked = runMigrations({ dataPath: root, version: '2.3.0', migrations: [a], log: quiet });
+    assert.equal(locked.status, 'locked');
+    assert.deepEqual(locked.pending, ['t-a'], 'the locked result names what still has to run');
+    assert.equal(locked.holder.pid, process.ppid);
     assert.equal(a.calls, 0);
     const old = new Date(Date.now() - 11 * 60 * 1000);
-    utimesSync(lock, old, old);
-    assert.equal(runMigrations({ dataPath: root, version: '2.3.0', migrations: [a], now: Date.now(), log: quiet }).status, 'ok');
-    assert.ok(!existsSync(lock), 'the lock is released');
+    utimesSync(migrationsLockPath(root), old, old);
+    assert.equal(runMigrations({ dataPath: root, version: '2.3.0', migrations: [a], log: quiet }).status, 'ok', 'a lock older than 10 minutes is stale');
+    assert.ok(!existsSync(migrationsLockPath(root)), 'the lock is released');
+
+    const b = counter('t-b');
+    writeLock(root, { pid: deadPid(), host: hostname(), at: new Date().toISOString() });
+    const took = runMigrations({ dataPath: root, version: '2.3.0', migrations: [a, b], log: quiet });
+    assert.equal(took.status, 'ok', 'a fresh lock of a process that is gone is taken over at once');
+    assert.deepEqual(took.ran, ['t-b']);
+
+    const c = counter('t-c');
+    writeLock(root, { pid: process.pid, host: hostname(), at: new Date().toISOString() });
+    assert.equal(runMigrations({ dataPath: root, version: '2.3.0', migrations: [c], log: quiet }).status, 'ok', 'our own id means an earlier process with the same id died');
+    assert.ok(!readdirSync(cmsStateDir(root)).some((n) => n.includes('.stale-')), 'no renamed lock files are left behind');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('boot waits for a live lock that goes away, and runs the migrations', () => {
+  const root = site();
+  try {
+    const lock = writeLock(root, { pid: process.ppid, host: hostname(), at: new Date().toISOString() });
+    // Another process drops the lock after 300 ms while this one waits synchronously.
+    const helper = spawn(process.execPath, ['-e', `setTimeout(() => require('fs').rmSync(${JSON.stringify(lock)}, { force: true }), 300)`], { stdio: 'ignore' });
+    const a = counter('t-a');
+    const started = Date.now();
+    const result = runMigrations({ dataPath: root, version: '2.3.0', migrations: [a], log: quiet, lockWaitMs: 8000 });
+    helper.kill();
+    assert.equal(result.status, 'ok');
+    assert.equal(a.calls, 1);
+    assert.ok(Date.now() - started >= 250, 'it waited for the holder');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a locked boot serves, shows up in the heartbeat summary, and retries from a timer', () => {
+  const root = site();
+  try {
+    writeLock(root, { pid: process.ppid, host: hostname(), at: new Date().toISOString() });
+    const a = counter('t-a');
+    const timers = [];
+    const updates = [];
+    const boot = runBootMigrations({
+      dataPath: root, version: '2.3.0', migrations: [a], log: quiet, lockWaitMs: 0, retryMs: 1000, retries: 3,
+      schedule: (fn, ms) => timers.push({ fn, ms }),
+      onUpdate: (r) => updates.push(r),
+    });
+    assert.equal(boot.status, 'locked');
+    const summary = migrationsSummary(root, { version: '2.3.0', migrations: [a], boot });
+    assert.equal(summary.status, 'locked');
+    assert.deepEqual(summary.pending, ['t-a'], 'the heartbeat shows the unmigrated site');
+    assert.equal(summary.lockedBy.pid, process.ppid);
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].ms, 1000);
+    timers.shift().fn(); // still locked: schedules the next try
+    assert.equal(updates.at(-1).status, 'locked');
+    assert.equal(timers.length, 1);
+    rmSync(migrationsLockPath(root));
+    timers.shift().fn();
+    assert.equal(updates.at(-1).status, 'ok');
+    assert.equal(a.calls, 1);
+    assert.equal(timers.length, 0, 'no more retries once it ran');
+    const after = migrationsSummary(root, { version: '2.3.0', migrations: [a], boot: updates.at(-1) });
+    assert.deepEqual([after.status, after.pending], ['ok', []]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a failing migration over 12 boots keeps the pinned copy of the original data, and the summary names it', () => {
+  const root = site();
+  try {
+    writeFileSync(path.join(root, 'cms', 'orders.json'), '[{"id":"o1","total":100}]');
+    let broken = true;
+    const multiply = counter('t-multiply', '2.3.0', (ctx) => {
+      const rows = ctx.readJson('orders.json', []);
+      ctx.writeJson('orders.json', rows.map((r) => ({ ...r, total: r.total * 100 })));
+      if (broken) throw new Error('half done');
+      return { changed: rows.length };
+    });
+    const MIN = 60 * 1000;
+    const results = [];
+    for (let i = 0; i < 12; i += 1) {
+      results.push(runMigrations({ dataPath: root, version: '2.3.0', migrations: [multiply], now: NOW + i * MIN, log: quiet }));
+      backupDataDir(root, 'manual', { now: new Date(NOW + i * MIN + 1000) }); // other backups keep coming
+    }
+    const first = results[0].backup;
+    assert.ok(first);
+    assert.ok(results.every((r) => r.status === 'failed' && r.backup === first), 'every retry reuses the first backup');
+    assert.deepEqual(results.map((r) => r.reusedBackup), [false, ...Array(11).fill(true)]);
+    const sets = listBackups(root);
+    const original = sets.find((s) => s.id === first);
+    assert.ok(original, 'the pre-migration set survived pruning');
+    assert.equal(original.pin.until, null, 'pinned until the migration succeeds');
+    assert.equal(JSON.parse(readFileSync(path.join(original.dir, 'orders.json'), 'utf8'))[0].total, 100, 'it holds the original data');
+    assert.equal(sets.filter((s) => !s.pin).length, 10, 'the other sets are still pruned to 10');
+    assert.equal(JSON.parse(readFileSync(path.join(root, 'cms', 'orders.json'), 'utf8'))[0].total, 100 * 100 ** 12, 'the live data was damaged 12 times');
+    let summary = migrationsSummary(root, { version: '2.3.0', migrations: [multiply] });
+    assert.equal(summary.firstBackup, first);
+    assert.deepEqual(summary.failed, ['t-multiply']);
+    assert.deepEqual(summary.pending, ['t-multiply']);
+    assert.equal(readMigrationsLedger(root).applied['t-multiply'].backup, first);
+    assert.equal(readMigrationsLedger(root).applied['t-multiply'].attempts, 12);
+
+    broken = false;
+    const fixed = runMigrations({ dataPath: root, version: '2.3.0', migrations: [multiply], now: NOW + 13 * MIN, log: quiet });
+    assert.equal(fixed.status, 'ok');
+    assert.equal(fixed.backup, first);
+    const released = listBackups(root).find((s) => s.id === first);
+    assert.equal(released.pin.until, new Date(NOW + 13 * MIN + 30 * 24 * 3600 * 1000).toISOString(), 'kept 30 more days after success');
+    summary = migrationsSummary(root, { version: '2.3.0', migrations: [multiply] });
+    assert.equal(summary.firstBackup, first, 'still the set to restore for this release');
+    assert.equal(readMigrationsLedger(root).pendingBackup, null);
+    pruneBackups(root, { now: new Date(NOW + 44 * 24 * 3600 * 1000) });
+    assert.ok(!listBackups(root).some((s) => s.id === first), 'and then it expires');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a process killed mid-migration: the next boot reuses the recorded backup', () => {
+  const root = site();
+  try {
+    const crash = counter('t-crash', '2.3.0', () => { throw new Error('killed'); });
+    runMigrations({ dataPath: root, version: '2.3.0', migrations: [crash], now: NOW, log: quiet });
+    // A kill leaves only what was written before the migration ran: the recorded backup.
+    const ledger = readMigrationsLedger(root);
+    const pinned = ledger.pendingBackup.id;
+    delete ledger.applied['t-crash'];
+    ledger.runs = [];
+    writeFileSync(migrationsLedgerPath(root), JSON.stringify(ledger));
+    const ok = counter('t-crash');
+    const next = runMigrations({ dataPath: root, version: '2.3.0', migrations: [ok], now: NOW + 1000, log: quiet });
+    assert.equal(next.status, 'ok');
+    assert.equal(next.backup, pinned);
+    assert.equal(next.reusedBackup, true);
+    assert.equal(listBackups(root).length, 1, 'no second backup');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -211,14 +378,88 @@ test('a restore request rolls the data back to a backup before migrations run', 
   }
 });
 
-test('boot runs migrations and the heartbeat reports them', async () => {
+test('a restore reverts the migrations it undid, holds them for the running version, and keeps sign-in stores', () => {
+  const root = site();
+  try {
+    writeFileSync(path.join(root, 'cms', 'users.json'), '[{"id":"u1","passwordHash":"old"}]');
+    writeFileSync(path.join(root, 'cms', 'shop', 'sessions.json'), '[{"id":"s-revoked"}]');
+    const mark = counter('t-mark', '2.3.0', (ctx) => {
+      ctx.writeJson('products.json', ctx.readJson('products.json', []).map((r) => ({ ...r, marked: true })));
+      return { changed: 1 };
+    });
+    const done = runMigrations({ dataPath: root, version: '2.3.0', migrations: [mark], now: NOW, log: quiet });
+    assert.equal(done.status, 'ok');
+    // After the release: a password change and a revoked session.
+    writeFileSync(path.join(root, 'cms', 'users.json'), '[{"id":"u1","passwordHash":"new"}]');
+    writeFileSync(path.join(root, 'cms', 'shop', 'sessions.json'), '[]');
+    const firstBackup = migrationsSummary(root).firstBackup;
+    assert.equal(firstBackup, done.backup);
+    writeFileSync(restoreRequestPath(root), JSON.stringify({ backupId: firstBackup, requestedBy: 'developer', reason: 'rollback 2.3.0' }));
+    const boot = runBootMigrations({ dataPath: root, version: '2.3.0', migrations: [mark], now: NOW + 60000, log: quiet });
+    assert.equal(boot.restore.status, 'ok');
+    assert.deepEqual(boot.restore.reverted, ['t-mark']);
+    assert.deepEqual(boot.restore.skipped.sort(), ['shop/sessions.json', 'users.json']);
+    assert.equal(boot.status, 'held', 'the release being rolled back does not migrate the restored data again');
+    assert.deepEqual(boot.pending, ['t-mark']);
+    assert.equal(readFileSync(path.join(root, 'cms', 'products.json'), 'utf8'), '[{"id":"p1","name":"Genser"}]', 'data is back to before the migration');
+    assert.equal(readFileSync(path.join(root, 'cms', 'users.json'), 'utf8'), '[{"id":"u1","passwordHash":"new"}]', 'the password change stays');
+    assert.equal(readFileSync(path.join(root, 'cms', 'shop', 'sessions.json'), 'utf8'), '[]', 'the revoked session stays revoked');
+    assert.equal(readMigrationsHold(root).version, '2.3.0');
+    const summary = migrationsSummary(root, { version: '2.3.0', migrations: [mark], boot });
+    assert.deepEqual([summary.status, summary.hold.version, summary.lastRestore.backupId], ['held', '2.3.0', firstBackup]);
+    assert.equal(runMigrations({ dataPath: root, version: '2.3.0', migrations: [mark], now: NOW + 120000, log: quiet }).status, 'held', 'still held on every start of 2.3.0');
+    assert.equal(mark.calls, 1);
+    const fixForward = runMigrations({ dataPath: root, version: '2.3.1', migrations: [mark], now: NOW + 180000, log: quiet });
+    assert.equal(fixForward.status, 'ok', 'a patch release releases the hold and migrates again');
+    assert.deepEqual(fixForward.ran, ['t-mark']);
+    assert.ok(!existsSync(migrationsHoldPath(root)));
+    assert.equal(JSON.parse(readFileSync(path.join(root, 'cms', 'products.json'), 'utf8'))[0].marked, true);
+
+    writeFileSync(restoreRequestPath(root), JSON.stringify({ backupId: firstBackup, includeAuth: true, holdMigrations: false }));
+    const withAuth = applyRestoreRequest(root, { now: NOW + 240000, log: quiet, version: '2.3.1' });
+    assert.deepEqual(withAuth.skipped, []);
+    assert.equal(withAuth.held, null);
+    assert.equal(readFileSync(path.join(root, 'cms', 'users.json'), 'utf8'), '[{"id":"u1","passwordHash":"old"}]', 'includeAuth restores sign-in stores too');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('boot migrates data before serving, and the heartbeat reports a failure, the pending ids and the pinned backup', async () => {
+  const root = site();
+  const hub = await fakeHub({ siteKey: 'migrate-site', config: { name: 'Site', features: { users: true } } });
+  // Trains at or below the running package version, so both are pending at this boot.
+  const migrations = [
+    { id: '2.2.0-test-mark-products', train: '2.2.0', description: 'test', run(ctx) { ctx.writeJson('products.json', ctx.readJson('products.json', []).map((r) => ({ ...r, migrated: true }))); return { changed: 1 }; } },
+    { id: '2.2.0-test-broken', train: '2.2.0', description: 'test', run() { throw new Error('bad row 3'); } },
+  ];
+  const cms = await bootCms({ dataPath: root, hubUrl: hub.url, siteKey: 'migrate-site', migrations });
+  try {
+    assert.equal(JSON.parse(readFileSync(path.join(root, 'cms', 'products.json'), 'utf8'))[0].migrated, true, 'migrated before the first request');
+    await fetch(`${cms.base}/config`);
+    const beat = await waitFor(() => hub.state.heartbeats[0]);
+    const m = beat.migrations;
+    assert.deepEqual(m.failed, ['2.2.0-test-broken']);
+    assert.deepEqual(m.pending, ['2.2.0-test-broken']);
+    assert.equal(m.status, 'failed');
+    assert.ok(m.firstBackup && listBackups(root).some((s) => s.id === m.firstBackup && s.pin), 'the heartbeat names the pinned pre-migration set');
+    assert.equal(m.lastRun.backup, m.firstBackup);
+    assert.deepEqual(m.items.map((i) => [i.id, i.status]).sort(), [['2.2.0-test-broken', 'failed'], ['2.2.0-test-mark-products', 'ok']]);
+  } finally {
+    await cms.close();
+    await hub.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('boot with the shipped registry reports no failures', async () => {
   const root = site();
   const hub = await fakeHub({ siteKey: 'migrate-site', config: { name: 'Site', features: { users: true } } });
   const cms = await bootCms({ dataPath: root, hubUrl: hub.url, siteKey: 'migrate-site' });
   try {
     await fetch(`${cms.base}/config`);
     const beat = await waitFor(() => hub.state.heartbeats[0]);
-    assert.ok(beat.migrations && Array.isArray(beat.migrations.items) && Array.isArray(beat.migrations.failed), 'heartbeat carries the migration summary');
+    assert.ok(beat.migrations && Array.isArray(beat.migrations.items) && Array.isArray(beat.migrations.pending), 'heartbeat carries the migration summary');
     assert.deepEqual(beat.migrations.failed, []);
   } finally {
     await cms.close();
@@ -244,6 +485,25 @@ test('cms-backup CLI: list, create, request-restore (applied at the next boot), 
     const boot = runBootMigrations({ dataPath: root, version: '2.3.0', migrations: [], log: quiet });
     assert.equal(boot.restore.status, 'ok');
     assert.equal(readFileSync(path.join(root, 'cms', 'products.json'), 'utf8'), '[{"id":"p1","name":"Genser"}]');
+    assert.equal(readMigrationsHold(root).version, '2.3.0', 'the request holds migrations by default');
+    assert.equal(run(['release-hold', '--data', root], log), 0);
+    assert.match(out.pop(), /Released the hold of 2\.3\.0/);
+    assert.equal(readMigrationsHold(root), null);
+    assert.equal(run(['release-hold', '--data', root], log), 0);
+    assert.equal(out.pop(), 'No migration hold.');
+    assert.equal(run(['request-restore', '--data', root, '--id', id, '--include-auth', '--no-hold'], log), 0);
+    const request = JSON.parse(readFileSync(restoreRequestPath(root), 'utf8'));
+    assert.deepEqual([request.includeAuth, request.holdMigrations], [true, false]);
+    rmSync(restoreRequestPath(root));
+    writeFileSync(path.join(root, 'cms', 'products.json'), '[]');
+    writeFileSync(path.join(root, 'cms', 'admin.json'), '{"passwordHash":"rotated"}');
+    const withAdmin = backupDataDir(root, 'with-admin', { now: new Date(Date.now() + 1000) }).id;
+    writeFileSync(path.join(root, 'cms', 'admin.json'), '{"passwordHash":"rotated-again"}');
+    assert.equal(run(['restore', '--data', root, '--id', withAdmin], log), 0);
+    assert.ok(out.some((line) => /Left as they are \(sign-in, sessions, audit\): admin\.json/.test(line)));
+    assert.equal(readFileSync(path.join(root, 'cms', 'admin.json'), 'utf8'), '{"passwordHash":"rotated-again"}');
+    assert.equal(run(['restore', '--data', root, '--id', withAdmin, '--include-auth'], log), 0);
+    assert.equal(readFileSync(path.join(root, 'cms', 'admin.json'), 'utf8'), '{"passwordHash":"rotated"}');
     writeFileSync(path.join(root, 'cms', 'products.json'), '[]');
     assert.equal(run(['restore', '--data', root, '--id', id], log), 0);
     assert.equal(readFileSync(path.join(root, 'cms', 'products.json'), 'utf8'), '[{"id":"p1","name":"Genser"}]');

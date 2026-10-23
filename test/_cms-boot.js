@@ -10,11 +10,12 @@ export function listen(app) {
 }
 
 /** CMS mounted at /api/cms. Omit adminSecret to use env or the private data folder. */
-export async function bootCms({ dataPath, hubUrl = '', siteKey = 'access-site', adminSecret, siteSeed } = {}) {
+export async function bootCms({ dataPath, hubUrl = '', siteKey = 'access-site', adminSecret, siteSeed, migrations } = {}) {
   const app = express();
   app.use(express.json());
   const options = { dataPath, hubUrl, siteKey, siteSeed };
   if (adminSecret !== undefined) options.adminSecret = adminSecret;
+  if (migrations !== undefined) options.migrations = migrations;
   app.use('/api/cms', createCmsRoutes(options));
   const server = await listen(app);
   const origin = `http://127.0.0.1:${server.address().port}`;

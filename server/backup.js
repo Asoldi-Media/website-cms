@@ -6,6 +6,14 @@
  * its manifest.json exists; the manifest is written last. Sets are pruned to at most 10 and
  * to at most 30 days old, so erasure (privacy) reaches a backup when it expires.
  *
+ * A set can be pinned (pin.json in the set): pruning skips it while the pin holds. Boot
+ * migrations pin the copy taken before their first attempt until they succeed, and then for
+ * 30 more days, so repeated failing boots never prune away the only copy of the original data.
+ *
+ * A restore leaves sign-in, session and audit stores (RESTORE_SKIPPED_BY_DEFAULT) as they are
+ * unless includeAuth is set, so a data rollback never undoes a password change or brings back
+ * a revoked session or a used one-time token.
+ *
  * Secrets (cms/private/**), uploads and media are not copied. Nothing here is served by URL.
  */
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'fs';
@@ -16,6 +24,7 @@ export const BACKUP_MAX_SETS = 10;
 export const BACKUP_MAX_AGE_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MANIFEST = 'manifest.json';
+const PIN = 'pin.json';
 /** An incomplete set (no manifest) older than this is a crashed backup and is removed. */
 const INCOMPLETE_GRACE_MS = 60 * 60 * 1000;
 
@@ -29,7 +38,8 @@ export const BACKUP_PERSONAL_DATA_STORE = Object.freeze({
     owner: 'WS6',
     path: 'cms/backups/*',
     fields: Object.freeze(['copies of all cms JSON stores']),
-    retention: Object.freeze({ days: BACKUP_MAX_AGE_DAYS, maxSets: BACKUP_MAX_SETS, action: 'expire' }),
+    /** A set pinned by a failing boot migration is kept until that migration succeeds, then expires after `days`. */
+    retention: Object.freeze({ days: BACKUP_MAX_AGE_DAYS, maxSets: BACKUP_MAX_SETS, action: 'expire', pinned: 'kept until the migration that pinned it succeeds, then expires after the same number of days' }),
     /** Backups are copies; an export reads the live stores instead. */
     export: () => null,
     /** Erasure reaches backups when they expire; report when the last copy is gone. */
@@ -61,17 +71,39 @@ function jsonFilesIn(dir) {
         .sort();
 }
 
-function readManifest(setDir) {
+function readJsonIn(setDir, name) {
     try {
-        return JSON.parse(readFileSync(join(setDir, MANIFEST), 'utf8'));
+        return JSON.parse(readFileSync(join(setDir, name), 'utf8'));
     }
     catch {
         return null;
     }
 }
 
+function readManifest(setDir) {
+    return readJsonIn(setDir, MANIFEST);
+}
+
+/** { reason, at, until } or null; until null means held until released. */
+function readPin(setDir) {
+    const pin = readJsonIn(setDir, PIN);
+    if (!pin || typeof pin !== 'object')
+        return null;
+    return { reason: String(pin.reason || ''), at: String(pin.at || ''), until: pin.until == null ? null : String(pin.until) };
+}
+
+/** True while a pin keeps its set from pruning: no end yet, an end in the future, or an unreadable end. */
+export function pinHolds(pin, now = new Date()) {
+    if (!pin)
+        return false;
+    if (pin.until == null)
+        return true;
+    const end = Date.parse(pin.until);
+    return !Number.isFinite(end) || end > new Date(now).getTime();
+}
+
 /**
- * Every backup set, newest first: { id, dir, label, createdAt, complete, files }.
+ * Every backup set, newest first: { id, dir, label, createdAt, complete, files, pin }.
  * `createdAt` comes from the manifest, else the folder time.
  */
 export function listBackups(dataPath) {
@@ -100,6 +132,7 @@ export function listBackups(dataPath) {
             createdAt,
             complete: Boolean(manifest),
             files: Array.isArray(manifest?.files) ? manifest.files : [],
+            pin: readPin(dir),
         });
     }
     return sets.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || (a.id < b.id ? 1 : -1));
@@ -107,7 +140,8 @@ export function listBackups(dataPath) {
 
 /**
  * Remove expired sets: older than maxAgeDays, beyond the newest maxSets complete sets, and
- * incomplete sets (a crash mid-backup) older than one hour. Returns the removed ids.
+ * incomplete sets (a crash mid-backup) older than one hour. A complete set whose pin holds is
+ * kept and does not count towards maxSets. Returns the removed ids.
  */
 export function pruneBackups(dataPath, { now = new Date(), maxSets = BACKUP_MAX_SETS, maxAgeDays = BACKUP_MAX_AGE_DAYS } = {}) {
     const nowMs = new Date(now).getTime();
@@ -118,6 +152,8 @@ export function pruneBackups(dataPath, { now = new Date(), maxSets = BACKUP_MAX_
         let drop = false;
         if (!set.complete)
             drop = age > INCOMPLETE_GRACE_MS;
+        else if (pinHolds(set.pin, now))
+            drop = false;
         else if (age > maxAgeDays * DAY_MS)
             drop = true;
         else if (kept >= maxSets)
@@ -169,19 +205,53 @@ export function backupDataDir(dataPath, label, { now = new Date(), maxSets = BAC
 }
 
 /**
- * Put a complete backup set back into {dataPath}/cms (rollback). The current data is first
- * backed up as `pre-restore`. Files that the set does not contain are left as they are.
- * Returns { restored: [files], safety: <id of the pre-restore set> }.
+ * Pin a complete set so pruning keeps it: until null holds it until released, a date holds it
+ * until then. Returns the pin written.
  */
-export function restoreBackup(dataPath, id, { now = new Date() } = {}) {
+export function pinBackup(dataPath, id, { reason = '', until = null, now = new Date() } = {}) {
+    const set = listBackups(dataPath).find((entry) => entry.id === id);
+    if (!set || !set.complete)
+        throw new Error(`No complete backup set ${id}.`);
+    const pin = { reason: String(reason).slice(0, 200), at: new Date(now).toISOString(), until: until == null ? null : new Date(until).toISOString() };
+    writeJsonAtomic(join(set.dir, PIN), pin);
+    return pin;
+}
+
+/** End a pin keepDays from now; after that the set's normal age and count rules apply. Null when the set has no pin. */
+export function releaseBackupPin(dataPath, id, { now = new Date(), keepDays = BACKUP_MAX_AGE_DAYS } = {}) {
+    const set = listBackups(dataPath).find((entry) => entry.id === id);
+    if (!set || !set.complete || !set.pin)
+        return null;
+    return pinBackup(dataPath, id, { reason: set.pin.reason, until: new Date(new Date(now).getTime() + keepDays * DAY_MS), now });
+}
+
+/**
+ * Stores that a restore leaves alone unless includeAuth is set: admin and user credentials,
+ * shop sessions and one-time login tokens, burned SSO nonces and the audit logs. Rolling them
+ * back would undo password changes, revive revoked sessions or used tokens, and drop audit rows.
+ */
+export const RESTORE_SKIPPED_BY_DEFAULT = Object.freeze(['admin.json', 'users.json', 'sso-nonces.json', 'audit.json', 'shop/sessions.json', 'shop/loginTokens.json', 'shop/audit.json']);
+
+/**
+ * Put a complete backup set back into {dataPath}/cms (rollback). The current data is first
+ * backed up as `pre-restore`. Files that the set does not contain are left as they are, and so
+ * are RESTORE_SKIPPED_BY_DEFAULT unless includeAuth is true.
+ * Returns { restored: [files], skipped: [files], safety: <id of the pre-restore set> }.
+ */
+export function restoreBackup(dataPath, id, { now = new Date(), includeAuth = false } = {}) {
     const set = listBackups(dataPath).find((entry) => entry.id === id);
     if (!set || !set.complete)
         throw new Error(`No complete backup set ${id}.`);
     // Read the set first: the safety backup below prunes, and may remove an old set.
     const contents = [];
+    const skipped = [];
     for (const file of set.files) {
         if (!/^(shop\/)?[^/\\]+\.json$/.test(file))
             continue;
+        if (!includeAuth && RESTORE_SKIPPED_BY_DEFAULT.includes(file)) {
+            skipped.push(file);
+            continue;
+        }
         const from = join(set.dir, ...file.split('/'));
         if (existsSync(from))
             contents.push([file, readFileSync(from)]);
@@ -192,5 +262,5 @@ export function restoreBackup(dataPath, id, { now = new Date() } = {}) {
         writeFileAtomic(join(dataPath, 'cms', ...file.split('/')), data);
         restored.push(file);
     }
-    return { restored, safety: safety.id };
+    return { restored, skipped, safety: safety.id };
 }
