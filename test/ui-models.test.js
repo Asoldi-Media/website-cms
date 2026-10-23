@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { formatMinor, parseMoneyInput } from '../client/ui/money.js';
 import { ariaSort, nextSort, pageInfo, paginate, searchRows, selectionState, sortRows, toggleAll, toggleRow } from '../client/ui/table-model.js';
 import { agenda, calendarColumns, daysInView, isoDay, layoutDay, shiftDate, startOfWeek, timeSlots, weekDays } from '../client/ui/calendar-model.js';
-import { confirmLeave, hasUnsavedWork, isDirty, registerLeaveGuard, beforeUnloadHandler } from '../client/ui/dirty.js';
+import { confirmLeave, hasUnsavedWork, holdBeforeUnload, isDirty, registerLeaveGuard, beforeUnloadHandler } from '../client/ui/dirty.js';
 import { comboboxKey, rovingIndex } from '../client/ui/keys.js';
 import { FOCUSABLE_SELECTOR, getFocusable, trapTab } from '../client/ui/focus.js';
 import { makeToast, notify, subscribeToasts } from '../client/ui/toast-bus.js';
@@ -124,6 +124,35 @@ test('dirty state: deep compare and leave guards for the router and the browser'
   const quiet = { preventDefault() { this.prevented = true; } };
   beforeUnloadHandler(quiet);
   assert.equal(quiet.prevented, undefined);
+});
+
+test('two dirty forms share one beforeunload listener; unmounting one keeps the prompt for the other', () => {
+  const win = new EventTarget();
+  const fire = () => {
+    const event = new Event('beforeunload', { cancelable: true });
+    win.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  // Mount: a drawer editor (clean) and a page form (dirty), each the way useDirty does it.
+  const drawerGuard = registerLeaveGuard(() => false);
+  const drawerUnload = holdBeforeUnload(win);
+  const pageGuard = registerLeaveGuard(() => true);
+  const pageUnload = holdBeforeUnload(win);
+  assert.equal(fire(), true);
+  // The drawer closes.
+  drawerGuard();
+  drawerUnload();
+  drawerUnload(); // a second release is ignored
+  assert.equal(fire(), true, 'the page form still asks before closing');
+  pageUnload();
+  assert.equal(fire(), false, 'the listener goes with the last holder (even with a dirty guard left)');
+  pageGuard();
+  const again = holdBeforeUnload(win);
+  const guard = registerLeaveGuard(() => true);
+  assert.equal(fire(), true, 'a later form attaches it again');
+  guard();
+  again();
+  assert.equal(typeof holdBeforeUnload(null), 'function', 'no window (server render): a no-op');
 });
 
 test('keyboard rules: roving focus and the combobox listbox', () => {

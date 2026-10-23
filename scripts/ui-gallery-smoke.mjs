@@ -57,7 +57,9 @@ function serve() {
     res.writeHead(200, { 'content-type': MIME[path.extname(target)] || 'application/octet-stream' });
     res.end(readFileSync(target));
   });
-  return new Promise((resolve) => server.listen(PORT, '0.0.0.0', () => resolve(server)));
+  // Loopback only, unless a browser elsewhere (--public-host, e.g. another container) must reach it.
+  const bindHost = args['public-host'] ? '0.0.0.0' : '127.0.0.1';
+  return new Promise((resolve) => server.listen(PORT, bindHost, () => resolve(server)));
 }
 
 /** Runs inside the page: names, labels, ids and text contrast (WCAG AA). */
@@ -108,20 +110,26 @@ function pageAudit() {
   const checked = new Set();
   for (let t = walker.nextNode(); t; t = walker.nextNode()) {
     const el = t.parentElement;
-    if (!t.textContent.trim() || !el || checked.has(el) || !visible(el) || el.closest('svg, option, .cms-sr-only, [disabled], :disabled')) continue;
+    // Inactive controls are exempt from WCAG 1.4.3.
+    if (!t.textContent.trim() || !el || checked.has(el) || !visible(el) || el.closest('svg, option, .cms-sr-only, [disabled], :disabled, [aria-disabled="true"]')) continue;
     checked.add(el);
     const s = getComputedStyle(el);
     const fg = parse(s.color);
     if (!fg) continue;
     const bg = bgOf(el);
-    const blend = fg.rgb.map((v, i) => Math.round(v * fg.a + bg[i] * (1 - fg.a)));
+    // Faded text is checked, not skipped: opacity on the element and its ancestors fades the text
+    // towards the background behind it.
+    let opacity = 1;
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) opacity *= Number(getComputedStyle(n).opacity) || 0;
+    if (opacity <= 0.01) continue; // invisible
+    const alpha = fg.a * opacity;
+    const blend = fg.rgb.map((v, i) => Math.round(v * alpha + bg[i] * (1 - alpha)));
     const l1 = lum(blend);
     const l2 = lum(bg);
     const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
     const size = parseFloat(s.fontSize);
     const large = size >= 24 || (size >= 18.66 && Number(s.fontWeight) >= 700);
-    const faded = Number(s.opacity) < 1 || el.closest('[class*="opacity-"]');
-    if (!faded && ratio < (large ? 3 : 4.5)) problems.push(`contrast ${ratio.toFixed(2)} for "${t.textContent.trim().slice(0, 30)}"`);
+    if (ratio < (large ? 3 : 4.5)) problems.push(`contrast ${ratio.toFixed(2)}${opacity < 1 ? ` (opacity ${opacity.toFixed(2)})` : ''} for "${t.textContent.trim().slice(0, 30)}"`);
   }
   return problems;
 }

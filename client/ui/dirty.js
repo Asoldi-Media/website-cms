@@ -55,6 +55,26 @@ export function beforeUnloadHandler(event) {
   return '';
 }
 
+let unloadHolders = 0;
+
+/**
+ * Hold the shared beforeunload listener: it is added when the first holder arrives and removed
+ * only when the last one leaves, so one form unmounting never drops the prompt of another that
+ * is still dirty. Returns the release function (safe to call twice).
+ */
+export function holdBeforeUnload(target = typeof window === 'undefined' ? null : window) {
+  if (!target) return () => {};
+  if (unloadHolders === 0) target.addEventListener('beforeunload', beforeUnloadHandler);
+  unloadHolders += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    unloadHolders -= 1;
+    if (unloadHolders === 0) target.removeEventListener('beforeunload', beforeUnloadHandler);
+  };
+}
+
 /**
  * useDirty(initial, current) -> true while current differs from initial. While dirty, the page
  * holds a leave guard (router) and a beforeunload prompt (browser). After a save, set `initial`
@@ -66,10 +86,10 @@ export function useDirty(initial, current) {
   dirtyRef.current = dirty;
   useEffect(() => {
     const unregister = registerLeaveGuard(() => dirtyRef.current);
-    window.addEventListener('beforeunload', beforeUnloadHandler);
+    const releaseUnload = holdBeforeUnload();
     return () => {
       unregister();
-      window.removeEventListener('beforeunload', beforeUnloadHandler);
+      releaseUnload();
     };
   }, []);
   return dirty;
