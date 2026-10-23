@@ -1,0 +1,301 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import {
+  BUNDLES,
+  FEATURE_ALIASES,
+  FEATURE_NODES,
+  FEATURE_TREE,
+  SERVICE_CATALOG,
+  TIER_SERVICES,
+  compareVersions,
+  createFeatureRegistry,
+  featurePromptBlock,
+  legacyFromTree,
+  normalizeFeatureKey,
+  resolveFeatures,
+  servicesFor,
+  shopModeCap,
+  treeInputFromLegacy,
+  validateFeatureSpec,
+  validateRegistry,
+} from '../server/features.js';
+
+const readJson = (rel) => JSON.parse(readFileSync(new URL(rel, import.meta.url), 'utf8'));
+const MATRIX = readJson('./fixtures/feature-matrix.json');
+const FROZEN = readJson('./fixtures/feature-keys.v1.json');
+
+// WS8 delivery vocabulary (packages/suite/core/delivery/vocab.js), copied by hand: the only ids a bundle may use.
+const WS8_SERVICE_IDS = ['site', 'changes', 'seo', 'social', 'email', 'blog', 'ecom', 'dashboard', 'multilingual', 'unlimited', 'catalog', 'booking', 'backlinks'];
+const WS8_ONE_TIME_ADDON_IDS = ['pos', 'thirdpartyhost'];
+const WS8_TIER_SERVICES = {
+  'tier-1-standard': ['site', 'changes', 'blog'],
+  'tier-2-seo': ['site', 'changes', 'blog', 'seo', 'social', 'email', 'backlinks'],
+  'tier-3-ecommerce': ['site', 'changes', 'blog', 'seo', 'social', 'email', 'backlinks', 'ecom', 'dashboard', 'multilingual'],
+  custom: [],
+};
+
+function inputFor(profile) {
+  if (profile.legacy) return treeInputFromLegacy(profile.legacy);
+  const s = servicesFor({ sitePlan: profile.sitePlan });
+  return { services: s.services, tierId: s.tierId, catalogType: profile.sitePlan?.catalogType };
+}
+
+function resolveProfile(name) {
+  const profile = MATRIX.profiles[name];
+  return resolveFeatures({ ...inputFor(profile), spec: profile.spec });
+}
+
+function cell(resolved, key) {
+  if (resolved.effective.has(key)) return 'E';
+  return resolved.entitled.has(key) ? 'o' : '-';
+}
+
+test('(a) golden matrix: 12 profiles x every key match the hand-authored table', () => {
+  assert.equal(MATRIX.profileOrder.length, 12);
+  assert.deepEqual(Object.keys(MATRIX.matrix).sort(), FEATURE_NODES.map((n) => n.key).sort(), 'the matrix covers every key, no more');
+  const mismatches = [];
+  MATRIX.profileOrder.forEach((name, col) => {
+    const resolved = resolveProfile(name);
+    for (const [key, row] of Object.entries(MATRIX.matrix)) {
+      assert.equal(row.length, 12, `${key} has 12 cells`);
+      if (cell(resolved, key) !== row[col]) mismatches.push(`${name} ${key}: expected ${row[col]} got ${cell(resolved, key)}`);
+    }
+    assert.deepEqual(resolved.values, MATRIX.expectedValues[name], `${name} enum values`);
+    assert.equal(shopModeCap(resolved), MATRIX.expectedShopModeCap[name], `${name} shop mode cap`);
+  });
+  assert.deepEqual(mismatches, []);
+});
+
+test('(b) named golden cases', () => {
+  const t1ecom = resolveProfile('tier1Ecom');
+  for (const key of ['shop.checkout', 'shop.payments.stripe', 'email.automations.abandonedCart']) assert.ok(t1ecom.effective.has(key), `tier1+ecom: ${key} effective`);
+  assert.ok(!t1ecom.entitled.has('email.campaigns'), 'tier1+ecom: email.campaigns not entitled');
+  assert.ok(resolveProfile('tier2Booking').effective.has('shop.bookings'), 'tier2+booking: shop.bookings effective');
+  assert.ok(resolveProfile('customLegacyEcom').effective.has('shop.checkout'), 'custom + legacy ecommerce: checkout effective');
+  const t1cat = resolveProfile('tier1Catalog');
+  assert.ok(t1cat.effective.has('shop'));
+  assert.ok(!t1cat.entitled.has('shop.checkout'));
+  assert.equal(shopModeCap(t1cat), 'display');
+});
+
+test('owner decisions: blog on every tier, auto posts and the link network from tier 2, no standalone mode', () => {
+  const tiers = ['tier1', 'tier2', 'tier3'].map(resolveProfile);
+  for (const r of tiers) {
+    assert.ok(r.effective.has('blog') && r.effective.has('blog.posts'), `${r.tierId}: client-written blog`);
+  }
+  assert.ok(!tiers[0].entitled.has('blog.autoPosts'), 'tier 1 gets no automatic posts');
+  assert.ok(tiers[1].effective.has('blog.autoPosts') && tiers[2].effective.has('blog.autoPosts'));
+  assert.ok(!tiers[0].entitled.has('seo.linkNetwork'));
+  assert.ok(tiers[1].effective.has('seo.linkNetwork') && tiers[2].effective.has('seo.linkNetwork'), 'backlink network on by default from tier 2');
+  // Only the seo service may entitle automatic posts (WS8 SERVICE_EXCLUSIVE_FEATURES).
+  for (const [id, bundle] of BUNDLES) {
+    if (id !== 'seo') assert.ok(!bundle.keys.has('blog.autoPosts'), `${id} must not entitle blog.autoPosts`);
+  }
+  assert.ok(BUNDLES.get('backlinks').keys.has('seo.linkNetwork'), 'the backlinks service anchors the link network');
+  const keys = FEATURE_NODES.map((n) => n.key);
+  assert.ok(!keys.includes('site.standalone') && !keys.includes('email.ownProvider'), 'standalone mode and own email provider are not features');
+  assert.equal(normalizeFeatureKey('blog.localPosts'), 'blog.autoPosts');
+  assert.equal(normalizeFeatureKey('seo.backlinkNetwork'), 'seo.linkNetwork');
+  // A custom plan with seo but without the backlinks service has no network.
+  const customSeo = resolveFeatures({ services: ['site', 'seo'], tierId: 'custom' });
+  assert.ok(customSeo.effective.has('blog.autoPosts') && !customSeo.entitled.has('seo.linkNetwork'));
+});
+
+test('(c) registry invariants: parents, owners, WS8 ids, tier services, budget', () => {
+  assert.deepEqual(validateRegistry(FEATURE_TREE), []);
+  const keys = new Set(FEATURE_NODES.map((n) => n.key));
+  for (const node of FEATURE_NODES) {
+    const parent = node.key.includes('.') ? node.key.slice(0, node.key.lastIndexOf('.')) : null;
+    if (parent) assert.ok(keys.has(parent), `${node.key} has its parent`);
+    assert.ok(node.owner, `${node.key} has an owner`);
+    assert.ok(node.label.nb && node.label.en && node.hint.nb && node.hint.en, `${node.key} has nb/en label and hint`);
+    assert.ok(node.hint.nb.length <= 80 && node.hint.en.length <= 80, `${node.key} hint <= 80 chars`);
+  }
+  assert.ok(FEATURE_NODES.length <= 90, 'key budget');
+  const allowed = new Set([...WS8_SERVICE_IDS, ...WS8_ONE_TIME_ADDON_IDS]);
+  for (const id of BUNDLES.keys()) assert.ok(allowed.has(id), `bundle ${id} is a WS8 id`);
+  assert.deepEqual(SERVICE_CATALOG.map((s) => s.id), [...WS8_SERVICE_IDS, ...WS8_ONE_TIME_ADDON_IDS], 'catalog mirrors WS8 order');
+  assert.deepEqual(JSON.parse(JSON.stringify(TIER_SERVICES)), WS8_TIER_SERVICES, 'tierServices mirror WS8 TIER_SERVICES');
+
+  const broken = JSON.parse(JSON.stringify(FEATURE_TREE));
+  broken.nodes.push({ key: 'orphan.child', type: 'bool', scope: 'client', default: false, since: '2.3.0', label: { nb: 'x', en: 'x' }, hint: { nb: 'x', en: 'x' } });
+  broken.bundles.nettbutikk = { keys: ['shop'] };
+  const problems = validateRegistry(broken).join('\n');
+  assert.match(problems, /orphan\.child: parent orphan is not a node/);
+  assert.match(problems, /orphan\.child: no owner/);
+  assert.match(problems, /bundle nettbutikk is not a WS8 service/);
+  assert.throws(() => createFeatureRegistry(broken), /Invalid feature tree/);
+});
+
+test('(d) append-only: every frozen v1 key still exists with the same type and enum values', () => {
+  const byKey = new Map(FEATURE_NODES.map((n) => [n.key, n]));
+  assert.equal(FROZEN.keys.length, 85);
+  for (const frozen of FROZEN.keys) {
+    const node = byKey.get(frozen.key);
+    assert.ok(node, `frozen key ${frozen.key} was removed or renamed`);
+    assert.equal(node.type, frozen.type, `${frozen.key} changed type`);
+    for (const value of frozen.values || []) assert.ok(node.values.includes(value), `${frozen.key} lost enum value ${value}`);
+  }
+  // The check catches a removal and a type change.
+  const fail = (nodes) => FROZEN.keys.filter((f) => !nodes.some((n) => n.key === f.key && n.type === f.type)).map((f) => f.key);
+  assert.deepEqual(fail(FEATURE_NODES.filter((n) => n.key !== 'shop.giftcards')), ['shop.giftcards']);
+  assert.deepEqual(fail(FEATURE_NODES.map((n) => (n.key === 'blog' ? { ...n, type: 'enum' } : n))), ['blog']);
+  for (const [alias] of Object.entries(FEATURE_ALIASES)) assert.ok(!byKey.has(alias), `alias ${alias} is not also a key`);
+});
+
+test('(e) the prompt block stays under 9,000 characters and collapses subtrees', () => {
+  const tier3 = resolveProfile('tier3');
+  const block = featurePromptBlock(tier3, { rev: 7, plan: 'tier-3-ecommerce' });
+  assert.ok(block.length <= 9000, `tier 3 block is ${block.length}`);
+  assert.match(block, /^CMS features v1 rev 7 plan tier-3-ecommerce services site,changes,seo,social,email,blog,ecom,dashboard,multilingual,backlinks/);
+  assert.match(block, /^shop\.catalog \[enum normal\|tiers\|menu\] = normal \| agency$/m);
+  assert.match(block, /^shop\.subscriptions \[bool\] E\/off -> off \| client$/m);
+  assert.match(block, /^i18n \[bool\] E\/off -> off \| agency \| \(children hidden\)$/m);
+  assert.ok(!/^i18n\.content /m.test(block), 'children of an off subtree are not printed');
+
+  const allOn = resolveFeatures({
+    services: [...WS8_SERVICE_IDS, ...WS8_ONE_TIME_ADDON_IDS],
+    spec: { defaults: Object.fromEntries(FEATURE_NODES.filter((n) => n.type === 'bool').map((n) => [n.key, true])) },
+  });
+  assert.equal(allOn.effective.size, FEATURE_NODES.length, 'every key effective');
+  const full = featurePromptBlock(allOn);
+  assert.ok(full.length <= 9000, `all-keys-on block is ${full.length}`);
+  assert.equal(full.split('\n').length, FEATURE_NODES.length + 3, 'one line per key plus header, legend and footer');
+
+  const tier1 = featurePromptBlock(resolveProfile('tier1'));
+  assert.match(tier1, /^email \[bool\] not entitled \(Inkludert i Tier 2\) \| \(children hidden\)$/m);
+  assert.match(tier1, /^shop \[bool\] E\/off -> off \| agency \| \(children hidden\)$/m);
+  assert.match(tier1, /^i18n \[bool\] not entitled \(Inkludert i Tier 3\)/m);
+  assert.ok(!/email\.campaigns/.test(tier1));
+});
+
+test('(f) legacy flags survive the tree: legacyFromTree(resolve(treeInputFromLegacy(x))) covers x for all 128 combinations', () => {
+  const flags = ['users', 'analytics', 'ecommerce', 'blog', 'socialSync', 'emailMarketing', 'general'];
+  for (let mask = 0; mask < 128; mask += 1) {
+    const x = Object.fromEntries(flags.map((flag, i) => [flag, Boolean(mask & (1 << i))]));
+    for (const websitePlan of ['custom', 'tier-1-standard']) {
+      const out = legacyFromTree(resolveFeatures(treeInputFromLegacy({ features: x, websitePlan })));
+      for (const flag of flags) {
+        if (flag === 'socialSync') {
+          assert.equal(out.socialSync, false, 'socialSync is always false (the stub tab goes)');
+        } else if (x[flag]) {
+          assert.equal(out[flag], true, `${flag} kept for ${JSON.stringify(x)} on ${websitePlan}`);
+        }
+      }
+      assert.equal(out.users, true);
+    }
+  }
+});
+
+test('servicesFor: sitePlan, websitePlan and legacy sources; unknown ids are reported, never guessed', () => {
+  assert.deepEqual(servicesFor({ sitePlan: { tierId: 'tier-1-standard', services: ['ecom', 'nettbutikk'], oneTimeAddOns: ['pos'] } }), {
+    services: ['site', 'changes', 'blog', 'ecom', 'pos'],
+    tierId: 'tier-1-standard',
+    source: 'sitePlan',
+    unknown: ['nettbutikk'],
+  });
+  assert.deepEqual(servicesFor({ websitePlan: 'tier-2-seo' }).source, 'websitePlan');
+  assert.deepEqual(servicesFor({ legacyFeatures: { ecommerce: true } }), { services: ['site', 'ecom'], tierId: null, source: 'legacy', unknown: [] });
+  assert.deepEqual(servicesFor({}), { services: ['site'], tierId: null, source: 'none', unknown: [] });
+  const resolved = resolveFeatures({ services: ['site', 'shop'] });
+  assert.deepEqual(resolved.unknownServices, ['shop']);
+  assert.ok(!resolved.effective.has('shop.checkout'), 'an alias is not a service id here');
+});
+
+test('spec and client toggles: grants, revokes, locks, defaults, values and scopes', () => {
+  const base = { services: ['site', 'changes', 'blog'], tierId: 'tier-1-standard' };
+  // Agency grant reaches ancestors; revoke wins over the plan.
+  const granted = resolveFeatures({ ...base, spec: { grant: ['shop.subscriptions'], defaults: { shop: true, 'shop.subscriptions': true } } });
+  assert.ok(granted.effective.has('shop.subscriptions'));
+  assert.ok(!granted.entitled.has('shop.checkout'), 'a key grant does not entitle siblings');
+  const revoked = resolveFeatures({ ...base, spec: { revoke: ['blog'] } });
+  assert.ok(!revoked.entitled.has('blog') && !revoked.entitled.has('blog.posts'), 'revoking a parent removes its subtree');
+  // Service grants and revokes; site cannot be revoked.
+  const svc = resolveFeatures({ ...base, spec: { grantServices: ['ecom'], revokeServices: ['changes', 'site'] } });
+  assert.ok(svc.effective.has('shop.checkout'));
+  assert.ok(!svc.entitled.has('changeRequests'));
+  assert.ok(svc.effective.has('users'), 'site stays');
+  // Client toggles apply only to client-scope, entitled, unlocked keys.
+  const tier3 = { services: servicesFor({ sitePlan: { tierId: 'tier-3-ecommerce' } }).services, tierId: 'tier-3-ecommerce' };
+  const toggled = resolveFeatures({ ...tier3, client: { enabled: { 'shop.discounts': false, 'shop.giftcards': true, shop: false, 'shop.payments.paypal': false } }, spec: { locks: ['shop.payments.paypal'] } });
+  assert.ok(!toggled.effective.has('shop.discounts'), 'client turned discounts off');
+  assert.ok(toggled.effective.has('shop.giftcards'), 'client turned gift cards on');
+  assert.ok(toggled.effective.has('shop'), 'shop is agency scope: the client toggle is ignored');
+  assert.ok(toggled.effective.has('shop.payments.paypal'), 'a locked key ignores the client toggle');
+  const paypal = toggled.nodes.find((n) => n.key === 'shop.payments.paypal');
+  assert.equal(paypal.lock, 'agency');
+  assert.equal(paypal.canToggle, false);
+  const discounts = toggled.nodes.find((n) => n.key === 'shop.discounts');
+  assert.deepEqual({ lock: discounts.lock, canToggle: discounts.canToggle, enabled: discounts.enabled, effective: discounts.effective }, { lock: null, canToggle: true, enabled: false, effective: false });
+  // requires: Vipps needs Stripe.
+  const noStripe = resolveFeatures({ ...tier3, client: { 'shop.payments.vipps': true, 'shop.payments.stripe': false } });
+  assert.ok(!noStripe.effective.has('shop.payments.vipps'));
+  const vipps = noStripe.nodes.find((n) => n.key === 'shop.payments.vipps');
+  assert.equal(vipps.enabled, true);
+  assert.deepEqual(vipps.requires, ['shop.payments.stripe']);
+  // Values: spec wins, then the highest bundle value, then the catalog type.
+  assert.equal(resolveFeatures({ ...tier3, spec: { values: { 'analytics.level': 'basic' } } }).values['analytics.level'], 'basic');
+  assert.equal(resolveFeatures({ ...tier3, catalogType: 'menu' }).values['shop.catalog'], 'menu');
+  assert.equal(resolveFeatures({ ...tier3, catalogType: 'meny' }).values['shop.catalog'], 'normal', 'unknown catalog types fall back');
+  // Plan lock texts.
+  const t1 = resolveFeatures(base);
+  assert.equal(t1.nodes.find((n) => n.key === 'email').lockText, 'Inkludert i Tier 2');
+  assert.equal(t1.nodes.find((n) => n.key === 'shop.checkout').lockText, 'Inkludert i Tier 3');
+  assert.deepEqual(t1.includedFrom['shop.bookings'], { tier: 3, services: ['ecom', 'booking'] });
+  assert.equal(resolveFeatures({ ...base, lang: 'en' }).nodes.find((n) => n.key === 'email').lockText, 'Included in Tier 2');
+  const custom = resolveFeatures({ services: ['site'], tierId: 'custom' });
+  assert.equal(custom.nodes.find((n) => n.key === 'changeRequests').lockText, 'Inkludert i Tier 1');
+});
+
+test('version skew: keys newer than the hub registry come from the CMS bundles', () => {
+  const tree = JSON.parse(JSON.stringify(FEATURE_TREE));
+  tree.registryVersion = '2.4.0';
+  tree.nodes.push({ key: 'shop.newThing', type: 'bool', scope: 'client', default: true, owner: 'WS6', since: '2.4.0', label: { nb: 'Ny', en: 'New' }, hint: { nb: 'Ny', en: 'New' } });
+  const registry = createFeatureRegistry(tree);
+  const services = registry.servicesFor({ sitePlan: { tierId: 'tier-3-ecommerce' } }).services;
+  // An old hub (registry 2.3.0) lists what it knows; shop.newThing is not in its list.
+  const hubEntitled = [...registry.resolveFeatures({ services }).entitled].filter((k) => k !== 'shop.newThing' && k !== 'shop.digital');
+  const resolved = registry.resolveFeatures({ services, hubEntitled, hubRegistryVersion: '2.3.0' });
+  assert.ok(resolved.effective.has('shop.newThing'), 'the newer key is entitled from the services');
+  assert.ok(!resolved.entitled.has('shop.digital'), 'for keys the hub knows, its list decides');
+  assert.equal(compareVersions('2.3.0', '2.4.0'), -1);
+  assert.equal(compareVersions('x', '2.4.0'), null);
+});
+
+test('validateFeatureSpec returns paths an AI writer can act on', () => {
+  assert.deepEqual(validateFeatureSpec({ rev: 3, grantServices: ['ecom'], grant: ['shop.subscriptions'], revoke: ['shop.payments.paypal'], defaults: { 'shop.upsell': true }, values: { 'shop.catalog': 'normal' }, locks: ['shop.payments.paypal'] }), { ok: true, errors: [] });
+  const bad = validateFeatureSpec({
+    grantServices: ['nettbutikk'],
+    revokeServices: ['site'],
+    defaults: { 'shop.foo': true, 'shop.catalog': true, 'shop.upsell': 'yes' },
+    values: { 'shop.catalog': 'meny', 'shop.upsell': 'on' },
+    grant: ['blog.localPosts'],
+    locks: 'shop',
+    extra: 1,
+  });
+  assert.equal(bad.ok, false);
+  const paths = bad.errors.map((e) => e.path);
+  for (const path of [
+    'featureSpec.grantServices[0]',
+    'featureSpec.revokeServices[0]',
+    'featureSpec.defaults.shop.foo',
+    'featureSpec.defaults.shop.catalog',
+    'featureSpec.defaults.shop.upsell',
+    'featureSpec.values.shop.catalog',
+    'featureSpec.values.shop.upsell',
+    'featureSpec.grant[0]',
+    'featureSpec.locks',
+    'featureSpec.extra',
+  ]) assert.ok(paths.includes(path), `error at ${path}`);
+  assert.match(bad.errors.find((e) => e.path === 'featureSpec.grant[0]').message, /Use blog\.autoPosts/);
+  assert.match(bad.errors.find((e) => e.path === 'featureSpec.values.shop.catalog').message, /normal, tiers, menu/);
+  assert.equal(validateFeatureSpec(null).ok, false);
+  assert.deepEqual(validateFeatureSpec({ grant: ['x'] }, { prefix: '' }).errors[0].path, 'grant[0]');
+});
+
+test('docs/feature-entitlements.md lists every key and the 12-profile matrix', () => {
+  const doc = readFileSync(new URL('../docs/feature-entitlements.md', import.meta.url), 'utf8');
+  for (const node of FEATURE_NODES) assert.ok(doc.includes(`\`${node.key}\``), `${node.key} is documented`);
+  for (const [key, row] of Object.entries(MATRIX.matrix)) assert.ok(doc.includes(`| \`${key}\` | ${row.split('').join(' | ')} |`), `matrix row ${key} matches the doc`);
+});
