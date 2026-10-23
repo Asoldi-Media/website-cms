@@ -5,7 +5,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TRAINS, appendOnlyErrors, evaluateCanary, hubSyncStatus, registryDiff, releaseNotes, trainMigrations } from '../scripts/release-train.mjs';
+import { TRAINS, appendOnlyErrors, evaluateCanary, hubSyncStatus, missingRequiredMigrations, registryDiff, releaseNotes, trainMigrations } from '../scripts/release-train.mjs';
+import { MIGRATIONS } from '../server/migrations.js';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/release-train.mjs', import.meta.url));
 const TREE = JSON.parse(readFileSync(new URL('../server/feature-tree.json', import.meta.url), 'utf8'));
@@ -76,6 +77,19 @@ test('canary evaluation from heartbeat bodies and hub site records', () => {
   assert.deepEqual(results[3].problems, ['runs 2.2.0, expected 2.3.0', 'failed migrations: 2.3.0-x']);
   assert.deepEqual(results[4].problems, ['runs (unknown), expected 2.3.0', 'no heartbeat time in the snapshot']);
   assert.deepEqual(evaluateCanary({ cms: { packageVersion: '2.3.0', lastHeartbeatAt: '2026-11-10T11:00:00Z', migrations: [{ id: 'm', status: 'failed' }] } }, { version: '2.3.0', now: NOW })[0].problems, ['failed migrations: m']);
+  const locked = { site_key: 'locked-site', packageVersion: '2.3.0', receivedAt: '2026-11-10T11:50:00Z', migrations: { items: [], failed: [], pending: ['2.3.0-a'], status: 'locked' } };
+  assert.deepEqual(evaluateCanary(locked, { version: '2.3.0', now: NOW })[0].problems, ['migrations not applied (locked): 2.3.0-a'], 'an unmigrated site is not a passing canary');
+  const failedAndPending = { site_key: 's', packageVersion: '2.3.0', receivedAt: '2026-11-10T11:50:00Z', migrations: { failed: ['2.3.0-b'], pending: ['2.3.0-b', '2.3.0-c'], status: 'failed' } };
+  assert.deepEqual(evaluateCanary(failedAndPending, { version: '2.3.0', now: NOW })[0].problems, ['failed migrations: 2.3.0-b', 'migrations not applied (failed): 2.3.0-c']);
+});
+
+test('2.3.0 needs the migration that keeps new email off on existing sites', () => {
+  assert.deepEqual(missingRequiredMigrations('2.3.0').map((r) => r.provides), ['features.existing-site-email-defaults'], 'WS6.5 has not added it yet');
+  const withIt = [...MIGRATIONS, { id: '2.3.0-features-json', train: '2.3.0', provides: ['features.existing-site-email-defaults'], run() {} }];
+  assert.deepEqual(missingRequiredMigrations('2.3.0', withIt), []);
+  const tooLate = [...MIGRATIONS, { id: '2.4.0-features-json', train: '2.4.0', provides: ['features.existing-site-email-defaults'], run() {} }];
+  assert.equal(missingRequiredMigrations('2.3.0', tooLate).length, 1, 'a later train does not count');
+  assert.deepEqual(missingRequiredMigrations('2.4.0'), []);
 });
 
 test('release notes list migrations, feature changes and canary evidence', () => {
@@ -96,6 +110,7 @@ test('CLI: check reports the train state; canary exits non-zero on a failing sit
   assert.match(check.stdout, /ok {3}feature registry is append-only since v2\.2\.0/);
   assert.match(check.stdout, /TODO hub registry sync ships first/);
   assert.match(check.stdout, /1 migration\(s\) ship in 2\.3\.0 - 2\.3\.0-remove-stale-temp-files/);
+  assert.match(check.stdout, /TODO required data migrations of 2\.3\.0 are registered - nothing provides features\.existing-site-email-defaults/);
   const dir = mkdtempSync(path.join(tmpdir(), 'cms-canary-'));
   try {
     const good = path.join(dir, 'good.json');

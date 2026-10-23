@@ -9,9 +9,11 @@
  *   node scripts/release-train.mjs canary --version 2.3.0 <snapshot.json> [...]
  *
  * check: append-only feature registry (no key removed, renamed or retyped, no enum value lost),
+ *        the train's required data migrations (requiredMigrations / provides),
  *        the hub-registry-sync-first rule when keys were added, the train's migrations, the
  *        changelog section and the version in package.json.
- * canary: evaluates heartbeat or hub site snapshots (saved JSON, never fetched here).
+ * canary: evaluates heartbeat or hub site snapshots (saved JSON, never fetched here); a failed or
+ *        pending migration fails the site.
  * notes: release note with migrations, feature keys and defaults changed, and canary evidence.
  */
 import { createHash } from 'node:crypto';
@@ -19,14 +21,25 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MIGRATIONS } from '../server/migrations.js';
+import { MIGRATIONS, trainAtOrBelow } from '../server/migrations.js';
 import { changelogState, compareSemver } from './release.mjs';
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-/** The three trains of the CMS plan (WS6 §3.2) with their gate. */
+/**
+ * The three trains of the CMS plan (WS6 §3.2) with their gate. requiredMigrations lists data
+ * rules that must ship in the train: some migration in MIGRATIONS (train at or below this
+ * version) must declare `provides: [tag]`, or the train check fails.
+ */
 export const TRAINS = Object.freeze({
-  '2.3.0': { name: 'Platform', gate: 'Local golden runs + canary site (visual sign-off of the consent baseline)', canaryStages: ['local-golden', 'canary-site'] },
+  '2.3.0': {
+    name: 'Platform',
+    gate: 'Local golden runs + canary site (visual sign-off of the consent baseline)',
+    canaryStages: ['local-golden', 'canary-site'],
+    requiredMigrations: [
+      { provides: 'features.existing-site-email-defaults', why: 'WS6.5 first-boot features.json migration: existing sites get email.automations.welcome, email.automations.winback and email.notifications.checkoutStarted written off, so the registry default (welcome on) never starts new email on a live site' },
+    ],
+  },
   '2.4.0': { name: 'Commerce and content', gate: 'Local golden runs + canary site + 3 low-traffic live clients for 72 h', canaryStages: ['local-golden', 'canary-site', 'three-clients-72h'] },
   '2.5.0': { name: 'Integrations and growth', gate: 'Local golden runs + canary site + staged fleet rollout', canaryStages: ['local-golden', 'canary-site', 'three-clients-72h', 'fleet'] },
 });
@@ -114,7 +127,7 @@ function failedMigrations(m) {
 
 /**
  * Evaluate canary evidence offline. Each snapshot is a heartbeat body or a hub site record
- * (site.cms.*). Fails on a wrong version, a missing or stale heartbeat, or a failed migration;
+ * (site.cms.*). Fails on a wrong version, a missing or stale heartbeat, or a failed or pending migration;
  * warns on settings conflicts, would-block feature hits and a pending first login.
  * @returns {{site: string, ok: boolean, problems: string[], warnings: string[]}[]}
  */
@@ -130,8 +143,11 @@ export function evaluateCanary(snapshots, { version, now = Date.now(), maxHeartb
     const age = beat ? (now - Date.parse(beat)) / 3600000 : null;
     if (age == null || !Number.isFinite(age)) problems.push('no heartbeat time in the snapshot');
     else if (age > maxHeartbeatAgeHours) problems.push(`last heartbeat ${age.toFixed(1)} h ago (limit ${maxHeartbeatAgeHours} h)`);
-    const failed = failedMigrations(pick(snap?.migrations, cms.migrations));
+    const migrations = pick(snap?.migrations, cms.migrations);
+    const failed = failedMigrations(migrations);
     if (failed.length) problems.push(`failed migrations: ${failed.join(', ')}`);
+    const pending = migrations && Array.isArray(migrations.pending) ? migrations.pending.filter((id) => !failed.includes(id)) : [];
+    if (pending.length) problems.push(`migrations not applied${migrations.status ? ` (${migrations.status})` : ''}: ${pending.join(', ')}`);
     const conflicts = pick(snap?.settingsConflicts, cms.settingsConflicts) || [];
     if (conflicts.length) warnings.push(`settings conflicts: ${conflicts.join(', ')}`);
     const blocks = Number(pick(snap?.featureBlocksDaily, cms.featureBlocksDaily, 0)) || 0;
@@ -144,6 +160,12 @@ export function evaluateCanary(snapshots, { version, now = Date.now(), maxHeartb
 /** Migrations that ship in a train. */
 export function trainMigrations(version, migrations = MIGRATIONS) {
   return migrations.filter((m) => m.train === version).map((m) => ({ id: m.id, description: m.description || '' }));
+}
+
+/** Required data rules of a train (TRAINS[v].requiredMigrations) that no migration provides yet. */
+export function missingRequiredMigrations(version, migrations = MIGRATIONS) {
+  const provided = new Set(migrations.filter((m) => trainAtOrBelow(m.train, version)).flatMap((m) => (Array.isArray(m.provides) ? m.provides : [])));
+  return (TRAINS[version]?.requiredMigrations || []).filter((r) => !provided.has(r.provides));
 }
 
 /** Markdown release note for a train. */
@@ -243,6 +265,8 @@ function main(argv) {
   add(sync.ok, sync.needed ? 'hub registry sync ships first' : 'no hub registry sync needed', [...sync.evidence, ...sync.problems].join('; '));
   const migs = trainMigrations(version);
   add(true, `${migs.length} migration(s) ship in ${version}`, migs.map((m) => m.id).join(', '));
+  const missing = missingRequiredMigrations(version);
+  add(missing.length === 0, `required data migrations of ${version} are registered`, missing.map((r) => `nothing provides ${r.provides} (${r.why})`).join('; '));
   for (const c of checks) console.log(`${c.ok ? 'ok  ' : 'TODO'} ${c.label}${c.detail ? ` - ${c.detail}` : ''}`);
   console.log('\nThen: npm test, npm run lint, npm run build:admin, npm run test:ui-gallery; commit; Maker node scripts/sync-client-cms.mjs (zero drift); Maker npm test; local golden runs; canary site; staged fleet rollout (docs/release-trains.md).');
   return checks.every((c) => c.ok) ? 0 : 1;
