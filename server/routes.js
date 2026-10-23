@@ -41,6 +41,7 @@ import { clearInitialAdminFile, initialAdminCredentials, readInitialAdminFile, r
 import { createTokenSigner, LOCAL_TOKEN_MS, LOGIN_TOKEN_MS } from './admin-token.js';
 import { createLoginLimiter, clientAddressMode, clientIp, guardLogin, readLoginBody } from './login-limiter.js';
 import { publicConfig, readPackageBuild } from './public-config.js';
+import { migrationsSummary, runBootMigrations } from './migrations.js';
 import { applyFieldMap, errorMessageFor, formsRuntimeScript, looksLikeBot, publicSubmission, safeReturnPath, successMessageFor, wantsJson, } from './forms.js';
 export { resolveCmsDataPath } from './data-path.js';
 export { loadSiteSeed, normalizeSiteSeed } from './site-seed.js';
@@ -118,6 +119,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     const resolvedPublicPath = publicPath || join(process.cwd(), 'public');
     const router = express.Router();
     const store = createStore(resolvedDataPath);
+    // Data migrations for this version run once, before any request, after a backup (docs/release-trains.md).
+    runBootMigrations({ dataPath: resolvedDataPath, version: PACKAGE_VERSION });
     seedTestBlogPosts(store, resolvedDataPath);
     startLocalBlogScheduler({
         store,
@@ -415,6 +418,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
                 name: config?.name || '',
                 adminApplied: config?.adminSynced === true,
                 initialAdminPending: Boolean(readInitialAdminFile(resolvedDataPath)),
+                migrations: migrationsSummary(resolvedDataPath),
                 ...loginAddressReport(req),
             }),
         }).catch(() => { });

@@ -1,0 +1,119 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { TRAINS, appendOnlyErrors, evaluateCanary, hubSyncStatus, registryDiff, releaseNotes, trainMigrations } from '../scripts/release-train.mjs';
+
+const SCRIPT = fileURLToPath(new URL('../scripts/release-train.mjs', import.meta.url));
+const TREE = JSON.parse(readFileSync(new URL('../server/feature-tree.json', import.meta.url), 'utf8'));
+const clone = (v) => JSON.parse(JSON.stringify(v));
+const NOW = Date.parse('2026-11-10T12:00:00Z');
+
+test('the three trains of the plan', () => {
+  assert.deepEqual(Object.keys(TRAINS), ['2.3.0', '2.4.0', '2.5.0']);
+  assert.deepEqual(TRAINS['2.5.0'].canaryStages, ['local-golden', 'canary-site', 'three-clients-72h', 'fleet']);
+});
+
+test('registry diff: the first registry only adds; removals, retyping and lost enum values are append-only errors', () => {
+  const first = registryDiff(null, TREE);
+  assert.equal(first.added.length, TREE.nodes.length);
+  assert.deepEqual(appendOnlyErrors(first), []);
+  const next = clone(TREE);
+  next.registryVersion = '2.4.0';
+  next.nodes = next.nodes.filter((n) => n.key !== 'experiments');
+  next.nodes.find((n) => n.key === 'blog').type = 'enum';
+  next.nodes.find((n) => n.key === 'shop.catalog').values = ['normal', 'menu'];
+  next.nodes.find((n) => n.key === 'shop.giftcards').default = true;
+  next.nodes.push({ key: 'shop.newThing', type: 'bool' });
+  next.bundles.ecom.keys.push('shop.newThing');
+  const diff = registryDiff(TREE, next);
+  assert.deepEqual(diff.added, ['shop.newThing']);
+  assert.deepEqual(diff.removed, ['experiments']);
+  assert.deepEqual(diff.defaultsChanged, [{ key: 'shop.giftcards', from: false, to: true }]);
+  assert.deepEqual(diff.bundlesChanged, ['ecom']);
+  assert.deepEqual(diff.registryVersion, { from: '2.3.0', to: '2.4.0' });
+  assert.deepEqual(appendOnlyErrors(diff), [
+    'feature key experiments was removed or renamed',
+    'feature key blog changed type bool -> enum',
+    'feature key shop.catalog lost enum values tiers',
+  ]);
+  assert.deepEqual(appendOnlyErrors(registryDiff(TREE, clone(TREE))), [], 'an unchanged registry is fine');
+});
+
+test('hub registry sync must ship first when keys or bundles change', () => {
+  const next = clone(TREE);
+  next.registryVersion = '2.4.0';
+  next.nodes.push({ key: 'shop.newThing', type: 'bool' });
+  const diff = registryDiff(TREE, next);
+  const none = hubSyncStatus({ diff, cmsTree: next });
+  assert.deepEqual([none.needed, none.ok], [true, false]);
+  assert.match(none.problems[0], /show the hub copy/);
+  assert.equal(hubSyncStatus({ diff, cmsTree: next, hubTree: clone(next) }).ok, true, 'the synced hub copy matches');
+  const stale = hubSyncStatus({ diff, cmsTree: next, hubTree: TREE });
+  assert.equal(stale.ok, false);
+  assert.match(stale.problems[0], /push the hub first/);
+  assert.equal(hubSyncStatus({ diff, cmsTree: next, siteConfig: { featureTree: { registryVersion: '2.4.0' } } }).ok, true);
+  assert.equal(hubSyncStatus({ diff, cmsTree: next, siteConfig: { featureTree: { registryVersion: '2.3.0' } } }).ok, false);
+  assert.equal(hubSyncStatus({ diff, cmsTree: next, siteConfig: {} }).ok, false, 'an old hub without a tree');
+  const same = hubSyncStatus({ diff: registryDiff(TREE, clone(TREE)), cmsTree: TREE });
+  assert.deepEqual([same.needed, same.ok], [false, true]);
+});
+
+test('canary evaluation from heartbeat bodies and hub site records', () => {
+  const heartbeat = { site_key: 'canary-site', packageVersion: '2.3.0', receivedAt: '2026-11-10T11:50:00Z', migrations: { items: [{ id: '2.3.0-remove-stale-temp-files', status: 'ok' }], failed: [] } };
+  const hubSite = { domain: 'client-a.example', cms: { packageVersion: '2.3.0', lastHeartbeatAt: '2026-11-10T08:00:00Z', migrations: [{ id: 'x', status: 'ok' }], settingsConflicts: ['shop.shipping'], featureBlocksDaily: 3 } };
+  const stale = { site_key: 'client-b', packageVersion: '2.3.0', lastHeartbeatAt: '2026-11-08T08:00:00Z', migrations: { failed: [] } };
+  const old = { site_key: 'client-c', packageVersion: '2.2.0', receivedAt: '2026-11-10T11:00:00Z', migrations: { failed: ['2.3.0-x'] } };
+  const results = evaluateCanary([heartbeat, hubSite, stale, old, {}], { version: '2.3.0', now: NOW });
+  assert.deepEqual(results[0], { site: 'canary-site', ok: true, problems: [], warnings: [] });
+  assert.equal(results[1].ok, true);
+  assert.deepEqual(results[1].warnings, ['settings conflicts: shop.shipping', '3 would-block feature hits today (stay in log mode)']);
+  assert.equal(results[2].ok, false);
+  assert.match(results[2].problems[0], /last heartbeat 52\.0 h ago/);
+  assert.deepEqual(results[3].problems, ['runs 2.2.0, expected 2.3.0', 'failed migrations: 2.3.0-x']);
+  assert.deepEqual(results[4].problems, ['runs (unknown), expected 2.3.0', 'no heartbeat time in the snapshot']);
+  assert.deepEqual(evaluateCanary({ cms: { packageVersion: '2.3.0', lastHeartbeatAt: '2026-11-10T11:00:00Z', migrations: [{ id: 'm', status: 'failed' }] } }, { version: '2.3.0', now: NOW })[0].problems, ['failed migrations: m']);
+});
+
+test('release notes list migrations, feature changes and canary evidence', () => {
+  assert.deepEqual(trainMigrations('2.3.0').map((m) => m.id), ['2.3.0-remove-stale-temp-files']);
+  const notes = releaseNotes({ version: '2.3.0', diff: registryDiff(null, TREE), canary: evaluateCanary([{ site_key: 'canary-site', packageVersion: '2.3.0', receivedAt: '2026-11-10T11:59:00Z', migrations: { failed: [] } }], { version: '2.3.0', now: NOW }) });
+  assert.match(notes, /^## Client CMS 2\.3\.0 \(Platform\)/);
+  assert.match(notes, /`2\.3\.0-remove-stale-temp-files`: Remove temp files/);
+  assert.match(notes, new RegExp(`Keys added \\(${TREE.nodes.length}\\)`));
+  assert.match(notes, /- PASS canary-site/);
+  assert.match(releaseNotes({ version: '2.4.0', diff: null }), /- None\.[\s\S]*Not attached yet/);
+});
+
+test('CLI: check reports the train state; canary exits non-zero on a failing site', () => {
+  const check = spawnSync(process.execPath, [SCRIPT, 'check', '2.3.0', '--from', 'v2.2.0'], { encoding: 'utf8' });
+  assert.equal(check.status, 1, 'not releasable yet: package.json is still 2.2.0 and the hub has no copy');
+  assert.match(check.stdout, /ok {3}2\.3\.0 is a planned train - Platform/);
+  assert.match(check.stdout, /TODO package\.json is 2\.3\.0/);
+  assert.match(check.stdout, /ok {3}feature registry is append-only since v2\.2\.0/);
+  assert.match(check.stdout, /TODO hub registry sync ships first/);
+  assert.match(check.stdout, /1 migration\(s\) ship in 2\.3\.0 - 2\.3\.0-remove-stale-temp-files/);
+  const dir = mkdtempSync(path.join(tmpdir(), 'cms-canary-'));
+  try {
+    const good = path.join(dir, 'good.json');
+    const bad = path.join(dir, 'bad.json');
+    writeFileSync(good, JSON.stringify({ site_key: 'canary-site', packageVersion: '2.3.0', receivedAt: new Date().toISOString(), migrations: { failed: [] } }));
+    writeFileSync(bad, JSON.stringify({ site_key: 'other', packageVersion: '2.2.0', receivedAt: new Date().toISOString() }));
+    const pass = spawnSync(process.execPath, [SCRIPT, 'canary', '--version', '2.3.0', good], { encoding: 'utf8' });
+    assert.equal(pass.status, 0);
+    assert.match(pass.stdout, /PASS canary-site/);
+    const fail = spawnSync(process.execPath, [SCRIPT, 'canary', '--version', '2.3.0', good, bad], { encoding: 'utf8' });
+    assert.equal(fail.status, 1);
+    assert.match(fail.stdout, /FAIL other: runs 2\.2\.0, expected 2\.3\.0/);
+    const hub = path.join(dir, 'hub');
+    mkdirSync(path.join(hub, 'data'), { recursive: true });
+    writeFileSync(path.join(hub, 'data', 'cms-feature-tree.json'), readFileSync(new URL('../server/feature-tree.json', import.meta.url)));
+    const synced = spawnSync(process.execPath, [SCRIPT, 'check', '2.3.0', '--from', 'v2.2.0', '--hub', hub], { encoding: 'utf8' });
+    assert.match(synced.stdout, /ok {3}hub registry sync ships first - hub data\/cms-feature-tree\.json matches/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

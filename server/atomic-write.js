@@ -33,9 +33,13 @@ export function tempPathFor(path) {
     return `${path}${TEMP_MARK}${process.pid}-${counter}`;
 }
 
-/** True for a temp name made by tempPathFor (left behind only when a process died mid-write). */
+/**
+ * True for a temp name made by tempPathFor, or by the shop store before 2.3.0 (`x.json.<pid>.tmp`).
+ * Such a file is left behind only when a process died mid-write.
+ */
 export function isTempName(name) {
-    return /\.tmp-\d+-\d+$/.test(String(name || ''));
+    const text = String(name || '');
+    return /\.tmp-\d+-\d+$/.test(text) || /\.json\.\d+\.tmp$/.test(text);
 }
 
 function renameWithRetry(from, to) {

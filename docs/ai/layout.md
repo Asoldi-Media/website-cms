@@ -32,6 +32,7 @@ import { ClientCMS } from '@damianhch/client-cms/ClientCMS';
 - `routes.js` mounts everything at `/api/cms`. This is the package entry.
 - `store.js` reads and writes JSON under `{dataPath}/cms/`. Every JSON write goes through `atomic-write.js` (temp file, then rename).
 - `backup.js` keeps expiring copies of the site's JSON in `{dataPath}/cms/backups/` (at most 10 sets, at most 30 days) and restores one.
+- `migrations.js` runs the data migrations of the running version at boot (after a backup) and keeps the ledger in `{dataPath}/cms/private/state/`. Release steps: [../release-trains.md](../release-trains.md), [../rollback.md](../rollback.md).
 - `feature-tree.json` is the one feature registry (CMS, email and SEO keys, service bundles keyed by the hub's service ids). `features.js` resolves it for a site. Rules: [../feature-entitlements.md](../feature-entitlements.md).
 - `capabilities.js` is the feeler list Website Creator Step 3 may bind to. Slot names match website-creator `lib/cms-content/slot-contract.js`.
 - `site-seed.js` loads `cms.site.json`. Field keys match website-creator `lib/cms-hookup/field-schema.js`.
