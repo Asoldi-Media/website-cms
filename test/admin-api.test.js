@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createHmac, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -9,7 +8,7 @@ import express from 'express';
 import createCmsRoutes from '../server/routes.js';
 import { ApiError, api, configureApi, errorMessage, getToken, setToken } from '../client/api.js';
 import { readInitialAdminFile } from '../server/secret.js';
-import { postJson, waitFor } from './_cms-boot.js';
+import { fakeHub, postJson, waitFor } from './_cms-boot.js';
 
 for (const name of ['CMS_ADMIN_PASSWORD', 'ADMIN_PASSWORD', 'CMS_ADMIN_SECRET', 'ADMIN_SECRET']) delete process.env[name];
 
@@ -111,11 +110,6 @@ test('api.js returns text for non-JSON responses and the Response when raw', asy
 
 const SITE_KEY = 'site-key-ui';
 
-function mintSso({ key = SITE_KEY } = {}) {
-  const data = JSON.stringify({ sid: '1', n: randomBytes(16).toString('hex'), exp: Date.now() + 60_000, by: 'support@example.com' });
-  return Buffer.from(JSON.stringify({ data, sig: createHmac('sha256', key).update(data).digest('hex') })).toString('base64url');
-}
-
 function getJson(port, urlPath, { host = '127.0.0.1', token } = {}) {
   return new Promise((resolve, reject) => {
     const headers = { Host: host };
@@ -139,9 +133,10 @@ test('/admin/me says support:true only for SSO and local sessions (gates #/__ui)
   const prevOpen = process.env.CMS_LOCAL_OPEN;
   process.env.CMS_LOCAL_OPEN = '1';
   const root = mkdtempSync(path.join(tmpdir(), 'asoldi-ui-gate-'));
+  const hub = await fakeHub({ siteKey: SITE_KEY });
   const app = express();
   app.use(express.json());
-  app.use('/api/cms', createCmsRoutes({ dataPath: root, siteKey: SITE_KEY, hubUrl: '' }));
+  app.use('/api/cms', createCmsRoutes({ dataPath: root, siteKey: SITE_KEY, hubUrl: hub.url }));
   const server = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
   const { port } = server.address();
   const base = `http://127.0.0.1:${port}/api/cms`;
@@ -155,7 +150,7 @@ test('/admin/me says support:true only for SSO and local sessions (gates #/__ui)
     const ownerMe = await getJson(port, '/api/cms/admin/me', { token: owner });
     assert.equal(ownerMe.json.support, false);
     // Asoldi support through the hub's one-time link.
-    const sso = await getJson(port, `/api/cms/admin/sso?token=${mintSso()}`);
+    const sso = await getJson(port, `/api/cms/admin/sso?token=${hub.issueSso()}`);
     assert.equal(sso.status, 200);
     const ssoToken = JSON.parse(sso.text.match(/setItem\('adminToken',("[^"]+")\)/)[1]);
     assert.equal((await getJson(port, '/api/cms/admin/me', { token: ssoToken })).json.support, true);
@@ -165,6 +160,7 @@ test('/admin/me says support:true only for SSO and local sessions (gates #/__ui)
     assert.equal((await getJson(port, '/api/cms/admin/me', { token: local.json.token })).json.support, true);
   } finally {
     await new Promise((r) => server.close(r));
+    await hub.close();
     rmSync(root, { recursive: true, force: true });
     if (prevOpen === undefined) delete process.env.CMS_LOCAL_OPEN;
     else process.env.CMS_LOCAL_OPEN = prevOpen;

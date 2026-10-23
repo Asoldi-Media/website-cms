@@ -37,9 +37,9 @@ import { contentRuntimeScript } from './content-runtime.js';
 import { extractSlotMapFromHtml } from './slot-map.js';
 import { contentCoverage, resolvePublicHtml } from './html-tracker.js';
 import { cmsCapabilities } from './capabilities.js';
-import { clearInitialAdminFile, initialAdminCredentials, readInitialAdminFile, resolveCmsSecrets, writeInitialAdminFile, DEFAULT_ADMIN_PASSWORDS } from './secret.js';
+import { clearInitialAdminFile, initialAdminCredentials, isUsableAdminPassword, readInitialAdminFile, resolveCmsSecrets, writeInitialAdminFile, DEFAULT_ADMIN_PASSWORDS } from './secret.js';
 import { createTokenSigner, LOCAL_TOKEN_MS, LOGIN_TOKEN_MS } from './admin-token.js';
-import { createLoginLimiter, clientAddressMode, clientIp, guardLogin, readLoginBody } from './login-limiter.js';
+import { createLoginLimiter, clientAddressMode, clientIp, guardLogin, readLoginBody, MAX_PASSWORD_LENGTH } from './login-limiter.js';
 import { publicConfig, readPackageBuild } from './public-config.js';
 import { MIGRATIONS, migrationsSummary, runBootMigrations, startDailyBackupPrune } from './migrations.js';
 import { applyFieldMap, errorMessageFor, formsRuntimeScript, looksLikeBot, publicSubmission, safeReturnPath, successMessageFor, wantsJson, } from './forms.js';
@@ -56,6 +56,11 @@ const PACKAGE_VERSION = (() => {
     }
 })();
 const PACKAGE_BUILD = readPackageBuild();
+const PASSWORD_RULE = 'Choose a password with at least 8 characters that is not a common default.';
+/** New admin and staff passwords: text, 8 to 1024 characters, not a well-known default. */
+function acceptablePassword(value) {
+    return typeof value === 'string' && value.length <= MAX_PASSWORD_LENGTH && isUsableAdminPassword(value);
+}
 function fallbackConfig() {
     const devEcommerce = process.env.CMS_DEV_ECOMMERCE === '1';
     const publicUrl = String(process.env.CMS_PUBLIC_URL || '').trim();
@@ -109,7 +114,6 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         console.log(`[cms] Moved ${secrets.adopted.length} sign-in file(s) from an earlier CMS version into cms/private/secrets.`);
     const adminSecret = secrets.adminSecret;
     const tokens = createTokenSigner(adminSecret);
-    const loginLimiter = createLoginLimiter();
     /** How the last sign-in reached the CMS (the mode only, never an address), for the heartbeat. */
     let lastSignInAddress = null;
     let warnedPublicProxy = false;
@@ -135,6 +139,10 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         dailyPruneStarted.add(resolvedDataPath);
         startDailyBackupPrune({ dataPath: resolvedDataPath });
     }
+    // Counts for real usernames are never dropped to make room while they are inside the window.
+    const loginLimiter = createLoginLimiter({ isKnownAccount: (username) => store.isKnownUsername(username) });
+    /** Failed 'Open CMS as Asoldi' links per address, so the link check cannot be used to flood the hub. */
+    const ssoLimiter = createLoginLimiter({ maxPerIp: 10, maxInFlight: 2 });
     seedTestBlogPosts(store, resolvedDataPath);
     startLocalBlogScheduler({
         store,
@@ -146,7 +154,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     const analyticsEvents = createAnalyticsEventStore(resolvedDataPath);
     const emailTemplates = createEmailTemplateStore(resolvedDataPath);
     const siteEdits = createSiteEditsStore(resolvedDataPath);
-    const sso = createSsoVerifier({ dataPath: resolvedDataPath, siteKey });
+    const sso = createSsoVerifier({ dataPath: resolvedDataPath, siteKey, hubUrl });
     /** Step 3 seed: lists are created once (ids kept); forms and pages stay read-only. */
     const siteSeed = loadSiteSeed({ siteSeed: siteSeedInput, siteSeedPath });
     const seedListIdMap = store.seedLists(siteSeed.lists);
@@ -475,16 +483,35 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.json({ token, rank: 'admin', username, name: username, local: true });
         return;
     });
-    router.get('/admin/sso', (req, res) => {
+    router.get('/admin/sso', async (req, res) => {
         res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
-        const result = sso.verify(req.query.token);
-        if (!result.ok) {
-            res.status(result.reason === 'not-linked' ? 404 : 401).type('html').send('<!doctype html><meta charset="utf-8"><p>Innloggingslenken er brukt eller utløpt. Åpne CMS på nytt fra Asoldi.</p>');
+        const refused = (status) => res.status(status).type('html').send('<!doctype html><meta charset="utf-8"><p>Innloggingslenken er brukt eller utløpt. Åpne CMS på nytt fra Asoldi.</p>');
+        const ip = clientIp(req);
+        // Counted before the hub is asked, like a sign-in attempt; only a good link takes it back.
+        const attempt = ssoLimiter.begin('', ip);
+        if (!attempt.ok) {
+            res.set('Retry-After', String(attempt.retryAfterSec));
+            res.status(429).type('html').send('<!doctype html><meta charset="utf-8"><p>For mange forsøk. Prøv igjen om litt.</p>');
             return;
         }
+        let result;
+        try {
+            result = await sso.verify(req.query.token);
+        }
+        catch {
+            result = { ok: false, reason: 'error' };
+        }
+        if (!result.ok) {
+            attempt.ticket.fail();
+            if (result.reason === 'hub-unreachable' || result.reason === 'hub-answer')
+                console.warn(`[cms] Asoldi sign-in link could not be checked with the hub (${result.reason}).`);
+            refused(result.reason === 'not-linked' ? 404 : 401);
+            return;
+        }
+        attempt.ticket.succeed();
         const at = Date.now();
         const token = signToken({ role: 'admin', username: 'asoldi-support', rank: 'admin', at, exp: at + SSO_SESSION_MS, sso: true, by: result.by });
-        sso.audit({ action: 'sso-login', by: result.by, ip: clientIp(req) });
+        sso.audit({ action: 'sso-login', by: result.by, ip });
         res.type('html').send(ssoLandingHtml(token));
     });
     router.get('/admin/audit', allow(), (_req, res) => {
@@ -550,6 +577,10 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             res.status(400).json({ message: 'Username and password required' });
             return;
         }
+        if (!acceptablePassword(password)) {
+            res.status(400).json({ message: PASSWORD_RULE });
+            return;
+        }
         const result = await store.createUser(username, password, { rank, name, email, avatarUrl });
         if (!result.ok) {
             res.status(400).json({ message: result.error });
@@ -558,7 +589,12 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.status(201).json(result.user);
     });
     router.put('/admin/users/:id', adminAuth, async (req, res) => {
-        const result = await store.updateUser(req.params.id, req.body || {});
+        const patch = req.body || {};
+        if (patch.password !== undefined && patch.password !== '' && patch.password !== null && !acceptablePassword(patch.password)) {
+            res.status(400).json({ message: PASSWORD_RULE });
+            return;
+        }
+        const result = await store.updateUser(req.params.id, patch);
         if (!result.ok) {
             res.status(400).json({ message: result.error });
             return;
@@ -581,6 +617,10 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         const { currentPassword, newPassword } = req.body || {};
         if (!currentPassword || !newPassword) {
             res.status(400).json({ message: 'Current and new password required' });
+            return;
+        }
+        if (!acceptablePassword(newPassword)) {
+            res.status(400).json({ message: PASSWORD_RULE });
             return;
         }
         if (req.actor.rank === 'admin') {

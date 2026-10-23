@@ -33,6 +33,21 @@ Changing the secret signs everyone out and empties open carts.
 
 Signatures are checked in constant time. A token with no expiry field counts as issued at `at` plus 7 days.
 
+## Open CMS as Asoldi
+
+Asoldi staff open the CMS from the hub with a one-time link, `GET /api/cms/admin/sso?token=…` (`server/sso.js`).
+
+- The token is 32 random bytes from the hub. Before a session opens, the CMS asks the hub whether it is good: `POST {hubUrl}/api/cms/sso/redeem` with this site's key in `x-site-key` and `{ token }` in the body. The hub accepts a token once, only for the site it was issued to, and only within 60 seconds.
+- `hubUrl` comes from the server config (`cms.config.json` or `CMS_HUB_URL`), never from the request. Without a site key or hub the route answers `404`.
+- The sign-in is refused (`401`) unless the hub answers `200` with `{ ok: true }` within 5 seconds. An error, a redirect, a timeout or an unreachable hub all refuse it.
+- The CMS also remembers each token it has seen for 10 minutes, so a second use is refused before the hub is asked.
+- Failed links count per client address like sign-ins: after 10 in 15 minutes the answer is `429` with `Retry-After`, and the hub is not asked.
+- A successful sign-in is an 8-hour admin session as `asoldi-support`, recorded in `cms/audit.json` (who, when, address), which admins see under `GET /api/cms/admin/audit`.
+
+## Passwords
+
+New admin and staff passwords (`POST /api/cms/admin/change-password`, `POST /api/cms/admin/users`, `PUT /api/cms/admin/users/:id`) must be text of 8 to 1024 characters and not on the common-password list in `server/secret.js`; anything else gets `400`. The Asoldi hub applies the same rule to the client admin it sets.
+
 ## Sign-in limits
 
 `POST /api/cms/admin/login` and `POST /api/cms/auth/login` count failed attempts over 15 minutes:
@@ -49,7 +64,8 @@ Past a limit the answer is `429` with `Retry-After`, even for the right password
 - **Client address.** A direct connection counts by its socket address. When the request comes from a reverse proxy on the same host or private network (loopback, private or link-local address, or a Unix socket), the CMS uses the last `X-Forwarded-For` hop, which that proxy appended. `CMS_TRUSTED_PROXY_HOPS` (default `1`) sets how many proxies append to the header; `0` ignores it. A proxy that passes the client's header through without appending gives the client control of its address; the per-username limits still apply.
 - **Checking the address setup.** The hub heartbeat carries `loginAddressMode` (`direct`, `forwarded` or `shared-proxy`), `loginForwardedFor` (whether `X-Forwarded-For` was present) and `loginAddressFrom` (`sign-in` for the last sign-in, else `request` for the config request that sent the heartbeat). No address is sent. `forwarded` is the expected value behind a local proxy. `shared-proxy`, or `direct` with `loginForwardedFor: true`, means every visitor counts as one address, so the per-address limit applies to the whole site; the CMS also logs this once.
 - **Input.** A username over 200 characters, a password over 1024, or a value that is not text is refused with `400` before anything is counted.
-- **Memory.** Usernames are stored as short hashes and addresses are capped at 64 characters. The table holds at most 10,000 keys (the oldest go first) and expired keys are dropped once a minute. Counts live in memory, so a restart clears them.
+- **Memory.** Usernames are stored as short hashes and addresses are capped at 64 characters. The table holds at most 10,000 keys and expired keys are dropped once a minute. When it is full, counts for usernames that do not exist go first, then addresses, oldest first. Counts for the admin and staff usernames are never dropped while they are inside the 15 minutes, so a lock on a real account holds. Counts live in memory, so a restart clears them.
+- **Shop limits.** The shop's own limits (customer sign-in links, gift card checks, withdrawals, reviews) use the same client address.
 
 ## First admin login
 
