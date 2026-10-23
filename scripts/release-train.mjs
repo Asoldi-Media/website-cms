@@ -5,6 +5,7 @@
  * are printed for the developer (docs/release-trains.md).
  *
  *   node scripts/release-train.mjs check 2.3.0 [--from v2.2.0] [--hub ../asoldi-website] [--site-config <saved site-config.json>]
+ *        (--hub also checks that the hub's lib/cms-features.js is this features.js and its tree builds a registry)
  *   node scripts/release-train.mjs notes 2.3.0 [--from v2.2.0] [--canary <snapshot.json> ...]
  *   node scripts/release-train.mjs canary --version 2.3.0 <snapshot.json> [...]
  *
@@ -22,6 +23,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MIGRATIONS, trainAtOrBelow } from '../server/migrations.js';
+import { createFeatureRegistry } from '../server/features.js';
 import { changelogState, compareSemver } from './release.mjs';
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -114,8 +116,43 @@ export function hubSyncStatus({ diff, cmsTree, hubTree = null, siteConfig = null
   return { needed, ok: !needed || (evidence.length > 0 && problems.length === 0), evidence, problems };
 }
 
+/**
+ * The hub's synced pair (WS6.7): lib/cms-features.js must be this repo's server/features.js byte
+ * for byte, and data/cms-feature-tree.json must build a registry. A hub whose copy fails here would
+ * have no working feature resolver after deploy.
+ * @returns {{ok: boolean, evidence: string[], problems: string[]}}
+ */
+export function hubPairStatus(hubRoot, { cmsModule = path.join(REPO, 'server', 'features.js') } = {}) {
+  const evidence = [];
+  const problems = [];
+  const moduleFile = path.join(hubRoot, 'lib', 'cms-features.js');
+  const treeFile = path.join(hubRoot, 'data', 'cms-feature-tree.json');
+  if (!existsSync(moduleFile)) problems.push(`${moduleFile} does not exist yet (WS6.7 sync)`);
+  else if (!readFileSync(moduleFile).equals(readFileSync(cmsModule))) problems.push('hub lib/cms-features.js differs from server/features.js: run the hub sync script');
+  else evidence.push('hub lib/cms-features.js matches server/features.js');
+  if (existsSync(treeFile)) {
+    try {
+      createFeatureRegistry(JSON.parse(readFileSync(treeFile, 'utf8')));
+      evidence.push('hub data/cms-feature-tree.json builds a registry');
+    }
+    catch (error) {
+      problems.push(`hub data/cms-feature-tree.json does not build a registry: ${error?.message || error}`);
+    }
+  }
+  return { ok: problems.length === 0, evidence, problems };
+}
+
 function pick(...values) {
   return values.find((v) => v !== undefined && v !== null && v !== '');
+}
+
+/** The first version whose heartbeat reports migrations (server/migrations.js). */
+export const MIGRATIONS_REPORT_SINCE = '2.3.0';
+
+/** A heartbeat report ({ items, failed, pending, ... }) or a hub's stored list of items. */
+function isMigrationsReport(m) {
+  if (Array.isArray(m)) return true;
+  return Boolean(m) && typeof m === 'object' && ['items', 'failed', 'pending'].some((field) => Array.isArray(m[field]));
 }
 
 function failedMigrations(m) {
@@ -127,7 +164,8 @@ function failedMigrations(m) {
 
 /**
  * Evaluate canary evidence offline. Each snapshot is a heartbeat body or a hub site record
- * (site.cms.*). Fails on a wrong version, a missing or stale heartbeat, or a failed or pending migration;
+ * (site.cms.*). Fails on a wrong version, a missing or stale heartbeat, a failed or pending migration,
+ * or (from 2.3.0) a snapshot without a migrations report;
  * warns on settings conflicts, would-block feature hits and a pending first login.
  * @returns {{site: string, ok: boolean, problems: string[], warnings: string[]}[]}
  */
@@ -144,6 +182,8 @@ export function evaluateCanary(snapshots, { version, now = Date.now(), maxHeartb
     if (age == null || !Number.isFinite(age)) problems.push('no heartbeat time in the snapshot');
     else if (age > maxHeartbeatAgeHours) problems.push(`last heartbeat ${age.toFixed(1)} h ago (limit ${maxHeartbeatAgeHours} h)`);
     const migrations = pick(snap?.migrations, cms.migrations);
+    // From 2.3.0 every heartbeat carries a migrations report; a snapshot without one is no evidence.
+    if (version && trainAtOrBelow(MIGRATIONS_REPORT_SINCE, version) && !isMigrationsReport(migrations)) problems.push('no migrations report in the heartbeat (expected items, failed or pending)');
     const failed = failedMigrations(migrations);
     if (failed.length) problems.push(`failed migrations: ${failed.join(', ')}`);
     const pending = migrations && Array.isArray(migrations.pending) ? migrations.pending.filter((id) => !failed.includes(id)) : [];
@@ -263,6 +303,10 @@ function main(argv) {
   if (flags.hub && !hubTree) add(false, 'hub copy found', `${hubTreeFile} does not exist yet (WS6.7 sync)`);
   const sync = hubSyncStatus({ diff, cmsTree, hubTree, siteConfig: flags['site-config'] ? readJsonFile(flags['site-config']) : null });
   add(sync.ok, sync.needed ? 'hub registry sync ships first' : 'no hub registry sync needed', [...sync.evidence, ...sync.problems].join('; '));
+  if (flags.hub) {
+    const pair = hubPairStatus(path.resolve(flags.hub));
+    add(pair.ok, 'hub copy of the feature resolver loads', [...pair.evidence, ...pair.problems].join('; '));
+  }
   const migs = trainMigrations(version);
   add(true, `${migs.length} migration(s) ship in ${version}`, migs.map((m) => m.id).join(', '));
   const missing = missingRequiredMigrations(version);

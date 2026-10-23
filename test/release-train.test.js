@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TRAINS, appendOnlyErrors, evaluateCanary, hubSyncStatus, missingRequiredMigrations, registryDiff, releaseNotes, trainMigrations } from '../scripts/release-train.mjs';
+import { TRAINS, appendOnlyErrors, evaluateCanary, hubPairStatus, hubSyncStatus, missingRequiredMigrations, registryDiff, releaseNotes, trainMigrations } from '../scripts/release-train.mjs';
 import { MIGRATIONS } from '../server/migrations.js';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/release-train.mjs', import.meta.url));
@@ -75,12 +75,48 @@ test('canary evaluation from heartbeat bodies and hub site records', () => {
   assert.equal(results[2].ok, false);
   assert.match(results[2].problems[0], /last heartbeat 52\.0 h ago/);
   assert.deepEqual(results[3].problems, ['runs 2.2.0, expected 2.3.0', 'failed migrations: 2.3.0-x']);
-  assert.deepEqual(results[4].problems, ['runs (unknown), expected 2.3.0', 'no heartbeat time in the snapshot']);
+  assert.deepEqual(results[4].problems, ['runs (unknown), expected 2.3.0', 'no heartbeat time in the snapshot', 'no migrations report in the heartbeat (expected items, failed or pending)']);
   assert.deepEqual(evaluateCanary({ cms: { packageVersion: '2.3.0', lastHeartbeatAt: '2026-11-10T11:00:00Z', migrations: [{ id: 'm', status: 'failed' }] } }, { version: '2.3.0', now: NOW })[0].problems, ['failed migrations: m']);
   const locked = { site_key: 'locked-site', packageVersion: '2.3.0', receivedAt: '2026-11-10T11:50:00Z', migrations: { items: [], failed: [], pending: ['2.3.0-a'], status: 'locked' } };
   assert.deepEqual(evaluateCanary(locked, { version: '2.3.0', now: NOW })[0].problems, ['migrations not applied (locked): 2.3.0-a'], 'an unmigrated site is not a passing canary');
   const failedAndPending = { site_key: 's', packageVersion: '2.3.0', receivedAt: '2026-11-10T11:50:00Z', migrations: { failed: ['2.3.0-b'], pending: ['2.3.0-b', '2.3.0-c'], status: 'failed' } };
   assert.deepEqual(evaluateCanary(failedAndPending, { version: '2.3.0', now: NOW })[0].problems, ['failed migrations: 2.3.0-b', 'migrations not applied (failed): 2.3.0-c']);
+});
+
+test('a 2.3.0+ canary without a migrations report fails; a 2.2.0 one does not need it', () => {
+  const bare = { site_key: 'bare', packageVersion: '2.3.0', receivedAt: '2026-11-10T11:50:00Z' };
+  assert.deepEqual(evaluateCanary(bare, { version: '2.3.0', now: NOW })[0], { site: 'bare', ok: false, problems: ['no migrations report in the heartbeat (expected items, failed or pending)'], warnings: [] }, 'a normalizer that dropped the field gives no evidence');
+  assert.equal(evaluateCanary({ ...bare, migrations: {} }, { version: '2.3.0', now: NOW })[0].ok, false, 'an empty object is no report either');
+  assert.equal(evaluateCanary({ ...bare, migrations: 'ok' }, { version: '2.3.0', now: NOW })[0].ok, false);
+  assert.equal(evaluateCanary({ ...bare, packageVersion: '2.4.1', migrations: null }, { version: '2.4.1', now: NOW })[0].ok, false, 'later trains too');
+  assert.equal(evaluateCanary({ ...bare, cms: { migrations: { pending: [] } } }, { version: '2.3.0', now: NOW })[0].ok, true, 'a report under cms counts');
+  assert.equal(evaluateCanary({ ...bare, migrations: [] }, { version: '2.3.0', now: NOW })[0].ok, true, 'a hub list of items counts');
+  assert.equal(evaluateCanary({ ...bare, packageVersion: '2.2.0' }, { version: '2.2.0', now: NOW })[0].ok, true, 'before 2.3.0 there is no report');
+});
+
+test('hubPairStatus: the hub copy must be this features.js and its tree must build a registry', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cms-hubpair-'));
+  try {
+    mkdirSync(path.join(dir, 'lib'));
+    mkdirSync(path.join(dir, 'data'));
+    writeFileSync(path.join(dir, 'data', 'cms-feature-tree.json'), JSON.stringify(TREE));
+    const missing = hubPairStatus(dir);
+    assert.equal(missing.ok, false);
+    assert.match(missing.problems[0], /cms-features\.js does not exist yet/);
+    writeFileSync(path.join(dir, 'lib', 'cms-features.js'), readFileSync(new URL('../server/features.js', import.meta.url)));
+    assert.deepEqual(hubPairStatus(dir), { ok: true, evidence: ['hub lib/cms-features.js matches server/features.js', 'hub data/cms-feature-tree.json builds a registry'], problems: [] });
+    writeFileSync(path.join(dir, 'lib', 'cms-features.js'), '// edited by hand\n');
+    assert.match(hubPairStatus(dir).problems[0], /differs from server\/features\.js/);
+    writeFileSync(path.join(dir, 'lib', 'cms-features.js'), readFileSync(new URL('../server/features.js', import.meta.url)));
+    const broken = clone(TREE);
+    broken.nodes.push({ key: 'blog.posts', type: 'bool' });
+    writeFileSync(path.join(dir, 'data', 'cms-feature-tree.json'), JSON.stringify(broken));
+    const bad = hubPairStatus(dir);
+    assert.equal(bad.ok, false);
+    assert.match(bad.problems[0], /does not build a registry/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('2.3.0 needs the migration that keeps new email off on existing sites', () => {
@@ -128,6 +164,7 @@ test('CLI: check reports the train state; canary exits non-zero on a failing sit
     writeFileSync(path.join(hub, 'data', 'cms-feature-tree.json'), readFileSync(new URL('../server/feature-tree.json', import.meta.url)));
     const synced = spawnSync(process.execPath, [SCRIPT, 'check', '2.3.0', '--from', 'v2.2.0', '--hub', hub], { encoding: 'utf8' });
     assert.match(synced.stdout, /ok {3}hub registry sync ships first - hub data\/cms-feature-tree\.json matches/);
+    assert.match(synced.stdout, /TODO hub copy of the feature resolver loads - .*cms-features\.js does not exist yet/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
