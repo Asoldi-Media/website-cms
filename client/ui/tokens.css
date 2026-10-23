@@ -1,0 +1,98 @@
+/*
+ * Admin design tokens (light). Every colour in client/ui/* comes from these variables through the
+ * Tailwind theme (tailwind.config.js): bg-canvas, bg-surface, bg-surface-2, text-fg, text-muted,
+ * border-subtle, border-strong, bg-accent, bg-accent-strong, text-accent-contrast, and the tone
+ * pairs bg-<tone>-soft + text-<tone>-text for success, warning, danger, info, neutral and accent.
+ *
+ * Contrast (checked in test/ui-primitives.test.js):
+ *  - text and muted text reach 4.5:1 on canvas, surface and surface-2;
+ *  - white text sits on accent-strong (5.2:1). The brand orange (#ff5b00) gives only 3.1:1 with
+ *    white, so it is used for marks, borders and indicators, never under text;
+ *  - every <tone>-text reaches 4.5:1 on its <tone>-soft background;
+ *  - border-strong (input edges) and the focus ring reach 3:1 on surface.
+ * A brand accent from settings (general.adminAccent) replaces --cms-accent and
+ * --cms-accent-strong only through accentTokens() in color.js, which enforces the same ratios.
+ */
+:root {
+  --cms-bg: #f6f6f7;
+  --cms-surface: #ffffff;
+  --cms-surface-2: #f1f2f4;
+  --cms-border: #e3e3e3;
+  --cms-border-strong: #8a8a8a;
+  --cms-text: #1a1a1a;
+  --cms-muted: #5c5f62;
+  --cms-accent: #ff5b00;
+  --cms-accent-strong: #c2410c;
+  --cms-accent-contrast: #ffffff;
+  --cms-accent-soft: #fff0e6;
+  --cms-accent-text: #a63a0a;
+  --cms-success: #008060;
+  --cms-success-soft: #e3f5ee;
+  --cms-success-text: #0b6b4f;
+  --cms-warning: #b98900;
+  --cms-warning-soft: #fff4d6;
+  --cms-warning-text: #7a5300;
+  --cms-danger: #d72c0d;
+  --cms-danger-soft: #fde8e4;
+  --cms-danger-text: #b42318;
+  --cms-info: #2c6ecb;
+  --cms-info-soft: #e6effb;
+  --cms-info-text: #1f5196;
+  --cms-neutral-soft: #f1f2f4;
+  --cms-neutral-text: #3a3d40;
+  --cms-focus: #c2410c;
+  --cms-overlay: rgba(26, 26, 26, 0.45);
+  --cms-radius: 10px;
+  --cms-radius-sm: 6px;
+  --cms-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 1px 0 rgba(0, 0, 0, 0.04);
+  --cms-shadow-raised: 0 4px 16px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.08);
+  --cms-font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --cms-motion: 150ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --cms-motion: 0ms;
+  }
+}
+
+/* One focus ring for every interactive primitive: visible on keyboard focus only. */
+.cms-focus:focus-visible,
+.cms-focus-within:focus-within {
+  outline: 2px solid var(--cms-focus);
+  outline-offset: 2px;
+}
+
+.cms-motion {
+  transition-duration: var(--cms-motion);
+  transition-timing-function: ease-out;
+}
+
+/* Visually hidden, still read by screen readers. */
+.cms-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@keyframes cms-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.cms-skeleton {
+  animation: cms-pulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cms-skeleton {
+    animation: none;
+  }
+}

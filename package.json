@@ -18,7 +18,8 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "lint": "eslint server client",
-    "build:admin": "vite build"
+    "build:admin": "vite build",
+    "test:ui-gallery": "node scripts/ui-gallery-smoke.mjs --dist admin-dist"
   },
   "peerDependencies": {
     "express": "^4",

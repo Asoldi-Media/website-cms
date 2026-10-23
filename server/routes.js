@@ -519,6 +519,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             rank: req.actor.rank,
             role: req.actor.role,
             name: req.actor.name || req.actor.username,
+            // Asoldi support (SSO) or a local session: may see support-only tools such as #/__ui.
+            support: Boolean(req.admin?.sso || req.admin?.local),
         });
     });
     router.get('/admin/users', adminAuth, (_req, res) => {

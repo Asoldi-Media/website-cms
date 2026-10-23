@@ -55,6 +55,8 @@ import { ClientCMS } from '@damianhch/client-cms/ClientCMS';
 
 `ClientCMS.jsx` is the shell. Panels: products, orders, payments, blog, analytics, email, media, general (pages and inbox), site editor. `admin-main.jsx` is only the Vite entry. The shop tab is `EcommercePanel.jsx`; its pages are in `Shop*.jsx`, with shared pieces in `shop-ui.jsx` and product shop fields in `ShopCommerceFields.jsx`.
 
+New and moved panels use the design system in `client/ui/` (tokens, primitives, `#/__ui` gallery) and call the API only through `client/api.js`. See [../design-system.md](../design-system.md).
+
 ## Do not rename
 
 Purposes, schema keys, slot names, `data-cms-*` and `data-asoldi-*` attributes, and `/api/cms` paths. Adding one is fine. Removing or renaming one is a major version. Website Creator reads `server/capabilities.js` by path after it copies this repo.
