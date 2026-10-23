@@ -6,7 +6,7 @@ import path from 'node:path';
 import express from 'express';
 import { TEST_ADMIN_PASSWORD } from './_admin.js';
 import createCmsRoutes from '../server/routes.js';
-import { applyFieldMap } from '../server/forms.js';
+import { applyFieldMap, consentFlagsToExtra } from '../server/forms.js';
 import { normalizeLead, publicLead } from '../server/leads.js';
 import { normalizeSeedForm, normalizeSiteSeed } from '../server/site-seed.js';
 import { createStore } from '../server/store.js';
@@ -26,7 +26,7 @@ const EVIDENCE = {
 // A Step 3 seed as Website Creator writes it once the lead schema has termsAccept.
 const SEED = {
   version: 1,
-  site: { name: 'Example Kafé', language: 'nb', domain: 'example-cafe.no' },
+  site: { name: 'Example Kafé', language: 'nb', domain: 'example.com' },
   lists: [
     { id: 'list-news', name: 'Nyhetsbrev', slug: 'nyhetsbrev' },
     { id: 'list-contact', name: 'Henvendelser', slug: 'henvendelser' },
@@ -147,6 +147,15 @@ test('capabilities against 2.2.1: the lead schema gains termsAccept at the end a
     if (['leadSchema', 'schemaKeys', 'inboxSchema', 'contractVersion'].includes(key)) continue;
     appendOnly(CAPABILITIES_221[key], now[key], key);
   }
+  // Exactly the termsAccept addition while nothing else has been added to the contract since 2.2.1.
+  // Once a later 2.3 change appends endpoints or slots, the append-only walk above still holds.
+  const expected = structuredClone(CAPABILITIES_221);
+  expected.leadSchema.push({ key: 'termsAccept', label: 'Terms/privacy accepted' });
+  expected.schemaKeys.push('termsAccept');
+  const others = Object.keys(now).filter((key) => !['leadSchema', 'schemaKeys'].includes(key));
+  const nothingElseAdded = others.every((key) => JSON.stringify(now[key]) === JSON.stringify(CAPABILITIES_221[key]));
+  if (nothingElseAdded) assert.deepEqual(now, expected, 'the only change against 2.2.1 is termsAccept');
+  else assert.notDeepEqual(now, expected);
   assert.ok(schemaKeys('list').includes('termsAccept'));
   assert.ok(!schemaKeys('inbox').includes('termsAccept'));
   assert.equal(LEAD_SCHEMA.filter((row) => row.key === 'termsAccept').length, 1);
@@ -273,8 +282,50 @@ test('control: the same privacy box bound to marketingAccept (the binding before
   await withServer(oldBinding, async (base, root) => {
     assert.equal((await postForm(base, 'f_contact', { epost: 'kari@example.com', personvern: 'on' }, { json: true })).status, 201);
     const lead = createStore(root).getAllLeads().find((row) => row.formId === 'f_contact');
+    // The outcome the cue split prevents; it holds on servers with and without termsAccept.
     assert.equal(lead.marketingAccept, true);
-    assert.equal(lead.termsAccept, false);
+    assert.ok(!lead.termsAccept, 'no terms flag from a box mapped to marketing');
+  });
+});
+
+test('consentFlagsToExtra: consent and terms flags become extra values; other fields are untouched', () => {
+  assert.deepEqual(
+    consentFlagsToExtra({ email: 'a@example.com', termsAccept: true, marketingAccept: false }, { size: 'L' }),
+    { mapped: { email: 'a@example.com' }, extra: { size: 'L', marketingAccept: 'no', termsAccept: 'yes' } },
+  );
+  assert.deepEqual(consentFlagsToExtra({ email: 'a@example.com' }, {}), { mapped: { email: 'a@example.com' }, extra: {} });
+  assert.deepEqual(consentFlagsToExtra({ termsAccept: true }, { termsAccept: 'sent as extra' }).extra, { termsAccept: 'sent as extra' }, 'an existing extra value is kept');
+});
+
+test('an inbox form that maps a terms or consent box keeps the answer in extra instead of dropping it', async () => {
+  const seed = structuredClone(SEED);
+  // An older or hand-edited seed: inbox destination with consent targets (the seed check accepts lead keys here).
+  seed.forms.push({
+    id: 'f_inbox',
+    label: 'Spørsmål',
+    purpose: 'contact',
+    destination: { type: 'inbox' },
+    fieldMap: { epost: 'email', melding: 'message', personvern: 'termsAccept', nyheter: 'marketingAccept' },
+    fields: [
+      { key: 'epost', name: 'epost', type: 'email', required: true },
+      { key: 'melding', name: 'melding', type: 'textarea' },
+      { key: 'personvern', name: 'personvern', type: 'checkbox' },
+      { key: 'nyheter', name: 'nyheter', type: 'checkbox' },
+    ],
+    pages: ['/kontakt'],
+    reviewed: true,
+  });
+  assert.equal(normalizeSiteSeed(seed).forms.find((f) => f.id === 'f_inbox').fieldMap.personvern, 'termsAccept');
+  await withServer(seed, async (base, root) => {
+    assert.equal((await postForm(base, 'f_inbox', { epost: 'kari@example.com', melding: 'Hei', personvern: 'on', nyheter: 'on' }, { json: true })).status, 201);
+    assert.equal((await postForm(base, 'f_inbox', { epost: 'ola@example.com', melding: 'Hei', personvern: 'on' })).status, 303);
+    const rows = createStore(root).querySubmissions({ formId: 'f_inbox' });
+    const byEmail = Object.fromEntries(rows.map((row) => [row.email, row]));
+    assert.deepEqual(byEmail['kari@example.com'].extra, { termsAccept: 'yes', marketingAccept: 'yes' });
+    assert.deepEqual(byEmail['ola@example.com'].extra, { termsAccept: 'yes' });
+    assert.equal(byEmail['kari@example.com'].message, 'Hei');
+    assert.equal('termsAccept' in byEmail['kari@example.com'], false);
+    assert.equal(createStore(root).getAllLeads().length, 0, 'an inbox form never creates leads');
   });
 });
 

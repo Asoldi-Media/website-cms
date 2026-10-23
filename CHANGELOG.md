@@ -3,6 +3,7 @@
 ## 2.3.0 (unreleased)
 
 - Website forms can bind a terms or privacy checkbox to the new `termsAccept` lead key: the lead records `termsAcceptedAt` and its marketing consent stays unchanged. Each bound form in `cms.site.json` may carry `consentEvidence` (the box, heading and button text the visitor saw). Existing seeds and forms work as before.
+- An inbox form whose field map names a consent or terms box keeps the answer as an extra field (`yes` or `no`) on the submission.
 
 ## 2.2.1 (2026-10-23)
 

@@ -61,6 +61,23 @@ export function applyFieldMap(body = {}, form = {}) {
     }
     return { mapped, extra, skipped };
 }
+const CONSENT_FLAGS = ['marketingAccept', 'termsAccept'];
+/**
+ * Inbox rows have no consent columns. A consent or terms box that an inbox form maps
+ * (an older or hand-edited seed) is kept in `extra` as 'yes' or 'no' instead of being dropped.
+ */
+export function consentFlagsToExtra(mapped = {}, extra = {}) {
+    const rest = { ...mapped };
+    const kept = { ...extra };
+    for (const key of CONSENT_FLAGS) {
+        if (!(key in rest))
+            continue;
+        if (!(key in kept))
+            kept[key] = rest[key] === true ? 'yes' : 'no';
+        delete rest[key];
+    }
+    return { mapped: rest, extra: kept };
+}
 /** One inbox row. Returns null when the input is not an object. */
 export function normalizeSubmission(raw) {
     if (!raw || typeof raw !== 'object')

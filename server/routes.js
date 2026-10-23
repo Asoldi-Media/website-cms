@@ -42,7 +42,7 @@ import { createTokenSigner, LOCAL_TOKEN_MS, LOGIN_TOKEN_MS } from './admin-token
 import { createLoginLimiter, clientAddressMode, clientIp, guardLogin, readLoginBody, MAX_PASSWORD_LENGTH } from './login-limiter.js';
 import { publicConfig, readPackageBuild } from './public-config.js';
 import { MIGRATIONS, migrationsSummary, runBootMigrations, startDailyBackupPrune } from './migrations.js';
-import { applyFieldMap, errorMessageFor, formsRuntimeScript, looksLikeBot, publicSubmission, safeReturnPath, successMessageFor, wantsJson, } from './forms.js';
+import { applyFieldMap, consentFlagsToExtra, errorMessageFor, formsRuntimeScript, looksLikeBot, publicSubmission, safeReturnPath, successMessageFor, wantsJson, } from './forms.js';
 export { resolveCmsDataPath } from './data-path.js';
 export { loadSiteSeed, normalizeSiteSeed } from './site-seed.js';
 export { getAdminDistDir, mountCmsAdmin } from './admin-static.js';
@@ -1035,19 +1035,21 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
                 forwardToHub(form, mapped, extra, page).catch(() => { });
         }
         else {
+            /** A consent or terms box on an inbox form is kept in extra, not dropped. */
+            const inbox = consentFlagsToExtra(mapped, extra);
             const result = store.createSubmission({
                 formId: form.id,
                 formLabel: form.label,
                 purpose: form.purpose,
                 page,
-                ...mapped,
-                extra,
+                ...inbox.mapped,
+                extra: inbox.extra,
             });
             if (!result.ok)
                 return fail(400, result.error || 'Could not save.');
             stored = { kind: 'submission', id: result.submission.id };
             /** Inbox rows are also emailed through the hub's client-forms pipe. */
-            forwardToHub(form, mapped, extra, page)
+            forwardToHub(form, inbox.mapped, inbox.extra, page)
                 .then((ok) => ok && store.updateSubmission(result.submission.id, { forwarded: true }))
                 .catch(() => { });
         }
