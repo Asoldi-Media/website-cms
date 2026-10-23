@@ -1,5 +1,6 @@
 /** GrapesJS email templates in email-templates.json. Asoldi sites can seed presets. */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync } from 'fs';
+import { writeJsonAtomic } from './atomic-write.js';
 import { join } from 'path';
 const MERGE_FIELDS = [
     { token: '{{firstName}}', label: 'Fornavn' },
@@ -95,7 +96,7 @@ export function createEmailTemplateStore(dataPath) {
     }
     function writeAll(rows) {
         ensureDir();
-        writeFileSync(file, JSON.stringify(rows.map(normalizeTemplate), null, 2), 'utf8');
+        writeJsonAtomic(file, rows.map(normalizeTemplate));
     }
     return {
         list(options = {}) {

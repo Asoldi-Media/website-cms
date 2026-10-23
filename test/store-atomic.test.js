@@ -107,6 +107,24 @@ test('store.js and shop db write through the atomic writer and leave no temp fil
   }
 });
 
+test('no server module writes a JSON store in place', () => {
+  const dir = new URL('../server/', import.meta.url);
+  const files = [];
+  const walk = (url) => {
+    for (const entry of readdirSync(url, { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(new URL(`${entry.name}/`, url));
+      else if (entry.name.endsWith('.js')) files.push(new URL(entry.name, url));
+    }
+  };
+  walk(dir);
+  // secret.js creates its files once with an exclusive temp file and a link or rename of its own.
+  const offenders = files
+    .filter((url) => !/\/(secret|atomic-write)\.js$/.test(url.pathname))
+    .filter((url) => /writeFileSync\([^)]*JSON\.stringify/.test(readFileSync(url, 'utf8')))
+    .map((url) => url.pathname.split('/server/')[1]);
+  assert.deepEqual(offenders, [], 'JSON goes through writeJsonAtomic');
+});
+
 test('temp names are unique per call, never end in .json, and stale ones are removed', () => {
   const root = tempDir();
   try {

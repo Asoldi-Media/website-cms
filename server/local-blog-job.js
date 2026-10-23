@@ -1,5 +1,6 @@
 /** Monthly local-blog scheduler. Started from createCmsRoutes. */
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync } from 'fs';
+import { writeFileAtomic } from './atomic-write.js';
 import { dirname, join } from 'path';
 import { MONTHLY_QUOTA, SIX_HOURS_MS, acceptDraft, buildLocalBlogPrompt, emptyLedger, extractJsonObject, isPostDue, localBlogEnabled, monthKey, parseDraft, postsForMonth, topicKey, } from './local-blog.js';
 const DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions';
@@ -30,7 +31,7 @@ export function readLedger(dataPath, now = new Date()) {
 export function writeLedger(dataPath, ledger) {
     const file = ledgerPath(dataPath);
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, `${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
+    writeFileAtomic(file, `${JSON.stringify(ledger, null, 2)}\n`);
 }
 function skip(dataPath, ledger, reason) {
     const next = { ...ledger, lastSkip: { at: new Date().toISOString(), reason } };

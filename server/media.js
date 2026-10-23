@@ -1,5 +1,6 @@
 /** Uploads on the Hostinger disk (`cms/uploads`), served at `/api/cms/uploads/<name>`. */
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync } from 'fs';
+import { writeJsonAtomic } from './atomic-write.js';
 import { basename, extname, join, resolve } from 'path';
 const INDEX_FILE = 'media-index.json';
 const EXTENSIONS = {
@@ -142,7 +143,7 @@ export function createMediaLibrary(uploadsDir) {
         }
     }
     function writeIndex(index) {
-        writeFileSync(indexPath, JSON.stringify(index, null, 2));
+        writeJsonAtomic(indexPath, index);
     }
     function safePath(name) {
         const base = basename(String(name || ''));

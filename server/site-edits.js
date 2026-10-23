@@ -1,5 +1,6 @@
 /** Visual-editor patches. Draft until publish; published patches hydrate public HTML. */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync } from 'fs';
+import { writeJsonAtomic } from './atomic-write.js';
 import { join } from 'path';
 const PATCH_TYPES = new Set(['text', 'media', 'href', 'hide', 'insert', 'remove', 'move']);
 function text(value = '') {
@@ -79,7 +80,7 @@ export function createSiteEditsStore(dataPath) {
     function writeFile(path, value) {
         ensureDir();
         const next = normalizeSiteEdits({ ...value, updatedAt: new Date().toISOString() });
-        writeFileSync(path, JSON.stringify(next, null, 2), 'utf8');
+        writeJsonAtomic(path, next);
         return next;
     }
     return {

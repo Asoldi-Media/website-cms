@@ -3,7 +3,8 @@
  * and finalizes paid checkouts into numbered orders with every side effect in one place.
  */
 import { createHash, randomBytes } from 'crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync } from 'fs';
+import { writeJsonAtomic } from '../atomic-write.js';
 import { join } from 'path';
 import { createShopDb, newId } from './db.js';
 import { createStock } from './stock.js';
@@ -58,7 +59,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, adminSecret, getS
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     const now = Date.now();
     const kept = rows.filter((row) => row.status !== 'pending' || now - Date.parse(row.createdAt || 0) < PENDING_TTL_MS).slice(-MAX_CHECKOUTS);
-    writeFileSync(checkoutsPath, JSON.stringify(kept, null, 2), 'utf8');
+    writeJsonAtomic(checkoutsPath, kept);
   }
 
   function getCheckout(ref) {

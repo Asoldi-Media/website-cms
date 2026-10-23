@@ -3,7 +3,8 @@
  * (HMAC with this site's site_key, 60 s, nonce burned on first use).
  */
 import { createHmac, timingSafeEqual } from 'crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync } from 'fs';
+import { writeJsonAtomic } from './atomic-write.js';
 import { join } from 'path';
 
 export const SSO_SESSION_MS = 8 * 60 * 60 * 1000;
@@ -25,7 +26,7 @@ export function createSsoVerifier({ dataPath, siteKey }) {
 
   function save(path, value) {
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    writeFileSync(path, JSON.stringify(value, null, 2), 'utf8');
+    writeJsonAtomic(path, value);
   }
 
   /** Returns { ok, by } or { ok:false, reason }. Burns the nonce on success. */
