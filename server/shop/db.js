@@ -2,11 +2,12 @@
  * Shop data under {dataPath}/cms/shop/*.json. Single Node process per site, so
  * synchronous read-modify-write is race-free; writes go through a temp file + rename.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { randomBytes } from 'crypto';
 import { normalizeShopSettings } from './settings.js';
 import { normalizeDiscount } from './discounts.js';
+import { writeJsonAtomic } from '../atomic-write.js';
 
 const COLLECTIONS = ['discounts', 'giftcards', 'holds', 'bookings', 'subscriptions', 'reviews', 'customers', 'sessions', 'downloads', 'loginTokens', 'audit'];
 
@@ -34,11 +35,7 @@ export function createShopDb(dataPath) {
   }
 
   function write(name, value) {
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    const path = file(name);
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
-    renameSync(tmp, path);
+    writeJsonAtomic(file(name), value);
   }
 
   function list(name) {

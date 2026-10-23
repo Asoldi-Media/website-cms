@@ -1,5 +1,5 @@
 /** JSON files for users, catalog, orders, leads, posts, and settings under dataPath/cms. */
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import bcrypt from 'bcryptjs';
 import { normalizeCategory, normalizeProduct } from './catalog.js';
@@ -11,6 +11,7 @@ import { normalizeAnalytics } from './analytics.js';
 import { normalizePayments } from './payments.js';
 import { normalizeSubmission } from './forms.js';
 import { appendPriceLog } from './shop/product.js';
+import { writeJsonAtomic } from './atomic-write.js';
 const SALT_ROUNDS = 12;
 /** CMS JSON store for one site data directory. */
 export function createStore(dataPath) {
@@ -44,7 +45,8 @@ export function createStore(dataPath) {
     }
     function writeJson(path, value) {
         ensureDir();
-        writeFileSync(path, JSON.stringify(value, null, 2), 'utf8');
+        // Temp file + rename (atomic-write.js): a crash or a killed process never leaves half a JSON file.
+        writeJsonAtomic(path, value);
     }
     function normalizeStoredUser(raw) {
         if (!raw || typeof raw !== 'object')
