@@ -135,11 +135,17 @@ test('capabilities against 2.2.1: the lead schema gains termsAccept at the end a
   assert.deepEqual(prefixOf(CAPABILITIES_221.schemaKeys, now.schemaKeys, 'schemaKeys'), ['termsAccept']);
   assert.deepEqual(now.inboxSchema, CAPABILITIES_221.inboxSchema, 'inbox forms never take consent keys');
   assert.equal(now.contractVersion, CAPABILITIES_221.contractVersion);
-  // Every other list stays append-only (later 2.3 additions are allowed, edits are not).
+  // Everything else stays append-only (later 2.3 additions are allowed, edits are not).
+  const appendOnly = (before, after, at) => {
+    if (Array.isArray(before)) prefixOf(before, after, at);
+    else if (before && typeof before === 'object') {
+      for (const key of Object.keys(before)) appendOnly(before[key], after?.[key], `${at}.${key}`);
+    }
+    else assert.deepEqual(after, before, at);
+  };
   for (const key of Object.keys(CAPABILITIES_221)) {
     if (['leadSchema', 'schemaKeys', 'inboxSchema', 'contractVersion'].includes(key)) continue;
-    if (Array.isArray(CAPABILITIES_221[key])) prefixOf(CAPABILITIES_221[key], now[key], key);
-    else assert.deepEqual(now[key], CAPABILITIES_221[key], key);
+    appendOnly(CAPABILITIES_221[key], now[key], key);
   }
   assert.ok(schemaKeys('list').includes('termsAccept'));
   assert.ok(!schemaKeys('inbox').includes('termsAccept'));
