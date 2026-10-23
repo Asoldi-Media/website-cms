@@ -172,7 +172,8 @@ GET  /api/cms/submissions?formId=&unread=true   admin; inbox log (PUT /:id {read
 ```
 
 `list` destinations upsert a lead (`formId`, unmapped fields in `extra`); `inbox` destinations store a submission and
-forward it to the hub's `/api/client-forms/:siteKey` so the client still gets the e-mail. Honeypot `_gotcha`.
+forward it to the hub's `/api/client-forms/:siteKey` so the client still gets the e-mail (a consent or terms box an
+inbox form maps is kept in `extra` as `yes`/`no`; submissions have no consent fields). Honeypot `_gotcha`.
 Admin UI: **General → Pages / Forms & inbox**; Email marketing lists show which website forms feed them.
 
 ---
