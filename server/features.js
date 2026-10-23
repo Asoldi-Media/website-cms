@@ -7,7 +7,9 @@
  *   entitled (plan, hub) -> agency spec (defaults, locks, values) -> client toggles -> effective.
  *
  * Pure: no I/O apart from reading feature-tree.json next to this file once. The hub keeps a
- * synced copy (WS6.7); call createFeatureRegistry(tree) there with its own copy of the JSON.
+ * synced copy (WS6.7) that reads data/cms-feature-tree.json; when that copy is missing or broken
+ * the hub's import still succeeds and featureRegistryStatus() reports the error (see
+ * loadFeatureRegistry). In the CMS a broken tree fails the import.
  * Full rules: docs/feature-entitlements.md.
  */
 import { existsSync, readFileSync } from 'fs';
@@ -237,6 +239,33 @@ export function createFeatureRegistry(tree) {
             const real = normalizeFeatureKey(key);
             if (real === key || !Object.prototype.hasOwnProperty.call(map, real))
                 out[real] = value;
+        }
+        return out;
+    }
+
+    /**
+     * One spec from two: `base` (for example the defaults treeInputFromLegacy returns) under
+     * `over` (the agency spec). defaults and values merge per key, alias keys mapped first, and
+     * `over` wins; the lists (grantServices, revokeServices, grant, revoke, locks) are joined, so
+     * a revoke in either still beats a grant as in resolveFeatures; other fields come from `over`.
+     * Callers that add an agency spec to a legacy input use this instead of replacing input.spec.
+     * Returns undefined when neither is an object.
+     */
+    function mergeFeatureSpecs(base, over) {
+        const a = base && typeof base === 'object' && !Array.isArray(base) ? base : null;
+        const b = over && typeof over === 'object' && !Array.isArray(over) ? over : null;
+        if (!a && !b)
+            return undefined;
+        if (!a || !b)
+            return { ...(a || b) };
+        const out = { ...a, ...b };
+        for (const field of ['defaults', 'values']) {
+            if (a[field] !== undefined || b[field] !== undefined)
+                out[field] = { ...normalizeKeyMap(a[field]), ...normalizeKeyMap(b[field]) };
+        }
+        for (const field of ['grantServices', 'revokeServices', 'grant', 'revoke', 'locks']) {
+            if (a[field] !== undefined || b[field] !== undefined)
+                out[field] = [...new Set([...asList(a[field]), ...asList(b[field])])];
         }
         return out;
     }
@@ -678,6 +707,7 @@ export function createFeatureRegistry(tree) {
         TIER_SERVICES: Object.freeze(tierServices),
         FEATURE_ALIASES: aliases,
         normalizeFeatureKey,
+        mergeFeatureSpecs,
         isServiceId,
         servicesFor,
         treeInputFromLegacy,
@@ -692,7 +722,7 @@ export function createFeatureRegistry(tree) {
 }
 
 let defaultRegistry = null;
-/** The registry built from server/feature-tree.json (loaded once). */
+/** The registry built from server/feature-tree.json (loaded once). Throws when the tree is missing or invalid. */
 export function featureRegistry() {
     if (!defaultRegistry) {
         const file = TREE_CANDIDATES.find((url) => existsSync(url));
@@ -703,18 +733,51 @@ export function featureRegistry() {
     return defaultRegistry;
 }
 
-const registry = featureRegistry();
-export const FEATURE_TREE = registry.tree;
-export const FEATURE_NODES = registry.FEATURE_NODES;
-export const BUNDLES = registry.BUNDLES;
-export const SERVICE_CATALOG = registry.SERVICE_CATALOG;
-export const TIER_SERVICES = registry.TIER_SERVICES;
-export const FEATURE_ALIASES = registry.FEATURE_ALIASES;
-export const normalizeFeatureKey = registry.normalizeFeatureKey;
-export const servicesFor = registry.servicesFor;
-export const treeInputFromLegacy = registry.treeInputFromLegacy;
-export const resolveFeatures = registry.resolveFeatures;
-export const legacyFromTree = registry.legacyFromTree;
-export const shopModeCap = registry.shopModeCap;
-export const featurePromptBlock = registry.featurePromptBlock;
-export const validateFeatureSpec = registry.validateFeatureSpec;
+/**
+ * { registry, error } without throwing. The CMS ships its tree next to this file, so a broken
+ * tree there is a build error and importing this module throws (tests catch it). The hub's synced
+ * copy (lib/cms-features.js + data/cms-feature-tree.json) must not take the hub down: there the
+ * import succeeds, the error is logged, the constants below are empty, and each function call
+ * throws the load error. The hub checks featureRegistryStatus() at boot.
+ */
+export function loadFeatureRegistry() {
+    try {
+        return { registry: featureRegistry(), error: null };
+    }
+    catch (error) {
+        return { registry: null, error };
+    }
+}
+
+const loaded = loadFeatureRegistry();
+if (loaded.error) {
+    if (existsSync(TREE_CANDIDATES[0]))
+        throw loaded.error;
+    console.error(`[features] The feature registry did not load: ${loaded.error.message}. Feature calls fail until the synced copy is fixed.`);
+}
+const registry = loaded.registry;
+
+/** { ok, error }: whether the registry loaded at import (the hub copy logs and reports instead of throwing). */
+export function featureRegistryStatus() {
+    return { ok: Boolean(registry), error: loaded.error ? String(loaded.error.message || loaded.error) : null };
+}
+
+function bound(name) {
+    return registry ? registry[name] : (...args) => featureRegistry()[name](...args);
+}
+
+export const FEATURE_TREE = registry ? registry.tree : null;
+export const FEATURE_NODES = registry ? registry.FEATURE_NODES : Object.freeze([]);
+export const BUNDLES = registry ? registry.BUNDLES : new Map();
+export const SERVICE_CATALOG = registry ? registry.SERVICE_CATALOG : Object.freeze([]);
+export const TIER_SERVICES = registry ? registry.TIER_SERVICES : Object.freeze({});
+export const FEATURE_ALIASES = registry ? registry.FEATURE_ALIASES : Object.freeze({});
+export const normalizeFeatureKey = bound('normalizeFeatureKey');
+export const mergeFeatureSpecs = bound('mergeFeatureSpecs');
+export const servicesFor = bound('servicesFor');
+export const treeInputFromLegacy = bound('treeInputFromLegacy');
+export const resolveFeatures = bound('resolveFeatures');
+export const legacyFromTree = bound('legacyFromTree');
+export const shopModeCap = bound('shopModeCap');
+export const featurePromptBlock = bound('featurePromptBlock');
+export const validateFeatureSpec = bound('validateFeatureSpec');

@@ -11,7 +11,9 @@ import {
   compareVersions,
   createFeatureRegistry,
   featurePromptBlock,
+  featureRegistryStatus,
   legacyFromTree,
+  mergeFeatureSpecs,
   normalizeFeatureKey,
   resolveFeatures,
   servicesFor,
@@ -41,9 +43,14 @@ function inputFor(profile) {
   return { services: s.services, tierId: s.tierId, catalogType: profile.sitePlan?.catalogType };
 }
 
+/** A profile's input with its agency spec merged over the spec the legacy input carries (never replacing it). */
+function resolveProfileObject(profile) {
+  const input = inputFor(profile);
+  return resolveFeatures({ ...input, spec: mergeFeatureSpecs(input.spec, profile.spec) });
+}
+
 function resolveProfile(name) {
-  const profile = MATRIX.profiles[name];
-  return resolveFeatures({ ...inputFor(profile), spec: profile.spec });
+  return resolveProfileObject(MATRIX.profiles[name]);
 }
 
 function cell(resolved, key) {
@@ -315,6 +322,33 @@ test('legacy analytics alone gives statistics, not automatic posts', () => {
   assert.equal(treeInputFromLegacy({ websitePlan: 'custom', features: { users: true } }).spec, undefined);
 });
 
+test('mergeFeatureSpecs keeps the legacy defaults under the agency spec', () => {
+  assert.equal(mergeFeatureSpecs(undefined, null), undefined);
+  assert.deepEqual(mergeFeatureSpecs({ defaults: { 'blog.autoPosts': false } }, undefined), { defaults: { 'blog.autoPosts': false } });
+  assert.deepEqual(mergeFeatureSpecs(undefined, { locks: ['shop.upsell'] }), { locks: ['shop.upsell'] });
+  assert.deepEqual(
+    mergeFeatureSpecs(
+      { defaults: { 'blog.autoPosts': false, 'shop.upsell': true }, grant: ['shop.subscriptions'], rev: 1 },
+      { defaults: { 'shop.upsell': false }, values: { 'shop.catalog': 'menu' }, grant: ['shop.subscriptions', 'shop.giftcards'], revoke: ['shop.payments.paypal'], rev: 4 },
+    ),
+    { defaults: { 'blog.autoPosts': false, 'shop.upsell': false }, values: { 'shop.catalog': 'menu' }, grant: ['shop.subscriptions', 'shop.giftcards'], revoke: ['shop.payments.paypal'], rev: 4 },
+    'per key the agency wins; lists are joined',
+  );
+  assert.deepEqual(mergeFeatureSpecs({ defaults: { 'blog.autoPosts': false } }, { defaults: { 'blog.localPosts': true } }).defaults, { 'blog.autoPosts': true }, 'an agency alias key overrides the real key underneath');
+});
+
+test('a legacy site whose seo comes only from the analytics flag keeps auto posts off under an agency spec', () => {
+  const legacy = { websitePlan: 'custom', features: { users: true, analytics: true } };
+  const withSpec = resolveProfileObject({ legacy, spec: { locks: ['analytics.level'], values: { 'analytics.level': 'basic' } } });
+  assert.ok(withSpec.entitled.has('blog.autoPosts') && !withSpec.effective.has('blog.autoPosts'), 'the legacy default survives an unrelated agency spec');
+  assert.equal(withSpec.values['analytics.level'], 'basic');
+  // What the old helper did: the agency spec replaced the legacy one and auto posts came on.
+  const replaced = resolveFeatures({ ...treeInputFromLegacy(legacy), spec: { locks: ['analytics.level'] } });
+  assert.ok(replaced.effective.has('blog.autoPosts'), 'replacing input.spec loses the legacy default');
+  const agencyOn = resolveProfileObject({ legacy, spec: { defaults: { 'blog.autoPosts': true } } });
+  assert.ok(agencyOn.effective.has('blog.autoPosts'), 'an agency default still wins per key');
+});
+
 test('validateFeatureSpec returns paths an AI writer can act on', () => {
   assert.deepEqual(validateFeatureSpec({ rev: 3, grantServices: ['ecom'], grant: ['shop.subscriptions'], revoke: ['shop.payments.paypal'], defaults: { 'shop.upsell': true }, values: { 'shop.catalog': 'normal' }, locks: ['shop.payments.paypal'] }), { ok: true, errors: [] });
   const bad = validateFeatureSpec({
@@ -367,7 +401,47 @@ test('the hub copy (lib/cms-features.js + data/cms-feature-tree.json) loads its 
     assert.equal(hubFeatures.FEATURE_NODES.length, FEATURE_NODES.length);
     const s = hubFeatures.servicesFor({ sitePlan: { tierId: 'tier-1-standard', services: ['ecom'] } });
     assert.deepEqual([...hubFeatures.resolveFeatures(s).effective].sort(), [...resolveFeatures(servicesFor({ sitePlan: { tierId: 'tier-1-standard', services: ['ecom'] } })).effective].sort());
+    assert.deepEqual(hubFeatures.featureRegistryStatus(), { ok: true, error: null });
   } finally {
     rmSync(hub, { recursive: true, force: true });
   }
+});
+
+test('a hub copy without its tree, or with a broken one, imports without throwing and fails only the feature calls', async () => {
+  const { mkdtempSync, mkdirSync, copyFileSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const { pathToFileURL, fileURLToPath } = await import('node:url');
+  const hub = mkdtempSync(path.join(tmpdir(), 'hub-sim-broken-'));
+  const errors = [];
+  const original = console.error;
+  console.error = (line) => errors.push(String(line));
+  try {
+    mkdirSync(path.join(hub, 'lib'));
+    mkdirSync(path.join(hub, 'data'));
+    copyFileSync(fileURLToPath(new URL('../server/features.js', import.meta.url)), path.join(hub, 'lib', 'cms-features.js'));
+    const missing = await import(pathToFileURL(path.join(hub, 'lib', 'cms-features.js')).href);
+    assert.equal(missing.featureRegistryStatus().ok, false);
+    assert.match(missing.featureRegistryStatus().error, /not found/);
+    assert.deepEqual([missing.FEATURE_NODES.length, missing.FEATURE_TREE, missing.BUNDLES.size], [0, null, 0]);
+    assert.throws(() => missing.resolveFeatures({}), /not found/, 'a feature call fails, not the hub');
+    assert.ok(errors.some((line) => /feature registry did not load/.test(line)), 'the load error is logged');
+
+    // A tree that fails validation (a second copy of the module, so it is a fresh import).
+    const broken = JSON.parse(JSON.stringify(FEATURE_TREE));
+    broken.nodes.push({ ...broken.nodes[0] });
+    writeFileSync(path.join(hub, 'data', 'cms-feature-tree.json'), JSON.stringify(broken));
+    copyFileSync(fileURLToPath(new URL('../server/features.js', import.meta.url)), path.join(hub, 'lib', 'cms-features-2.js'));
+    const invalid = await import(pathToFileURL(path.join(hub, 'lib', 'cms-features-2.js')).href);
+    assert.equal(invalid.featureRegistryStatus().ok, false);
+    assert.throws(() => invalid.servicesFor({}));
+    assert.equal(invalid.loadFeatureRegistry().registry, null);
+  } finally {
+    console.error = original;
+    rmSync(hub, { recursive: true, force: true });
+  }
+});
+
+test('in the CMS the module loads its own tree', () => {
+  assert.deepEqual(featureRegistryStatus(), { ok: true, error: null });
 });
