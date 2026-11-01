@@ -120,16 +120,18 @@ test('hubPairStatus: the hub copy must be this features.js and its tree must bui
 });
 
 test('2.3.0 needs the migration that keeps new email off on existing sites', () => {
-  assert.deepEqual(missingRequiredMigrations('2.3.0').map((r) => r.provides), ['features.existing-site-email-defaults'], 'WS6.5 has not added it yet');
-  const withIt = [...MIGRATIONS, { id: '2.3.0-features-json', train: '2.3.0', provides: ['features.existing-site-email-defaults'], run() {} }];
+  assert.deepEqual(missingRequiredMigrations('2.3.0'), [], 'the features.json migration provides it');
+  const without = MIGRATIONS.filter((m) => !(m.provides || []).includes('features.existing-site-email-defaults'));
+  assert.deepEqual(missingRequiredMigrations('2.3.0', without).map((r) => r.provides), ['features.existing-site-email-defaults'], 'nothing else provides it');
+  const withIt = [...without, { id: '2.3.0-features-json', train: '2.3.0', provides: ['features.existing-site-email-defaults'], run() {} }];
   assert.deepEqual(missingRequiredMigrations('2.3.0', withIt), []);
-  const tooLate = [...MIGRATIONS, { id: '2.4.0-features-json', train: '2.4.0', provides: ['features.existing-site-email-defaults'], run() {} }];
+  const tooLate = [...without, { id: '2.4.0-features-json', train: '2.4.0', provides: ['features.existing-site-email-defaults'], run() {} }];
   assert.equal(missingRequiredMigrations('2.3.0', tooLate).length, 1, 'a later train does not count');
   assert.deepEqual(missingRequiredMigrations('2.4.0'), []);
 });
 
 test('release notes list migrations, feature changes and canary evidence', () => {
-  assert.deepEqual(trainMigrations('2.3.0').map((m) => m.id), ['2.3.0-remove-stale-temp-files']);
+  assert.deepEqual(trainMigrations('2.3.0').map((m) => m.id), ['2.3.0-remove-stale-temp-files', '2.3.0-features-client-toggles']);
   const notes = releaseNotes({ version: '2.3.0', diff: registryDiff(null, TREE), canary: evaluateCanary([{ site_key: 'canary-site', packageVersion: '2.3.0', receivedAt: '2026-11-10T11:59:00Z', migrations: { failed: [] } }], { version: '2.3.0', now: NOW }) });
   assert.match(notes, /^## Client CMS 2\.3\.0 \(Platform\)/);
   assert.match(notes, /`2\.3\.0-remove-stale-temp-files`: Remove temp files/);
@@ -145,8 +147,8 @@ test('CLI: check reports the train state; canary exits non-zero on a failing sit
   assert.match(check.stdout, /TODO package\.json is 2\.3\.0/);
   assert.match(check.stdout, /ok {3}feature registry is append-only since v2\.2\.0/);
   assert.match(check.stdout, /TODO hub registry sync ships first/);
-  assert.match(check.stdout, /1 migration\(s\) ship in 2\.3\.0 - 2\.3\.0-remove-stale-temp-files/);
-  assert.match(check.stdout, /TODO required data migrations of 2\.3\.0 are registered - nothing provides features\.existing-site-email-defaults/);
+  assert.match(check.stdout, /2 migration\(s\) ship in 2\.3\.0 - 2\.3\.0-remove-stale-temp-files, 2\.3\.0-features-client-toggles/);
+  assert.match(check.stdout, /ok {3}required data migrations of 2\.3\.0 are registered/);
   const dir = mkdtempSync(path.join(tmpdir(), 'cms-canary-'));
   try {
     const good = path.join(dir, 'good.json');

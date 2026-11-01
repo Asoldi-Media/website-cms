@@ -38,3 +38,10 @@ export function canDeleteUsers(rank) {
     return normalizeRank(rank, 'member') === 'admin';
 }
 export { RANKS, STAFF_RANKS };
+/**
+ * The site owner: rank admin, either the local admin login or an Asoldi support (SSO) session.
+ * Every route that changes what the site offers (features, owner settings) uses this check.
+ */
+export function requireOwner(actor) {
+    return Boolean(actor) && normalizeRank(actor.rank, 'member') === 'admin';
+}

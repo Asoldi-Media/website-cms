@@ -27,8 +27,8 @@
  * (backup.js), so a migration that created a damaged file runs again on a clean folder.
  *
  * Expired backup sets are pruned at every boot that gets the lock (whatever the outcome) and once
- * a day (startDailyBackupPrune, under the same lock), so copies of personal data expire within
- * 30 days even when no new backup is taken.
+ * a day (the scheduler's backups.prune job, under the same lock; startDailyBackupPrune is the older
+ * timer), so copies of personal data expire within 30 days even when no new backup is taken.
  */
 import { closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'fs';
 import { randomBytes } from 'crypto';
@@ -36,6 +36,7 @@ import { hostname } from 'os';
 import { join } from 'path';
 import { removeStaleTemps, writeJsonAtomic } from './atomic-write.js';
 import { BACKUP_MAX_SETS, backupDataDir, listBackups, pinBackup, pruneBackups, releaseBackupPin, restoreBackup } from './backup.js';
+import { migrateFeatureToggles } from './feature-store.js';
 
 const LEDGER_VERSION = 1;
 const LOCK_STALE_MS = 10 * 60 * 1000;
@@ -632,7 +633,7 @@ export function runBootMigrations({ dataPath, version, migrations = MIGRATIONS, 
  * The registry. Append only: never reorder, rename or remove a shipped migration. Each task that
  * changes stored data adds its migration here with the train it ships in (see docs/release-trains.md).
  * A migration that carries a data rule a train requires declares it in `provides` (for example
- * WS6.5's features.json migration: provides ['features.existing-site-email-defaults']); the
+ * the features.json migration: provides ['features.existing-site-email-defaults']); the
  * release-train check fails until every rule of the train is provided.
  */
 export const MIGRATIONS = Object.freeze([
@@ -646,6 +647,15 @@ export const MIGRATIONS = Object.freeze([
             for (const dir of dirs)
                 changed += removeStaleTemps(dir, { now: ctx.now }).length;
             return { changed };
+        },
+    },
+    {
+        id: '2.3.0-features-client-toggles',
+        train: '2.3.0',
+        description: 'Write cms/features.json once: the owner keeps every feature that has data or that the shop module switches turned on, and a site that existed before keeps new automatic email (welcome, win-back, checkout started) off.',
+        provides: ['features.existing-site-email-defaults'],
+        run(ctx) {
+            return { changed: migrateFeatureToggles(ctx.dataPath, { now: ctx.now }).changed };
         },
     },
 ]);

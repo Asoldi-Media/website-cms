@@ -39,7 +39,7 @@ export const TRAINS = Object.freeze({
     gate: 'Local golden runs + canary site (visual sign-off of the consent baseline)',
     canaryStages: ['local-golden', 'canary-site'],
     requiredMigrations: [
-      { provides: 'features.existing-site-email-defaults', why: 'WS6.5 first-boot features.json migration: existing sites get email.automations.welcome, email.automations.winback and email.notifications.checkoutStarted written off, so the registry default (welcome on) never starts new email on a live site' },
+      { provides: 'features.existing-site-email-defaults', why: 'first-boot features.json migration: existing sites get email.automations.welcome, email.automations.winback and email.notifications.checkoutStarted written off, so the registry default (welcome on) never starts new email on a live site' },
     ],
   },
   '2.4.0': { name: 'Commerce and content', gate: 'Local golden runs + canary site + 3 low-traffic live clients for 72 h', canaryStages: ['local-golden', 'canary-site', 'three-clients-72h'] },
