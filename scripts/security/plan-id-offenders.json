@@ -5,12 +5,9 @@
     "client/ui/Calendar.jsx": 2,
     "client/ui/dirty.js": 1,
     "docs/feature-entitlements.md": 124,
-    "scripts/release-train.mjs": 6,
     "server/backup.js": 2,
     "server/feature-tree.json": 85,
     "server/features.js": 10,
-    "server/migrations.js": 2,
-    "test/features.test.js": 9,
-    "test/release-train.test.js": 1
+    "test/features.test.js": 9
   }
 }
