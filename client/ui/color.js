@@ -38,7 +38,7 @@ export function mix(hex, amount) {
 }
 
 /**
- * Accent tokens for a brand colour (settings general.adminAccent, Q6). The brand colour is used
+ * Accent tokens for a brand colour (settings general.adminAccent). The brand colour is used
  * as is for marks and the focus ring; text on a filled accent uses the brand colour darkened
  * until white text reaches 4.5:1. Returns null when the colour is invalid or too light to keep
  * 3:1 against white for the ring (the default Asoldi accent is used then).

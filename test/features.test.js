@@ -288,7 +288,7 @@ test('a hub that collapses a parent\'s children into the parent does not switch 
   // An older delivery vocabulary mapped blog.posts to blog before sending the list.
   const collapsed = full.filter((k) => !k.startsWith('blog.'));
   const resolved = resolveFeatures({ services: tier1.services, tierId: tier1.tierId, hubEntitled: collapsed, hubRegistryVersion: '2.3.0' });
-  assert.ok(resolved.effective.has('blog.posts'), 'client-written posts stay on (owner decision Q19)');
+  assert.ok(resolved.effective.has('blog.posts'), 'client-written posts stay on (owner decision)');
   assert.ok(!resolved.entitled.has('blog.autoPosts'), 'the CMS bundles still keep auto posts at tier 2+');
   assert.ok(resolved.warnings.some((w) => /entitles blog but none of/.test(w)));
   // A hub that lists a child is trusted for that parent's children.

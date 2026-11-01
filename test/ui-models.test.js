@@ -231,7 +231,7 @@ test('toast bus: queued until a provider listens, tones and timeouts', () => {
   assert.deepEqual(drain, ['Ikke sett']);
 });
 
-test('colour contrast helpers and the brand accent override (Q6)', () => {
+test('colour contrast helpers and the brand accent override', () => {
   assert.deepEqual(parseHex('#f50'), [255, 85, 0]);
   assert.equal(parseHex('nope'), null);
   assert.equal(relativeLuminance('#ffffff'), 1);
