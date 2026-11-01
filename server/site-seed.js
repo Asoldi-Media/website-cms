@@ -627,6 +627,8 @@ export function readSiteSeedFile({ siteSeedPath } = {}) {
 export function resolveSiteSeedFile({ siteSeedPath } = {}) {
     return readSiteSeedFile({ siteSeedPath })?.file || '';
 }
+/** seedFileHash of the bytes each seed loadSiteSeed returned was read from. */
+const loadedSeedHashes = new WeakMap();
 /**
  * Load the seed from an explicit object, an explicit path, or the conventional
  * `cms.site.json` in the process cwd (where server.js lives on Hostinger).
@@ -634,5 +636,17 @@ export function resolveSiteSeedFile({ siteSeedPath } = {}) {
 export function loadSiteSeed({ siteSeed, siteSeedPath } = {}) {
     if (siteSeed && typeof siteSeed === 'object')
         return normalizeSiteSeed(siteSeed);
-    return readSiteSeedFile({ siteSeedPath })?.seed || emptySiteSeed();
+    const found = readSiteSeedFile({ siteSeedPath });
+    if (!found)
+        return emptySiteSeed();
+    loadedSeedHashes.set(found.seed, seedFileHash(found.bytes));
+    return found.seed;
+}
+/**
+ * seedFileHash of the file bytes `seed` was loaded from by loadSiteSeed, read in the same pass as the seed itself, so
+ * it always describes the seed the CMS serves even after the file changes on disk. '' for a seed that did not come
+ * from a file (an object, or no file).
+ */
+export function loadedSiteSeedHash(seed) {
+    return (seed && typeof seed === 'object' && loadedSeedHashes.get(seed)) || '';
 }

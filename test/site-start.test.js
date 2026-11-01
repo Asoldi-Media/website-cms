@@ -132,8 +132,10 @@ test('the startSite shim answers /, /about-us, /api/cms/config and /admin exactl
     for (const { precedence, label, hubEnv } of cases) {
       const legacy = await boot(`server.${precedence}.js`, { fileHubUrl: fileHub.url, hubEnv });
       let before;
+      let legacyHealth;
       try {
         before = await answers(legacy.origin);
+        legacyHealth = await (await fetch(`${legacy.origin}/api/cms/health`)).json();
       } finally {
         await legacy.stop();
       }
@@ -155,6 +157,7 @@ test('the startSite shim answers /, /about-us, /api/cms/config and /admin exactl
       const expectedName = expectedSource === 'env' ? (label === 'set' ? 'Hub from the environment' : 'Site') : 'Hub from the file';
       assert.equal(config.name, expectedName, `${at}: which hub answered /config`);
       assert.equal(health.hub.source, expectedSource, `${at}: health names where the hub address came from`);
+      assert.equal(legacyHealth.hub.source, health.hub.source, `${at}: the server.js it replaces names the same hub source`);
     }
   } finally {
     await fileHub.close();

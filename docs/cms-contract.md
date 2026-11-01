@@ -110,8 +110,10 @@ characters, and routes cannot point into `/api` or `/admin`.
 
 `seedFileHash(buffer)` is the sha256 of the raw `cms.site.json` bytes with CRLF read as LF, as `sha256:<hex>`. It is
 never computed from a parsed seed, so keys one reader drops cannot change it. `GET /api/cms/health` reports it for
-the file the CMS loads (`readSiteSeedFile`: the first candidate that exists and reads as JSON, the same one
-`loadSiteSeed` uses), and the site creator hashes the bytes it publishes the same way.
+the bytes the CMS loaded at start (`loadedSiteSeedHash`: `loadSiteSeed` reads the first candidate that exists and
+reads as JSON, and hashes those same bytes). A file changed on disk after the start is not reported until the site
+restarts, so the hash always belongs to the seed the CMS serves. The site creator hashes the bytes it publishes the
+same way.
 
 ## Site start and health
 
@@ -130,3 +132,14 @@ at most once every 5 minutes and one at a time; the ready payment providers and 
 same check, each step capped at 5 seconds. A request never waits for that check: it gets the last result while the
 next one runs in the background. Only the first request after a start waits, at most 0.8 seconds, and otherwise
 answers with `hub.checkedAt` null.
+
+- `seed.version`, `seed.hash`, `seed.generatedAt`, `seed.publishTarget`, `shell` and `routes` all describe the seed the
+  CMS loaded at start.
+- `hub.source` is `env`, `file` or `default` as `startSite()` resolved it. A `server.js` that mounts the CMS itself does
+  not say, so the CMS reads it the same way: the address equals a set `CMS_HUB_URL` (`env`), else the `hubUrl` in
+  `cms.config.json` in the working directory (`file`), else the default address (`default`); otherwise `unknown`.
+- `shop.mode` is one of `SHOP_MODES` or `''` when the CMS does not know it yet, never a fixed default. It comes from
+  the seed's `setup.sections['shop.mode']` (a mode, or `{ mode }`), else from the hub config the CMS last read
+  (`features.ecommerce` on gives `sell`, off gives `none`; a site without a hub link uses its fallback config). Health
+  never calls the hub for it, so it stays `''` after a start until the CMS has read its hub config once (any
+  `GET /api/cms/config` or admin request does).

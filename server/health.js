@@ -4,10 +4,9 @@
  * appears only as a 12-character fingerprint and the hub only as where its address came from.
  */
 import { createHash } from 'crypto';
-import { accessSync, constants, existsSync, statSync } from 'fs';
+import { accessSync, constants, existsSync } from 'fs';
 import { resolve, sep } from 'path';
-import { CONTRACT_VERSION, SEED_VERSION } from './capabilities.js';
-import { readSiteSeedFile, seedFileHash, siteSeedFileCandidates } from './site-seed.js';
+import { CONTRACT_VERSION, SEED_VERSION, SHOP_MODES } from './capabilities.js';
 
 /** The only top-level keys the health body may carry. */
 export const HEALTH_KEYS = Object.freeze([
@@ -60,29 +59,23 @@ function pick(body) {
     }
     return out;
 }
-/** Size and change time of every seed file candidate; the hash is computed again only when this changes. */
-function seedFilesStamp(siteSeedPath) {
-    return siteSeedFileCandidates({ siteSeedPath }).map((file) => {
-        try {
-            const stat = statSync(file);
-            return `${file}:${stat.size}:${stat.mtimeMs}`;
-        }
-        catch {
-            return `${file}:-`;
-        }
-    }).join('|');
+/** The mode a seed's `setup.sections['shop.mode']` names ('sell', { mode: 'sell' }), or '' when it names none. */
+function seedShopMode(seed) {
+    const raw = seed?.setup?.sections?.['shop.mode'];
+    const mode = String((raw && typeof raw === 'object' ? raw.mode : raw) || '').trim();
+    return SHOP_MODES.includes(mode) ? mode : '';
 }
-/** seedFileHash of the file the CMS loads (the same file loadSiteSeed picks), or '' when there is none. */
-function createSeedFileHash(siteSeedPath) {
-    let cached = { stamp: null, hash: '' };
-    return () => {
-        const stamp = seedFilesStamp(siteSeedPath);
-        if (stamp !== cached.stamp) {
-            const found = readSiteSeedFile({ siteSeedPath });
-            cached = { stamp, hash: found ? seedFileHash(found.bytes) : '' };
-        }
-        return cached.hash;
-    };
+/**
+ * The shop mode health reports, from what this CMS knows: the seed's `shop.mode` section, else the hub config the CMS
+ * last read (`features.ecommerce` on: 'sell', off: 'none'), else '' (not known yet). Never a fixed default.
+ */
+export function healthShopMode({ seed = null, hubConfig = null } = {}) {
+    const fromSeed = seedShopMode(seed);
+    if (fromSeed)
+        return fromSeed;
+    if (hubConfig && typeof hubConfig === 'object' && hubConfig.features && typeof hubConfig.features === 'object')
+        return hubConfig.features.ecommerce ? 'sell' : 'none';
+    return '';
 }
 /**
  * `promise`, or `fallback` when it has not settled within `ms`. A background cap (`keepAlive` false) never keeps
@@ -126,20 +119,22 @@ function writable(dataPath) {
     }
 }
 /**
- * Health for one CMS router. `seed` returns the normalized seed; `shop` is the shop module (test mode, test orders,
- * ready payment providers). The hub check is GET <hub>/api/health without the site key, at most once per 5 minutes
- * and one at a time; ready providers and the test order count are read in the same check, each capped at the hub
- * timeout. A request never waits for a refresh: it gets the last result while the next check runs in the
- * background. Only the very first request waits, at most `firstWaitMs`, and otherwise reports the hub as not
- * checked yet (checkedAt null).
+ * Health for one CMS router. `seed` returns the normalized seed the CMS serves and `seedHash` is the seedFileHash of
+ * the bytes that seed was loaded from ('' for a seed passed as an object), so the hash and the other seed fields
+ * always describe the same snapshot. `shopMode` returns the shop mode ('' when not known; see healthShopMode).
+ * `shop` is the shop module (test mode, test orders, ready payment providers). The hub check is GET <hub>/api/health
+ * without the site key, at most once per 5 minutes and one at a time; ready providers and the test order count are
+ * read in the same check, each capped at the hub timeout. A request never waits for a refresh: it gets the last
+ * result while the next check runs in the background. Only the very first request waits, at most `firstWaitMs`, and
+ * otherwise reports the hub as not checked yet (checkedAt null).
  */
-export function createHealth({ packageVersion = '0.0.0', packageBuild = 'dev', siteKey = '', hubUrl = '', hubSource = '', seed = () => null, siteSeedPath = '', seedFromFile = true, publicPath = '', dataPath = '', shop = null, shopMode = () => 'sell', fetchImpl = (...args) => fetch(...args), now = () => Date.now(), firstWaitMs = FIRST_HUB_WAIT_MS, hubTimeoutMs = HUB_TIMEOUT_MS } = {}) {
+export function createHealth({ packageVersion = '0.0.0', packageBuild = 'dev', siteKey = '', hubUrl = '', hubSource = '', seed = () => null, seedHash = '', publicPath = '', dataPath = '', shop = null, shopMode = () => '', fetchImpl = (...args) => fetch(...args), now = () => Date.now(), firstWaitMs = FIRST_HUB_WAIT_MS, hubTimeoutMs = HUB_TIMEOUT_MS } = {}) {
     const hubBase = String(hubUrl || '').trim().replace(/\/+$/, '');
     const source = HUB_SOURCES.includes(hubSource) ? hubSource : 'unknown';
     const notChecked = Object.freeze({ reachable: false, checkedAt: null, at: 0, providersReady: Object.freeze([]), testOrders: 0 });
     let hubState = notChecked;
     let inFlight = null;
-    const seedFileHashNow = createSeedFileHash(siteSeedPath);
+    const loadedSeedHash = String(seedHash || '');
     function countTestOrders() {
         try {
             return (shop?.store?.getAllOrders?.() || []).filter((order) => order && order.test).length;
@@ -209,7 +204,14 @@ export function createHealth({ packageVersion = '0.0.0', packageBuild = 'dev', s
         catch {
             // the shop reports what it can
         }
-        return { mode: String(shopMode() || ''), testMode, testOrders: hub.testOrders || 0, providersReady: [...hub.providersReady] };
+        let mode = '';
+        try {
+            mode = String(shopMode() || '');
+        }
+        catch {
+            // an unknown mode is reported as ''
+        }
+        return { mode: SHOP_MODES.includes(mode) ? mode : '', testMode, testOrders: hub.testOrders || 0, providersReady: [...hub.providersReady] };
     }
     async function body() {
         const current = seed() || {};
@@ -223,7 +225,7 @@ export function createHealth({ packageVersion = '0.0.0', packageBuild = 'dev', s
             siteKeyFingerprint: siteKeyFingerprint(siteKey),
             seed: {
                 version: Number(current.version) || 1,
-                hash: seedFromFile ? seedFileHashNow() : '',
+                hash: loadedSeedHash,
                 generatedAt: String(current.generatedAt || ''),
                 publishTarget: String(current.publish?.target || ''),
             },

@@ -38,7 +38,9 @@ import { contentRuntimeScript } from './content-runtime.js';
 import { extractSlotMapFromHtml } from './slot-map.js';
 import { contentCoverage, resolvePublicHtml } from './html-tracker.js';
 import { cmsCapabilities } from './capabilities.js';
-import { mountHealth } from './health.js';
+import { healthShopMode, mountHealth } from './health.js';
+import { inferHubSource } from './hub-source.js';
+import { loadedSiteSeedHash } from './site-seed.js';
 import { clearInitialAdminFile, initialAdminCredentials, isUsableAdminPassword, readInitialAdminFile, resolveCmsSecrets, writeInitialAdminFile, DEFAULT_ADMIN_PASSWORDS } from './secret.js';
 import { createTokenSigner, LOCAL_TOKEN_MS, LOGIN_TOKEN_MS } from './admin-token.js';
 import { createLoginLimiter, clientAddressMode, clientIp, guardLogin, readLoginBody, MAX_PASSWORD_LENGTH } from './login-limiter.js';
@@ -363,6 +365,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         })
             .catch(next);
     }
+    /** The config from the last answer the hub gave (never a fallback), for the health check's shop mode. */
+    let lastHubAnswer = null;
     async function fetchHubConfig() {
         if (!siteKey || !hubUrl)
             return fallbackConfig();
@@ -377,6 +381,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
                 return fallbackConfig();
             const data = await r.json();
             const config = withPackageVersion(data);
+            lastHubAnswer = config;
             if (data?.pendingAdmin?.passwordHash) {
                 // First-start setup must finish first, or it could overwrite the hub's login.
                 await ensureAdmin();
@@ -955,10 +960,13 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         packageBuild: PACKAGE_BUILD,
         siteKey,
         hubUrl,
-        hubSource,
+        // A server.js that mounts the CMS itself does not say where the address came from: read it from env and file.
+        hubSource: hubSource || inferHubSource({ hubUrl }),
         seed: () => siteSeed,
-        siteSeedPath,
-        seedFromFile: !(siteSeedInput && typeof siteSeedInput === 'object'),
+        // The hash of the bytes this seed was loaded from at start, never of a file changed on disk since.
+        seedHash: loadedSiteSeedHash(siteSeed),
+        // Without a hub link the fallback config is the config; with one, only a real hub answer counts.
+        shopMode: () => healthShopMode({ seed: siteSeed, hubConfig: siteKey && hubUrl ? lastHubAnswer : fallbackConfig() }),
         publicPath: resolvedPublicPath,
         dataPath: resolvedDataPath,
         shop,

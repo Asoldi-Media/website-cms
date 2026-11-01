@@ -8,15 +8,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import createCmsRoutes from '../server/routes.js';
-import { HEALTH_KEYS, createHealth, noteSsrError, siteKeyFingerprint, ssrHealth } from '../server/health.js';
-import { loadSiteSeed, seedFileHash } from '../server/site-seed.js';
+import { HEALTH_KEYS, createHealth, healthShopMode, noteSsrError, siteKeyFingerprint, ssrHealth } from '../server/health.js';
+import { DEFAULT_HUB_URL, inferHubSource } from '../server/hub-source.js';
+import { loadedSiteSeedHash, loadSiteSeed, seedFileHash } from '../server/site-seed.js';
 import { listen } from './_cms-boot.js';
 
 const SITE_KEY = 'health-site-key-0123456789abcdef';
 const ADMIN_HASH = '$2a$10$abcdefghijklmnopqrstuuabcdefghijklmnopqrstuvwxyz01234';
 
 /** Stand-in hub: its config carries a pending admin, which must never reach the health body. */
-async function standInHub() {
+async function standInHub({ features = { ecommerce: true } } = {}) {
   const state = { health: 0, sawKey: [] };
   const app = express();
   app.use((req, _res, next) => {
@@ -27,7 +28,7 @@ async function standInHub() {
     state.health += 1;
     res.json({ ok: true });
   });
-  app.get('/api/hub/site-config', (_req, res) => res.json({ name: 'Example', features: { ecommerce: true }, pendingAdmin: { username: 'owner', passwordHash: ADMIN_HASH } }));
+  app.get('/api/hub/site-config', (_req, res) => res.json({ name: 'Example', features, pendingAdmin: { username: 'owner', passwordHash: ADMIN_HASH } }));
   app.use((_req, res) => res.status(404).json({ ok: false }));
   const server = await listen(app);
   return { state, url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((r) => server.close(r)) };
@@ -75,21 +76,26 @@ function allKeys(value, out = new Set()) {
   return out;
 }
 
+/** GET /health until the first hub check is done (the first answer may come before it, with checkedAt null). */
+async function healthAfterHubCheck(base) {
+  let res;
+  let raw;
+  let body;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    res = await fetch(`${base}/health`);
+    raw = await res.text();
+    body = JSON.parse(raw);
+    if (body.hub.checkedAt) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return { res, raw, body };
+}
+
 test('health answers with the explicit key list, no-store, the fingerprint and the seed file hash', async () => {
   const hub = await standInHub();
   const site = await bootSite({ hubUrl: hub.url, crlf: true });
   try {
-    // The first answer may come before the first hub check is done (checkedAt null); ask until it is.
-    let res;
-    let raw;
-    let body;
-    for (let attempt = 0; attempt < 60; attempt += 1) {
-      res = await fetch(`${site.base}/health`);
-      raw = await res.text();
-      body = JSON.parse(raw);
-      if (body.hub.checkedAt) break;
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
+    const { res, raw, body } = await healthAfterHubCheck(site.base);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('cache-control'), 'no-store');
     assert.deepEqual(Object.keys(body), [...HEALTH_KEYS]);
@@ -105,7 +111,7 @@ test('health answers with the explicit key list, no-store, the fingerprint and t
     assert.equal(body.hub.reachable, true);
     assert.equal(body.hub.source, 'file');
     assert.ok(Number.isFinite(Date.parse(body.hub.checkedAt)));
-    assert.deepEqual(body.shop, { mode: 'sell', testMode: false, testOrders: 0, providersReady: [] });
+    assert.deepEqual(body.shop, { mode: '', testMode: false, testOrders: 0, providersReady: [] }, 'no hub config read yet: the shop mode is not known');
     assert.deepEqual(body.ssr, { errors24h: 0, lastErrorAt: null });
     assert.deepEqual(body.data, { writable: true });
     assert.equal(typeof body.uptimeSec, 'number');
@@ -115,10 +121,61 @@ test('health answers with the explicit key list, no-store, the fingerprint and t
     assert.equal(hub.state.health, 1);
     assert.ok(!hub.state.sawKey.includes('/api/health'), 'the reachability check never sends the site key');
     assert.ok(hub.state.sawKey.every((path) => path === '/api/hub/shop/status'), 'only the shop status call the shop already makes carries the key');
+    // Once the CMS has read its hub config (here through /config), a shop site reports sell.
+    assert.equal((await fetch(`${site.base}/config`)).status, 200);
+    const after = await (await fetch(`${site.base}/health`)).json();
+    assert.equal(after.shop.mode, 'sell');
+    assert.equal(hub.state.health, 1, 'the shop mode needs no extra hub check');
   } finally {
     await site.close();
     await hub.close();
   }
+});
+
+test('shop mode: the seed section first, then the hub config the CMS read, else not known; never a fixed default', async () => {
+  const hub = await standInHub({ features: { ecommerce: false, blog: true } });
+  try {
+    // A site without a shop: '' before the CMS has a hub answer, 'none' after.
+    const plain = await bootSite({ hubUrl: hub.url });
+    try {
+      assert.equal((await healthAfterHubCheck(plain.base)).body.shop.mode, '');
+      await fetch(`${plain.base}/config`);
+      assert.equal((await (await fetch(`${plain.base}/health`)).json()).shop.mode, 'none', 'a site without a shop never reports sell');
+    } finally {
+      await plain.close();
+    }
+    // A version 2 seed that sets shop.mode closed reports closed at once, whatever the hub says.
+    const closedSeed = { ...SEED_V2, setup: { sections: { 'shop.mode': { mode: 'closed' } } } };
+    const closed = await bootSite({ hubUrl: hub.url, seed: closedSeed });
+    try {
+      assert.equal((await (await fetch(`${closed.base}/health`)).json()).shop.mode, 'closed');
+      await fetch(`${closed.base}/config`);
+      assert.equal((await (await fetch(`${closed.base}/health`)).json()).shop.mode, 'closed', 'the seed section wins over the hub features');
+    } finally {
+      await closed.close();
+    }
+  } finally {
+    await hub.close();
+  }
+  // A site with no hub link: the config the CMS runs on is the fallback, so its features decide.
+  const unlinked = await bootSite({ hubUrl: '' });
+  try {
+    assert.equal((await (await fetch(`${unlinked.base}/health`)).json()).shop.mode, process.env.CMS_DEV_ECOMMERCE === '1' ? 'sell' : 'none');
+  } finally {
+    await unlinked.close();
+  }
+});
+
+test('healthShopMode and createHealth report only a known shop mode', async () => {
+  assert.equal(healthShopMode(), '');
+  assert.equal(healthShopMode({ seed: { setup: { sections: { 'shop.mode': 'display' } } } }), 'display');
+  assert.equal(healthShopMode({ seed: { setup: { sections: { 'shop.mode': { mode: 'closed' } } } }, hubConfig: { features: { ecommerce: true } } }), 'closed');
+  assert.equal(healthShopMode({ seed: { setup: { sections: { 'shop.mode': 'bogus' } } }, hubConfig: { features: { ecommerce: true } } }), 'sell', 'a mode outside the list falls through');
+  assert.equal(healthShopMode({ hubConfig: { features: { ecommerce: false } } }), 'none');
+  assert.equal(healthShopMode({ hubConfig: { name: 'x' } }), '', 'a config without features says nothing');
+  assert.equal((await createHealth().body()).shop.mode, '', 'no default mode');
+  assert.equal((await createHealth({ shopMode: () => 'bogus' }).body()).shop.mode, '');
+  assert.equal((await createHealth({ shopMode: () => { throw new Error('x'); } }).body()).shop.mode, '');
 });
 
 test('the hub check runs at most once per five minutes', async () => {
@@ -155,7 +212,7 @@ test('an unreachable, failing or redirecting hub is reported as not reachable; n
 });
 
 test('a version 1 seed or a seed object reports version 1, no routes, no shell and no file hash', async () => {
-  const body = await createHealth({ seed: () => ({ version: 1, generatedAt: '' }), seedFromFile: false }).body();
+  const body = await createHealth({ seed: () => ({ version: 1, generatedAt: '' }) }).body();
   assert.deepEqual(body.seed, { version: 1, hash: '', generatedAt: '', publishTarget: '' });
   assert.deepEqual(body.routes, {});
   assert.deepEqual(body.shell, { present: false, hash: '' });
@@ -223,34 +280,61 @@ test('ready providers are capped at the hub timeout, and test orders are counted
   assert.ok(Date.now() - started < 900, 'providers that never answer stop at the hub timeout');
   assert.equal(body.hub.reachable, true);
   assert.ok(body.hub.checkedAt);
-  assert.deepEqual(body.shop, { mode: 'sell', testMode: false, testOrders: 1, providersReady: [] });
+  assert.deepEqual(body.shop, { mode: '', testMode: false, testOrders: 1, providersReady: [] });
   for (let i = 0; i < 5; i += 1) await health.body();
   assert.equal(orderReads, 1, 'orders are read in the cached check only');
 });
 
-test('the seed hash names the file the CMS loads: an unreadable first candidate is skipped by both', async () => {
+test('the seed hash and the seed fields describe the seed the CMS loaded: the skipped candidate and a later file change never show', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cms-health-seedfile-'));
   const before = process.env.CMS_SITE_SEED;
+  let server = null;
   try {
     const broken = join(root, 'broken.json');
     const good = join(root, 'good.json');
     writeFileSync(broken, '{ not json');
-    const text = `${JSON.stringify({ version: 1, generatedAt: '2026-11-01T00:00:00.000Z', site: { name: 'Example' } })}\n`;
+    const text = `${JSON.stringify({ version: 2, generatedAt: '2026-11-01T00:00:00.000Z', site: { name: 'Example' }, publish: { target: 'staging', at: '2026-11-01T00:00:00.000Z' } })}\n`;
     writeFileSync(good, text);
     process.env.CMS_SITE_SEED = good;
-    assert.equal(loadSiteSeed({ siteSeedPath: broken }).generatedAt, '2026-11-01T00:00:00.000Z', 'the CMS loads the second candidate');
-    const health = createHealth({ siteSeedPath: broken });
-    const body = await health.body();
-    assert.equal(body.seed.hash, seedFileHash(Buffer.from(text)));
-    assert.notEqual(body.seed.hash, seedFileHash(readFileSync(broken)), 'negative control: never the hash of the file it skipped');
-    const changed = `${JSON.stringify({ version: 1, generatedAt: '2026-11-02T00:00:00.000Z', site: { name: 'Example, renamed' } })}\n`;
+    const loaded = loadSiteSeed({ siteSeedPath: broken });
+    assert.equal(loaded.generatedAt, '2026-11-01T00:00:00.000Z', 'the CMS loads the second candidate');
+    assert.equal(loadedSiteSeedHash(loaded), seedFileHash(Buffer.from(text)));
+    assert.equal(loadedSiteSeedHash(loadSiteSeed({ siteSeed: { version: 1 } })), '', 'a seed object has no file hash');
+    assert.equal(loadedSiteSeedHash({ version: 1 }), '', 'nor does a seed loadSiteSeed did not read');
+    const app = express();
+    app.use('/api/cms', createCmsRoutes({ dataPath: join(root, 'data'), hubUrl: '', siteKey: SITE_KEY, adminSecret: 'health-test-secret', siteSeedPath: broken, publicPath: root, hubEnroll: false, hubSource: 'env' }));
+    server = await listen(app);
+    const base = `http://127.0.0.1:${server.address().port}/api/cms`;
+    const first = (await (await fetch(`${base}/health`)).json()).seed;
+    assert.deepEqual(first, { version: 2, hash: seedFileHash(Buffer.from(text)), generatedAt: '2026-11-01T00:00:00.000Z', publishTarget: 'staging' });
+    assert.notEqual(first.hash, seedFileHash(readFileSync(broken)), 'negative control: never the hash of the file it skipped');
+    // The file changes on disk; the CMS keeps serving the seed it loaded, and health keeps describing that seed.
+    const changed = `${JSON.stringify({ version: 2, generatedAt: '2026-11-02T00:00:00.000Z', site: { name: 'Example, renamed' }, publish: { target: 'production', at: '2026-11-02T00:00:00.000Z' } })}\n`;
     writeFileSync(good, changed);
-    assert.equal((await health.body()).seed.hash, seedFileHash(Buffer.from(changed)), 'a changed file is hashed again');
+    const later = (await (await fetch(`${base}/health`)).json()).seed;
+    assert.deepEqual(later, first, 'hash, generatedAt and publishTarget all come from the loaded snapshot');
+    assert.notEqual(later.hash, seedFileHash(Buffer.from(changed)), 'negative control: the changed file is not reported before a restart');
   } finally {
+    if (server) await new Promise((r) => server.close(r));
     if (before === undefined) delete process.env.CMS_SITE_SEED;
     else process.env.CMS_SITE_SEED = before;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('a server.js that does not name the hub source gets the source startSite would name', () => {
+  const file = { hubUrl: 'https://hub.example' };
+  assert.equal(inferHubSource({ hubUrl: 'https://env.example', env: { CMS_HUB_URL: 'https://env.example' }, fileConfig: file }), 'env');
+  assert.equal(inferHubSource({ hubUrl: '', env: { CMS_HUB_URL: '' }, fileConfig: file }), 'env', 'defined precedence: an empty CMS_HUB_URL means no hub');
+  assert.equal(inferHubSource({ hubUrl: 'https://hub.example', env: { CMS_HUB_URL: '' }, fileConfig: file }), 'file', 'truthy precedence: an empty CMS_HUB_URL falls through to the file');
+  assert.equal(inferHubSource({ hubUrl: 'https://hub.example', env: {}, fileConfig: file }), 'file');
+  assert.equal(inferHubSource({ hubUrl: 'https://hub.example', env: {}, fileConfig: { hubUrl: ' https://hub.example ' } }), 'file', 'the defined server.js trims the file value');
+  assert.equal(inferHubSource({ hubUrl: '', env: {}, fileConfig: { hubUrl: '' } }), 'file');
+  assert.equal(inferHubSource({ hubUrl: DEFAULT_HUB_URL, env: {}, fileConfig: {} }), 'default');
+  assert.equal(inferHubSource({ hubUrl: DEFAULT_HUB_URL, env: {}, fileConfig: { hubUrl: '' } }), 'default', 'truthy precedence: an empty file value falls through');
+  // Negative controls: an address from neither place, or no address at all, is not guessed.
+  assert.equal(inferHubSource({ hubUrl: 'https://other.example', env: { CMS_HUB_URL: 'https://env.example' }, fileConfig: file }), 'unknown');
+  assert.equal(inferHubSource({ hubUrl: undefined, env: {}, fileConfig: {} }), 'unknown');
 });
 
 test('the shell file must sit inside the public folder', async () => {

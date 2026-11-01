@@ -10,27 +10,13 @@
  * then cms.config.json, the CMS API at /api/cms, the admin and public HTML tracker, then the public folder.
  */
 import express from 'express';
-import { existsSync, readFileSync } from 'fs';
 import { join, resolve } from 'path';
 import createCmsRoutes, { mountCmsAdmin } from './routes.js';
+import { DEFAULT_HUB_URL, readSiteConfig } from './hub-source.js';
 
-export const DEFAULT_HUB_URL = 'https://asoldi.com';
+export { DEFAULT_HUB_URL, readSiteConfig };
 /** How an empty CMS_HUB_URL is read: 'defined' (an empty value means no hub) or 'truthy' (it falls through to the file). */
 export const LEGACY_PRECEDENCES = Object.freeze(['defined', 'truthy']);
-
-/** cms.config.json in `root`, or {} when it is missing or unreadable. */
-export function readSiteConfig(root) {
-    const configPath = join(root, 'cms.config.json');
-    if (!existsSync(configPath))
-        return {};
-    try {
-        const parsed = JSON.parse(readFileSync(configPath, 'utf8'));
-        return parsed && typeof parsed === 'object' ? parsed : {};
-    }
-    catch {
-        return {};
-    }
-}
 
 /**
  * The hub address and where it came from ('env', 'file' or 'default').
