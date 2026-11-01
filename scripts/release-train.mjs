@@ -29,7 +29,7 @@ import { changelogState, compareSemver } from './release.mjs';
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
- * The three trains of the CMS plan (WS6 §3.2) with their gate. requiredMigrations lists data
+ * The three trains of the CMS with their gate. requiredMigrations lists data
  * rules that must ship in the train: some migration in MIGRATIONS (train at or below this
  * version) must declare `provides: [tag]`, or the train check fails.
  */
@@ -39,7 +39,7 @@ export const TRAINS = Object.freeze({
     gate: 'Local golden runs + canary site (visual sign-off of the consent baseline)',
     canaryStages: ['local-golden', 'canary-site'],
     requiredMigrations: [
-      { provides: 'features.existing-site-email-defaults', why: 'WS6.5 first-boot features.json migration: existing sites get email.automations.welcome, email.automations.winback and email.notifications.checkoutStarted written off, so the registry default (welcome on) never starts new email on a live site' },
+      { provides: 'features.existing-site-email-defaults', why: 'first-boot features.json migration: existing sites get email.automations.welcome, email.automations.winback and email.notifications.checkoutStarted written off, so the registry default (welcome on) never starts new email on a live site' },
     ],
   },
   '2.4.0': { name: 'Commerce and content', gate: 'Local golden runs + canary site + 3 low-traffic live clients for 72 h', canaryStages: ['local-golden', 'canary-site', 'three-clients-72h'] },
@@ -96,7 +96,7 @@ export function jsonHash(value) {
 /**
  * The "hub registry sync first" rule: when a train adds feature keys (or spec sections), the hub's
  * synced copy must already match before the CMS ships. Evidence is either the hub repo's synced
- * file (data/cms-feature-tree.json, WS6.7) or a saved hub site-config response.
+ * file (data/cms-feature-tree.json) or a saved hub site-config response.
  * @returns {{needed: boolean, ok: boolean, evidence: string[], problems: string[]}}
  */
 export function hubSyncStatus({ diff, cmsTree, hubTree = null, siteConfig = null, sectionsAdded = [] }) {
@@ -117,7 +117,7 @@ export function hubSyncStatus({ diff, cmsTree, hubTree = null, siteConfig = null
 }
 
 /**
- * The hub's synced pair (WS6.7): lib/cms-features.js must be this repo's server/features.js byte
+ * The hub's synced pair: lib/cms-features.js must be this repo's server/features.js byte
  * for byte, and data/cms-feature-tree.json must build a registry. A hub whose copy fails here would
  * have no working feature resolver after deploy.
  * @returns {{ok: boolean, evidence: string[], problems: string[]}}
@@ -127,8 +127,9 @@ export function hubPairStatus(hubRoot, { cmsModule = path.join(REPO, 'server', '
   const problems = [];
   const moduleFile = path.join(hubRoot, 'lib', 'cms-features.js');
   const treeFile = path.join(hubRoot, 'data', 'cms-feature-tree.json');
-  if (!existsSync(moduleFile)) problems.push(`${moduleFile} does not exist yet (WS6.7 sync)`);
-  else if (!readFileSync(moduleFile).equals(readFileSync(cmsModule))) problems.push('hub lib/cms-features.js differs from server/features.js: run the hub sync script');
+  if (!existsSync(moduleFile)) problems.push(`${moduleFile} does not exist yet (hub sync)`);
+  // Line endings are compared normalized: a Windows checkout has CRLF where the repository has LF.
+  else if (readFileSync(moduleFile, 'utf8').replace(/\r\n/g, '\n') !== readFileSync(cmsModule, 'utf8').replace(/\r\n/g, '\n')) problems.push('hub lib/cms-features.js differs from server/features.js: run the hub sync script');
   else evidence.push('hub lib/cms-features.js matches server/features.js');
   if (existsSync(treeFile)) {
     try {
@@ -300,7 +301,7 @@ function main(argv) {
   add(appendErrors.length === 0, `feature registry is append-only since ${from || '(no earlier registry)'}`, appendErrors.join('; '));
   const hubTreeFile = flags.hub ? path.join(path.resolve(flags.hub), 'data', 'cms-feature-tree.json') : null;
   const hubTree = hubTreeFile && existsSync(hubTreeFile) ? readJsonFile(hubTreeFile) : null;
-  if (flags.hub && !hubTree) add(false, 'hub copy found', `${hubTreeFile} does not exist yet (WS6.7 sync)`);
+  if (flags.hub && !hubTree) add(false, 'hub copy found', `${hubTreeFile} does not exist yet (hub sync)`);
   const sync = hubSyncStatus({ diff, cmsTree, hubTree, siteConfig: flags['site-config'] ? readJsonFile(flags['site-config']) : null });
   add(sync.ok, sync.needed ? 'hub registry sync ships first' : 'no hub registry sync needed', [...sync.evidence, ...sync.problems].join('; '));
   if (flags.hub) {

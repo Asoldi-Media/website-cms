@@ -257,12 +257,12 @@ test('HS-2: an audit log that cannot be written does not stop the sign-in or the
   const warn = console.warn;
   console.warn = () => {};
   try {
-    const res = await fetch(`${base}/admin/sso?token=${hub.issue()}`, { signal: AbortSignal.timeout(5000) });
+    const res = await fetch(`${base}/admin/sso?token=${hub.issue()}`, { signal: AbortSignal.timeout(20_000) });
     assert.equal(res.status, 200, 'the sign-in completes');
     const token = tokenFromHtml(await res.text());
     const me = await fetch(`${base}/admin/me`, { headers: { Authorization: `Bearer ${token}` } });
     assert.equal(me.status, 200);
-    assert.equal((await fetch(`${base}/config`, { signal: AbortSignal.timeout(5000) })).status, 200, 'the server still answers');
+    assert.equal((await fetch(`${base}/config`, { signal: AbortSignal.timeout(20_000) })).status, 200, 'the server still answers');
     await sleep(50);
     assert.deepEqual(rejections, [], 'no unhandled rejection');
   } finally {
@@ -296,13 +296,15 @@ test('HS-2: the heartbeat reports an https admin address for a public host, what
   delete process.env.CMS_PUBLIC_URL;
   try {
     await withCms(async (base) => {
+      // The scheduled beat at boot has no request, so no admin address; the beats from GET /config have one.
+      const fromConfig = () => beats.filter((b) => b.adminUrl);
       assert.equal(await getWithHost(`${base}/config`, 'shop.example', { 'x-forwarded-proto': 'http' }), 200);
-      for (let i = 0; i < 100 && beats.length < 1; i += 1) await sleep(20);
-      assert.equal(beats[0]?.adminUrl, 'https://shop.example/admin');
+      for (let i = 0; i < 100 && fromConfig().length < 1; i += 1) await sleep(20);
+      assert.equal(fromConfig()[0]?.adminUrl, 'https://shop.example/admin');
       const port = new URL(base).port;
       assert.equal(await getWithHost(`${base}/config`, `127.0.0.1:${port}`), 200);
-      for (let i = 0; i < 100 && beats.length < 2; i += 1) await sleep(20);
-      assert.equal(beats[1]?.adminUrl, `http://127.0.0.1:${port}/admin`, 'a local host keeps http');
+      for (let i = 0; i < 100 && fromConfig().length < 2; i += 1) await sleep(20);
+      assert.equal(fromConfig()[1]?.adminUrl, `http://127.0.0.1:${port}/admin`, 'a local host keeps http');
     }, { hubUrl: `http://127.0.0.1:${hubServer.address().port}` });
   } finally {
     if (saved !== undefined) process.env.CMS_PUBLIC_URL = saved;

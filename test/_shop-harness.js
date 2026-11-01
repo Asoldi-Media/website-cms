@@ -23,7 +23,7 @@ function sessionAmount(s) {
 
 /** Answers like the real hub routes in asoldi-website lib/shop-payments*.js and records every call. */
 export function fakeHub() {
-  const state = { calls: [], stripeReady: true, paypalReady: true, sessions: new Map(), orders: new Map(), documents: [], refunds: [], formPosts: [], invoices: new Map(), subscriptions: new Map(), failDocuments: false };
+  const state = { calls: [], stripeReady: true, paypalReady: true, sessions: new Map(), orders: new Map(), documents: [], refunds: [], formPosts: [], invoices: new Map(), subscriptions: new Map(), failDocuments: false, siteConfig: null, heartbeats: [] };
   const app = express();
   app.use(express.json({ limit: '2mb' }));
   app.use((req, res, next) => {
@@ -31,10 +31,17 @@ export function fakeHub() {
       state.formPosts.push(req.body);
       return res.json({ ok: true });
     }
+    // The heartbeat names its site in the body.
+    if (req.path === '/api/hub/heartbeat' && req.body?.site_key === SITE_KEY) {
+      state.heartbeats.push(req.body);
+      return res.json({ ok: true });
+    }
     if (req.get('x-site-key') !== SITE_KEY) return res.status(401).json({ message: 'Unknown site.' });
     state.calls.push(`${req.method} ${req.path}`);
     next();
   });
+  // site-config answers only when a test sets one (else 404, so the CMS uses its built-in fallback).
+  app.get('/api/hub/site-config', (_req, res) => (state.siteConfig ? res.json(state.siteConfig) : res.status(404).json({ message: 'Site not found' })));
   app.get('/api/hub/shop/status', (_req, res) => {
     res.json({
       stripe: { available: true, connected: state.stripeReady, ready: state.stripeReady },
@@ -108,23 +115,27 @@ export function fakeHub() {
   return { app, state };
 }
 
-export async function withShop(fn, { seed } = {}) {
+/** A shop on a temp data folder. `siteConfig` makes the fake hub answer site-config with it. */
+export async function withShop(fn, { seed, siteConfig = null } = {}) {
   process.env.CMS_DEV_ECOMMERCE = '1';
   const root = mkdtempSync(path.join(tmpdir(), 'asoldi-shop-'));
   seed?.(root);
   const hub = fakeHub();
+  hub.state.siteConfig = siteConfig;
   const hubServer = await listen(hub.app);
   const hubUrl = `http://127.0.0.1:${hubServer.address().port}`;
   const app = express();
   app.use(express.json());
-  app.use('/api/cms', createCmsRoutes({ dataPath: root, hubUrl, siteKey: SITE_KEY, adminSecret: 'test-secret' }));
+  const router = createCmsRoutes({ dataPath: root, hubUrl, siteKey: SITE_KEY, adminSecret: 'test-secret' });
+  app.use('/api/cms', router);
   const server = await listen(app);
   const origin = `http://127.0.0.1:${server.address().port}`;
   const base = `${origin}/api/cms`;
   try {
     const admin = await login(base);
-    await fn({ base, origin, root, hub: hub.state, admin });
+    await fn({ base, origin, root, hub: hub.state, admin, cms: router.cms });
   } finally {
+    router.cms.scheduler.stop();
     await new Promise((r) => server.close(r));
     await new Promise((r) => hubServer.close(r));
     rmSync(root, { recursive: true, force: true });

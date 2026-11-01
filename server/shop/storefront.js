@@ -63,6 +63,8 @@ export function mountStorefront(router, shop, { siteOrigin }) {
   const giftcardLimit = createRateLimiter({ max: 10, windowMs: 15 * 60_000 });
   const secret = shop.adminSecret;
   const { store, db } = shop;
+  const bus = shop.events || { emit: () => null };
+  const isEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || ''));
 
   const isJson = (req) => clean(req.get('content-type')).includes('application/json');
   const secure = (req) => siteOrigin(req).startsWith('https:');
@@ -248,6 +250,16 @@ export function mountStorefront(router, shop, { siteOrigin }) {
     if (body.note !== undefined) cart.note = clean(body.note, 500);
     if (body.consent !== undefined) cart.consent = body.consent === '1' || body.consent === true;
     saveCart(req, res, cart);
+    if (body.email !== undefined && isEmail(cart.email)) {
+      const priced = shop.priceFor(cart);
+      bus.emit('checkout.email_captured', {
+        email: cart.email.toLowerCase(),
+        consent: { cartReminder: Boolean(db.getSettings().checkout.reminderConsent && cart.consent) },
+        items: priced.lines.map((l) => ({ productId: l.productId, variantId: l.variantId, name: l.name, quantity: l.quantity })),
+        totalMinor: priced.totalMinor,
+        currency: priced.currency,
+      });
+    }
     return done(req, res, cart);
   });
 
@@ -328,6 +340,7 @@ export function mountStorefront(router, shop, { siteOrigin }) {
       createdAt: new Date().toISOString(),
       holdExpiresAt,
     });
+    bus.emit('checkout.started', { ref, provider, amountMinor: priced.amountDueMinor, currency: priced.currency, email: validEmail ? email.toLowerCase() : '', consent });
     if (provider === 'giftcard' || provider === 'reserve') return res.redirect(303, `/api/cms/checkout/return?ref=${ref}`);
     try {
       const created = await shop.hub.call('POST', provider === 'stripe' ? '/api/hub/shop/stripe/checkout' : '/api/hub/shop/paypal/order', {

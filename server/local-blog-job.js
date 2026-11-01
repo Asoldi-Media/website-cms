@@ -84,10 +84,16 @@ async function writeWithDeepSeek({ env, brief, usedTopics, fetchImpl }) {
     const content = payload?.choices?.[0]?.message?.content || '';
     return parseDraft(extractJsonObject(content) || content);
 }
-/** Write at most one due local-blog post, or skip with a reason. */
-export async function runLocalBlogOnce({ store, dataPath, hubUrl, siteKey, env = process.env, fetchImpl = fetch, now = new Date(), } = {}) {
+/**
+ * Write at most one due local-blog post, or skip with a reason. `featureOn()` (optional) says
+ * whether automatic posts are an effective feature of this site; when it answers false nothing
+ * is written ('feature-off').
+ */
+export async function runLocalBlogOnce({ store, dataPath, hubUrl, siteKey, env = process.env, fetchImpl = fetch, now = new Date(), featureOn = null, } = {}) {
     if (!localBlogEnabled(env))
         return { ok: false, skipped: 'disabled' };
+    if (typeof featureOn === 'function' && !(await featureOn()))
+        return { ok: false, skipped: 'feature-off' };
     const token = String(env.LOCAL_BLOG_TOKEN || '').trim();
     if (!token || !hubUrl || !siteKey || !String(env.DEEPSEEK_API_KEY || '').trim()) {
         return { ok: false, skipped: 'not-configured' };

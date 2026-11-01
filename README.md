@@ -190,7 +190,7 @@ That endpoint returns **404** when ecommerce is off. Product data stays on the c
 
 ## Hub config and heartbeats
 
-`GET /api/cms/config` proxies the hub and adds this package version:
+`GET /api/cms/config` asks the hub (one fetch shared by concurrent calls) and adds this package version and the effective feature tree. Every other route reads the hub's answer from a 60-second cache, and the last good answer is kept on disk, so a hub that is down never switches a site's features off. See [docs/platform.md](docs/platform.md).
 
 ```
 {
@@ -199,11 +199,12 @@ That endpoint returns **404** when ecommerce is off. Product data stays on the c
   ecommerceCatalogType,
   websitePlan,
   desiredCmsVersion,
-  packageVersion
+  packageVersion,
+  featureTree: { v, registryVersion, rev, clientRev, effective: [keys], values }
 }
 ```
 
-On each config load the CMS POSTs `{CMS_HUB_URL}/api/hub/heartbeat` with `site_key`, `packageVersion`, `packageBuild`, and `adminUrl` so the hub can show last-seen version for fleet updates. It also sends `adminApplied`, `initialAdminPending` and the sign-in address mode (`loginAddressMode`, `loginForwardedFor`, `loginAddressFrom`; see [docs/security.md](docs/security.md)).
+The CMS POSTs `{CMS_HUB_URL}/api/hub/heartbeat` at start, every 15 minutes (the scheduler) and on config loads (a repeat within 5 minutes is skipped) with `site_key`, `packageVersion`, `packageBuild`, and `adminUrl` so the hub can show last-seen version for fleet updates. It also sends `adminApplied`, `initialAdminPending`, the sign-in address mode (`loginAddressMode`, `loginForwardedFor`, `loginAddressFrom`; see [docs/security.md](docs/security.md)), the migrations report, the effective feature keys (`effective`, `effectiveHash`, `featuresRev`, `clientFeaturesRev`), the daily would-block counts (`featureBlocksDaily`) and the settings spec state (`settingsRevApplied`, `settingsConflicts`).
 
 ---
 
