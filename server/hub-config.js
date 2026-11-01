@@ -84,8 +84,8 @@ function stableKey(value) {
 
 /**
  * Hub config cache. `prepare(raw)` turns a hub answer into the config the routes use;
- * `fallback()` gives the config without any hub answer. `clock` and `fetchImpl` are for tests.
- * Returns { get, peek, refresh, onChange, status, current, linked }.
+ * `fallback()` gives the config without any hub answer. `clock`, `fetchImpl`, `timeoutMs` and
+ * `notFoundDropMs` are for tests. Returns { get, peek, refresh, answered, onChange, status, current, linked }.
  */
 export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_TTL_MS, localMode = false, fetchImpl = fetch, fallback = () => ({}), prepare = (raw) => raw, clock = () => Date.now(), log = console, timeoutMs = FETCH_TIMEOUT_MS, notFoundDropMs = HUB_NOT_FOUND_DROP_MS } = {}) {
     const linked = Boolean(hubUrl && siteKey);
