@@ -42,6 +42,7 @@ import { clearInitialAdminFile, initialAdminCredentials, isUsableAdminPassword, 
 import { createTokenSigner, LOCAL_TOKEN_MS, LOGIN_TOKEN_MS } from './admin-token.js';
 import { createLoginLimiter, clientAddressMode, clientIp, guardLogin, readLoginBody, MAX_PASSWORD_LENGTH } from './login-limiter.js';
 import { publicConfig, readPackageBuild } from './public-config.js';
+import { startTickLogger } from './tick-logger.js';
 import { applyFieldMap, errorMessageFor, formsRuntimeScript, looksLikeBot, publicSubmission, safeReturnPath, successMessageFor, wantsJson, } from './forms.js';
 export { resolveCmsDataPath } from './data-path.js';
 export { loadSiteSeed, normalizeSiteSeed } from './site-seed.js';
@@ -108,6 +109,8 @@ function withPackageVersion(data) {
  */
 export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: siteSeedInput, siteSeedPath, publicPath, adminSecret: adminSecretOption, hubEnroll = true, } = {}) {
     const resolvedDataPath = resolveCmsDataPath({ dataPath, siteKey });
+    // Canary build only: the hosting probe (server/tick-logger.js), once per data folder and process.
+    startTickLogger({ dataPath: resolvedDataPath });
     const secrets = resolveCmsSecrets({ dataPath: resolvedDataPath, env: process.env, explicit: adminSecretOption });
     if (secrets.warning)
         console.warn(`[cms] ${secrets.warning}`);
