@@ -135,3 +135,26 @@ test('resolution: with an old hub (no featureTree) the effective set comes from 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('migration: a new site whose folder already has a local hub stand-in or spec-written settings is still new; any other store counts as data', async () => {
+  const { default: createCmsRoutes } = await import('../server/routes.js');
+  const fresh = tempData();
+  const other = tempData();
+  try {
+    // Written before the first start of a local preview, and by the settings spec (not by the owner).
+    write(fresh, 'dev-hub-config.json', { name: 'Lokal', features: { users: true } });
+    write(fresh, 'site-settings.json', { sections: { general: { siteName: 'Lokal' } } });
+    const router = createCmsRoutes({ dataPath: fresh, siteKey: 'fresh-site', adminSecret: 'test-secret', hubEnroll: false });
+    router.cms.scheduler.stop();
+    const state = readFeatureState(fresh);
+    assert.equal(state.migration.existingSite, false, 'booted through the router: a new site');
+    assert.equal(state.enabled['email.automations.welcome'], undefined, 'new sites follow the registry');
+    // An unknown store is treated as data, so a live site is never taken for a new one.
+    write(other, 'something-else.json', { rows: [1] });
+    migrateFeatureToggles(other);
+    assert.equal(readFeatureState(other).migration.existingSite, true);
+  } finally {
+    rmSync(fresh, { recursive: true, force: true });
+    rmSync(other, { recursive: true, force: true });
+  }
+});

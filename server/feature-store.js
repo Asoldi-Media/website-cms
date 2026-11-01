@@ -83,12 +83,23 @@ export function readFeatureState(dataPath) {
     };
 }
 
-/** True when the site had stored data before this version (any JSON store in cms/ or cms/shop/). */
+/**
+ * JSON files in cms/ that are not the owner's data: the toggles themselves, the local stand-in for
+ * the hub (written before a local preview starts) and the settings spec's store (written by the
+ * spec, not by the owner).
+ */
+export const NOT_SITE_DATA_FILES = Object.freeze([FEATURES_FILE, 'dev-hub-config.json', 'site-settings.json']);
+
+/**
+ * True when the site had stored data before this version (any JSON store in cms/ or cms/shop/
+ * other than NOT_SITE_DATA_FILES). An unknown store counts as data, so an existing site is never
+ * taken for a new one.
+ */
 export function siteHadData(dataPath) {
     const dir = join(String(dataPath || ''), 'cms');
     const has = (folder) => {
         try {
-            return readdirSync(folder).some((name) => name.endsWith('.json') && name !== FEATURES_FILE);
+            return readdirSync(folder).some((name) => name.endsWith('.json') && !NOT_SITE_DATA_FILES.includes(name));
         }
         catch {
             return false;
