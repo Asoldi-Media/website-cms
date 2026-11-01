@@ -24,3 +24,14 @@ Keep it to one or two lines.
 Do not rename a purpose, schema key, slot, `data-cms-*` attribute, or `/api/cms` path. Add new ones. Removing or renaming one is a major version.
 
 `cms.site.json` and `createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed, siteSeedPath, publicPath, adminSecret })` stay as they are.
+
+## Public repo scan
+
+This repo is public. `scripts/security/secret-scan.mjs` refuses secrets, values from local `.env` files, retired secrets, client personal data (e-mail addresses outside `example.*` and test domains, phone numbers), internal planning words (task and area ids, planning branch and batch names) and files that hold secrets or client data. It never prints a matched value.
+
+- `npm run hooks:install` once per clone. `pre-commit` scans the staged lines, `commit-msg` the message, and `pre-push` every pushed commit and message (merge commits included), then runs `npm test`.
+- `npm run scan:public` lists every finding in the tracked files.
+- `npm run scan:ratchet` checks the tracked files against `scripts/security/plan-id-offenders.json` and `scripts/security/client-data-offenders.json`. `test/secret-scan.test.js` does the same in `npm test`: a new file with a finding or a higher count fails, a lower count passes. Lower the lists with `node scripts/security/secret-scan.mjs --tracked --ratchet --shrink`; never raise them.
+- Test fixtures use `example.com` or `.test` addresses, fixture numbers with `0000`, and values that look fake. A fixture value that must look real goes in `.secret-scan-allowlist.json` as a `fixtureValues` entry (its sha256 and a reason).
+
+The scanner files are the same in asoldi-website, website-cms and website-maker; change them in asoldi-website and copy them. The two cleanup scripts there (`neutralize-plan-ids.mjs`, `scrub-client-data.mjs`) take `--root` to run on this repo.
