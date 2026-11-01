@@ -1,0 +1,1067 @@
+{
+  "$comment": "Contract v2 registry: one row per name added after contract v1, with the release that ships it (since) and the area that asked for it (requester). Rows whose release is out are in the live arrays of server/capabilities.js; later rows are reserved and must not be live yet. Append rows; never edit or remove one. See docs/cms-contract.md.",
+  "rows": [
+    {
+      "name": "product-category",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "service-detail",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "portfolio",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "project",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "team",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "team-member",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "cart",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "checkout",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "order-confirmation",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "account",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "booking",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "quote",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "search",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence",
+      "note": "A classification value only; the search route key stays reserved."
+    },
+    {
+      "name": "thank-you",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "404",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "utility",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "landing",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "blog-category",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "blog-tag",
+      "kind": "pageKind",
+      "since": "2.3.0",
+      "requester": "site-intelligence"
+    },
+    {
+      "name": "product.buy",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "product.related",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "listing.item.cta",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "listing.item.comparePrice",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "listing.item.soldOut",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "listing.group",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "listing.group.name",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "listing.filter",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "cart.count",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "cart.link",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "cart.total",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "cart.crossSell",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "page.title",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-form",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-destination",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-success",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-synthetic",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-action",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-state",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-region",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-command",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-product",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-variant",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-qty",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-then",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-item",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-listing",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-listing-extra",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-missing",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-page-kind",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-shell-route",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-ssr",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-product-id",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "data-cms-injected",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "cart.add",
+      "kind": "command",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "cart.open",
+      "kind": "command",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "checkout.start",
+      "kind": "command",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "account.open",
+      "kind": "command",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "booking.open",
+      "kind": "command",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "main",
+      "kind": "region",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "normal",
+      "kind": "whenValue",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "tiers",
+      "kind": "whenValue",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "menu",
+      "kind": "whenValue",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "all",
+      "kind": "whenValue",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "sell",
+      "kind": "whenValue",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "display",
+      "kind": "whenValue",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "closed",
+      "kind": "whenValue",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "accounts",
+      "kind": "whenValue",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "bookings",
+      "kind": "whenValue",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "productIndex",
+      "kind": "routeKey",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "product",
+      "kind": "routeKey",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "productCategory",
+      "kind": "routeKey",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "blogIndex",
+      "kind": "routeKey",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "blogPost",
+      "kind": "routeKey",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "cart",
+      "kind": "routeKey",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "checkout",
+      "kind": "routeKey",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "orderConfirmation",
+      "kind": "routeKey",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "account",
+      "kind": "routeKey",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "booking",
+      "kind": "routeKey",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "notFound",
+      "kind": "routeKey",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "bind",
+      "kind": "funnelMode",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "synthesize",
+      "kind": "funnelMode",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "keep",
+      "kind": "funnelMode",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "sell",
+      "kind": "shopMode",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "display",
+      "kind": "shopMode",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "closed",
+      "kind": "shopMode",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "none",
+      "kind": "shopMode",
+      "since": "2.3.0",
+      "requester": "binding"
+    },
+    {
+      "name": "post.excerpt",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "content"
+    },
+    {
+      "name": "post.featuredImage",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "content"
+    },
+    {
+      "name": "listing.item.category",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "commerce"
+    },
+    {
+      "name": "shop.product",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "GET",
+      "path": "/api/cms/shop/product/:id"
+    },
+    {
+      "name": "shop.slots",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "GET",
+      "path": "/api/cms/shop/slots"
+    },
+    {
+      "name": "cart.add",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "POST",
+      "path": "/api/cms/cart/add"
+    },
+    {
+      "name": "cart.update",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "POST",
+      "path": "/api/cms/cart/update"
+    },
+    {
+      "name": "cart.remove",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "POST",
+      "path": "/api/cms/cart/remove"
+    },
+    {
+      "name": "cart.code",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "POST",
+      "path": "/api/cms/cart/code"
+    },
+    {
+      "name": "cart.code.remove",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "POST",
+      "path": "/api/cms/cart/code/remove"
+    },
+    {
+      "name": "cart.giftcard",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "POST",
+      "path": "/api/cms/cart/giftcard"
+    },
+    {
+      "name": "cart.giftcard.remove",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "POST",
+      "path": "/api/cms/cart/giftcard/remove"
+    },
+    {
+      "name": "cart.options",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "POST",
+      "path": "/api/cms/cart/options"
+    },
+    {
+      "name": "cart.page",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "GET",
+      "path": "/api/cms/cart"
+    },
+    {
+      "name": "cart.json",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "GET",
+      "path": "/api/cms/cart.json"
+    },
+    {
+      "name": "checkout.return",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "GET",
+      "path": "/api/cms/checkout/return"
+    },
+    {
+      "name": "checkout.cancel",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "GET",
+      "path": "/api/cms/checkout/cancel"
+    },
+    {
+      "name": "checkout.notify",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "POST",
+      "path": "/api/cms/checkout/notify"
+    },
+    {
+      "name": "account.page",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "GET",
+      "path": "/api/cms/account"
+    },
+    {
+      "name": "account.login",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "POST",
+      "path": "/api/cms/account/login"
+    },
+    {
+      "name": "account.verify",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "GET",
+      "path": "/api/cms/account/verify"
+    },
+    {
+      "name": "account.verify.submit",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "POST",
+      "path": "/api/cms/account/verify"
+    },
+    {
+      "name": "account.logout",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "POST",
+      "path": "/api/cms/account/logout"
+    },
+    {
+      "name": "account.order",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "GET",
+      "path": "/api/cms/account/orders/:number"
+    },
+    {
+      "name": "account.booking.calendar",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "GET",
+      "path": "/api/cms/account/bookings/:id.ics"
+    },
+    {
+      "name": "account.booking.cancel",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "POST",
+      "path": "/api/cms/account/bookings/:id/cancel"
+    },
+    {
+      "name": "account.subscription.cancel",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "POST",
+      "path": "/api/cms/account/subscriptions/:id/cancel"
+    },
+    {
+      "name": "downloads",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "GET",
+      "path": "/api/cms/downloads/:token"
+    },
+    {
+      "name": "angreskjema",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "GET",
+      "path": "/api/cms/angreskjema"
+    },
+    {
+      "name": "angreskjema.submit",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "POST",
+      "path": "/api/cms/angreskjema"
+    },
+    {
+      "name": "reviews.submit",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "POST",
+      "path": "/api/cms/reviews"
+    },
+    {
+      "name": "health",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "GET",
+      "path": "/api/cms/health"
+    },
+    {
+      "name": "commerce.runtime",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "storefront",
+      "method": "GET",
+      "path": "/api/cms/commerce-runtime.js"
+    },
+    {
+      "name": "features.public",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "platform",
+      "method": "GET",
+      "path": "/api/cms/features/public"
+    },
+    {
+      "name": "features",
+      "kind": "adminEndpoint",
+      "since": "2.3.0",
+      "requester": "platform",
+      "method": "GET",
+      "path": "/api/cms/features"
+    },
+    {
+      "name": "features.update",
+      "kind": "adminEndpoint",
+      "since": "2.3.0",
+      "requester": "platform",
+      "method": "PUT",
+      "path": "/api/cms/features"
+    },
+    {
+      "name": "termsAccept",
+      "kind": "schemaKey",
+      "since": "2.3.0",
+      "requester": "email",
+      "note": "Recorded after the fact: shipped in the 2.3 train before this registry existed."
+    },
+    {
+      "name": "legal.privacyNotice",
+      "kind": "slot",
+      "since": "2.3.0",
+      "requester": "email"
+    },
+    {
+      "name": "cart.recover",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "email",
+      "method": "GET",
+      "path": "/api/cms/cart/recover"
+    },
+    {
+      "name": "email.click",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "email",
+      "method": "GET",
+      "path": "/api/cms/email/c/:token"
+    },
+    {
+      "name": "email.confirm",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "email",
+      "method": "GET",
+      "path": "/api/cms/email/confirm"
+    },
+    {
+      "name": "email.confirm.submit",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "email",
+      "method": "POST",
+      "path": "/api/cms/email/confirm"
+    },
+    {
+      "name": "email.tick",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "email",
+      "method": "POST",
+      "path": "/api/cms/email/tick"
+    },
+    {
+      "name": "email.hubEvent",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "email",
+      "method": "POST",
+      "path": "/api/cms/email/hub-event"
+    },
+    {
+      "name": "seo.contentHead",
+      "kind": "seoFeeler",
+      "since": "2.3.0",
+      "requester": "seo"
+    },
+    {
+      "name": "seo.sitemap",
+      "kind": "seoFeeler",
+      "since": "2.3.0",
+      "requester": "seo"
+    },
+    {
+      "name": "seo.robots",
+      "kind": "seoFeeler",
+      "since": "2.3.0",
+      "requester": "seo"
+    },
+    {
+      "name": "seo.hostGuard",
+      "kind": "seoFeeler",
+      "since": "2.3.0",
+      "requester": "seo"
+    },
+    {
+      "name": "seo.redirects",
+      "kind": "seoFeeler",
+      "since": "2.3.0",
+      "requester": "seo"
+    },
+    {
+      "name": "seo.sitemap",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "seo",
+      "method": "GET",
+      "path": "/sitemap.xml"
+    },
+    {
+      "name": "seo.robots",
+      "kind": "publicEndpoint",
+      "since": "2.3.0",
+      "requester": "seo",
+      "method": "GET",
+      "path": "/robots.txt"
+    },
+    {
+      "name": "product.images",
+      "kind": "slot",
+      "since": "2.4.0",
+      "requester": "commerce"
+    },
+    {
+      "name": "product.gallery.item",
+      "kind": "slot",
+      "since": "2.4.0",
+      "requester": "commerce"
+    },
+    {
+      "name": "product.custom",
+      "kind": "slot",
+      "since": "2.4.0",
+      "requester": "commerce"
+    },
+    {
+      "name": "product.rating",
+      "kind": "slot",
+      "since": "2.4.0",
+      "requester": "commerce"
+    },
+    {
+      "name": "product.upsell",
+      "kind": "slot",
+      "since": "2.4.0",
+      "requester": "commerce"
+    },
+    {
+      "name": "product.availability",
+      "kind": "slot",
+      "since": "2.4.0",
+      "requester": "commerce"
+    },
+    {
+      "name": "product.waitlist",
+      "kind": "slot",
+      "since": "2.4.0",
+      "requester": "commerce"
+    },
+    {
+      "name": "listing.category",
+      "kind": "slot",
+      "since": "2.4.0",
+      "requester": "commerce"
+    },
+    {
+      "name": "listing.item.badge",
+      "kind": "slot",
+      "since": "2.4.0",
+      "requester": "commerce"
+    },
+    {
+      "name": "listing.item.rating",
+      "kind": "slot",
+      "since": "2.4.0",
+      "requester": "commerce"
+    },
+    {
+      "name": "post.categories",
+      "kind": "slot",
+      "since": "2.4.0",
+      "requester": "content"
+    },
+    {
+      "name": "post.tags",
+      "kind": "slot",
+      "since": "2.4.0",
+      "requester": "content"
+    },
+    {
+      "name": "post.readingTime",
+      "kind": "slot",
+      "since": "2.4.0",
+      "requester": "content"
+    },
+    {
+      "name": "search",
+      "kind": "routeKey",
+      "since": "2.4.0",
+      "requester": "binding",
+      "note": "Added together with its search page renderer."
+    },
+    {
+      "name": "blogCategory",
+      "kind": "routeKey",
+      "since": "2.4.0",
+      "requester": "content",
+      "note": "Added together with its category archive renderer."
+    },
+    {
+      "name": "data-cms-field",
+      "kind": "attribute",
+      "since": "2.4.0",
+      "requester": "commerce"
+    },
+    {
+      "name": "data-cms-content-type",
+      "kind": "attribute",
+      "since": "2.4.0",
+      "requester": "content"
+    },
+    {
+      "name": "waitlist",
+      "kind": "publicEndpoint",
+      "since": "2.4.0",
+      "requester": "commerce",
+      "method": "POST",
+      "path": "/api/cms/waitlist"
+    },
+    {
+      "name": "seo.productFeed",
+      "kind": "publicEndpoint",
+      "since": "2.4.0",
+      "requester": "seo",
+      "method": "GET",
+      "path": "/api/cms/feeds/google-products.xml"
+    },
+    {
+      "name": "seo.productFeed",
+      "kind": "seoFeeler",
+      "since": "2.4.0",
+      "requester": "seo"
+    },
+    {
+      "name": "consent.open",
+      "kind": "slot",
+      "since": "2.5.0",
+      "requester": "platform"
+    },
+    {
+      "name": "social.link",
+      "kind": "slot",
+      "since": "2.5.0",
+      "requester": "platform"
+    },
+    {
+      "name": "form.wizard",
+      "kind": "slot",
+      "since": "2.5.0",
+      "requester": "platform"
+    },
+    {
+      "name": "data-cms-social",
+      "kind": "attribute",
+      "since": "2.5.0",
+      "requester": "platform"
+    },
+    {
+      "name": "data-cms-wizard",
+      "kind": "attribute",
+      "since": "2.5.0",
+      "requester": "platform"
+    }
+  ]
+}
