@@ -5,9 +5,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -173,26 +174,35 @@ test('resolveHubUrl keeps both precedences of the server.js files it replaces', 
   assert.deepEqual(resolveHubUrl({ env: { CMS_HUB_URL: 'https://env.example' }, fileConfig: file, legacyPrecedence: 'truthy' }), { hubUrl: 'https://env.example', source: 'env' });
 });
 
-test('siteSettings reads PORT, the public folder, the seed path and the site key like the template', () => {
+test('siteSettings reads PORT, the public folder, the seed path, the site key and the data path like the template', () => {
   const root = mkdtempSync(join(tmpdir(), 'cms-site-settings-'));
+  // A key no other run uses, so the default data folder it would get in the home folder is known not to exist yet.
+  const siteKey = `site-settings-${randomUUID()}`;
+  const homeDataDir = join(homedir(), '.asoldi-cms-data', siteKey);
   try {
-    writeFileSync(join(root, 'cms.config.json'), JSON.stringify({ hubUrl: '', siteKey: 'from-file' }));
+    writeFileSync(join(root, 'cms.config.json'), JSON.stringify({ hubUrl: '', siteKey }));
     const fromFile = siteSettings({ root, env: {} });
     assert.equal(fromFile.port, 3000);
     assert.equal(fromFile.publicPath, join(root, 'public'));
     assert.equal(fromFile.siteSeedPath, join(root, 'cms.site.json'));
-    assert.equal(fromFile.siteKey, 'from-file');
+    assert.equal(fromFile.siteKey, siteKey);
     assert.equal(fromFile.hubUrl, '');
-    const fromEnv = siteSettings({ root, env: { PORT: '4100', CMS_SITE_KEY: 'from-env', CMS_PUBLIC_PATH: join(root, 'www'), CMS_SITE_SEED: join(root, 'seed.json') } });
+    assert.equal(fromFile.dataPath, '');
+    const fromEnv = siteSettings({ root, env: { PORT: '4100', CMS_SITE_KEY: 'from-env', CMS_PUBLIC_PATH: join(root, 'www'), CMS_SITE_SEED: join(root, 'seed.json'), CMS_DATA_PATH: ` ${join(root, 'd')} ` } });
     assert.equal(fromEnv.port, '4100');
     assert.equal(fromEnv.siteKey, 'from-env');
     assert.equal(fromEnv.publicPath, join(root, 'www'));
     assert.equal(fromEnv.siteSeedPath, join(root, 'seed.json'));
+    assert.equal(fromEnv.dataPath, join(root, 'd'));
     assert.throws(() => siteSettings({ root, env: {}, legacyPrecedence: 'loose' }), /legacyPrecedence/);
-    const { app, server } = startSite({ root, env: { CMS_HUB_URL: '', CMS_DATA_PATH: join(root, 'data') }, listen: false });
+    const { app, server, settings } = startSite({ root, env: { CMS_HUB_URL: '', CMS_DATA_PATH: join(root, 'data') }, listen: false });
     assert.equal(typeof app, 'function');
     assert.equal(server, null);
+    assert.equal(settings.dataPath, join(root, 'data'));
+    assert.ok(existsSync(join(root, 'data')), 'the CMS data went to CMS_DATA_PATH from the env startSite was given');
+    assert.equal(existsSync(homeDataDir), false, 'nothing was written to the default data folder in the home folder');
   } finally {
     rmSync(root, { recursive: true, force: true });
+    rmSync(homeDataDir, { recursive: true, force: true });
   }
 });

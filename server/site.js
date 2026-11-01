@@ -6,7 +6,7 @@
  *   import { dirname } from 'path'; import { fileURLToPath } from 'url';
  *   startSite({ root: dirname(fileURLToPath(import.meta.url)), legacyPrecedence: 'defined' });
  *
- * It does what the template server.js does: CMS_HUB_URL, CMS_SITE_KEY, CMS_PUBLIC_PATH, CMS_SITE_SEED and PORT,
+ * It does what the template server.js does: CMS_HUB_URL, CMS_SITE_KEY, CMS_PUBLIC_PATH, CMS_SITE_SEED, CMS_DATA_PATH and PORT,
  * then cms.config.json, the CMS API at /api/cms, the admin and public HTML tracker, then the public folder.
  */
 import express from 'express';
@@ -67,6 +67,8 @@ export function siteSettings({ root = process.cwd(), env = process.env, legacyPr
         hubUrl,
         hubSource: source,
         siteKey: env.CMS_SITE_KEY || fileConfig.siteKey || '',
+        // Passed on as given: the CMS resolves it against the working directory, as it always did for CMS_DATA_PATH.
+        dataPath: String(env.CMS_DATA_PATH || '').trim(),
     };
 }
 
@@ -78,6 +80,7 @@ export function createSiteApp(settings) {
         hubUrl: settings.hubUrl,
         siteKey: settings.siteKey,
         hubSource: settings.hubSource,
+        dataPath: settings.dataPath || undefined,
         siteSeedPath: settings.siteSeedPath,
         publicPath: settings.publicPath,
     }));
@@ -88,7 +91,8 @@ export function createSiteApp(settings) {
 
 /**
  * Start the client site: listen on PORT (default 3000) on 0.0.0.0. Returns { app, server, settings }.
- * Pass `listen: false` to get the app without a server.
+ * Pass `listen: false` to get the app without a server. `env` supplies the settings above (PORT, CMS_HUB_URL,
+ * CMS_SITE_KEY, CMS_PUBLIC_PATH, CMS_SITE_SEED and CMS_DATA_PATH); the CMS's other switches are read from process.env.
  */
 export function startSite({ root = process.cwd(), legacyPrecedence = 'defined', env = process.env, listen = true, log = console } = {}) {
     const settings = siteSettings({ root, env, legacyPrecedence });
