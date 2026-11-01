@@ -51,7 +51,7 @@ import { createScheduler } from './scheduler.js';
 import { featureRegistry } from './features.js';
 import { createFeatureStore, migrateFeatureToggles } from './feature-store.js';
 import { createFeatureBlocks, createFeatureGuard, enforcementMode } from './feature-routes.js';
-import { changedShopSections, createSeedSetupSource, createSettingsSpec, createSiteSettings, registerBuiltInSections } from './settings-spec.js';
+import { changedShopSections, createSeedSetupSource, createSettingsSpec, createSiteSettings, registerBuiltInSections, stampOwnerShopEdits } from './settings-spec.js';
 import { registerEmailSection } from './email/settings.js';
 import { emitStockChanges } from './shop/stock.js';
 export { resolveCmsDataPath } from './data-path.js';
@@ -178,6 +178,13 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     }
     catch (error) {
         console.warn(`[cms] Feature toggles could not be prepared: ${error?.message || error}`);
+    }
+    // Before any settings spec: shop settings the owner changed before this version count as edited (settings-spec.js).
+    try {
+        stampOwnerShopEdits(resolvedDataPath, { now: clock() });
+    }
+    catch (error) {
+        console.warn(`[cms] The owner's shop settings could not be marked as edited: ${error?.message || error}`);
     }
     // Counts for real usernames are never dropped to make room while they are inside the window.
     const loginLimiter = createLoginLimiter({ isKnownAccount: (username) => store.isKnownUsername(username) });
@@ -439,6 +446,13 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         if (!changed || !setup)
             return null;
         return settingsSpec.applySpec(setup, { source: 'seed', context: { config: hubConfig.current() } });
+    }
+    try {
+        // Sections an earlier version kept for later and this version has a store for (settings-spec.js).
+        settingsSpec.applyDeferred({ context: { config: hubConfig.current() } });
+    }
+    catch (error) {
+        console.warn(`[cms] Kept settings could not be applied: ${error?.message || error}`);
     }
     try {
         applySeedSetup();

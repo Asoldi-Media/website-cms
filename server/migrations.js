@@ -37,6 +37,7 @@ import { join } from 'path';
 import { removeStaleTemps, writeJsonAtomic } from './atomic-write.js';
 import { BACKUP_MAX_SETS, backupDataDir, listBackups, pinBackup, pruneBackups, releaseBackupPin, restoreBackup } from './backup.js';
 import { migrateFeatureToggles } from './feature-store.js';
+import { stampOwnerShopEdits } from './settings-spec.js';
 
 const LEDGER_VERSION = 1;
 const LOCK_STALE_MS = 10 * 60 * 1000;
@@ -656,6 +657,14 @@ export const MIGRATIONS = Object.freeze([
         provides: ['features.existing-site-email-defaults'],
         run(ctx) {
             return { changed: migrateFeatureToggles(ctx.dataPath, { now: ctx.now }).changed };
+        },
+    },
+    {
+        id: '2.3.0-settings-owner-edits',
+        train: '2.3.0',
+        description: 'Mark each shop settings section the owner had changed from the defaults as edited, so a settings spec from Asoldi reports a conflict there instead of overwriting the owner\'s values.',
+        run(ctx) {
+            return { changed: stampOwnerShopEdits(ctx.dataPath, { now: ctx.now }).changed };
         },
     },
 ]);

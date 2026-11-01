@@ -11,10 +11,22 @@
  * left alone and reported as a conflict. Every admin save of a section calls stampEdited(section).
  * A handler may also guard parts of its section (the email section uses `email.<part>` keys).
  *
+ * Sections that nothing in this version reads are kept, not lost: a section without a handler
+ * ('no-store') and a section whose handler only stores it in site-settings.json (`storeOnly`,
+ * reported as `stored`, not `applied`) are recorded in `deferred` with their value and revision.
+ * When a version registers a real handler for one, applyDeferred() (at boot, after the handlers
+ * are registered) applies it then, with the same edit-map rules. A newer revision that names the
+ * section replaces or clears its row.
+ *
  * State: {dataPath}/cms/private/state/settings-spec.json
- *   { appliedRev, appliedSource, appliedAt, editedAt: { section: iso }, conflicts: [], rejected: [], history: [<=20] }
- * The heartbeat reports appliedRev and the conflicts; the hub stops sending pendingSettings once
- * the applied revision has caught up.
+ *   { appliedRev, appliedSource, appliedAt, editedAt: { section: iso }, conflicts: [], rejected: [],
+ *     deferred: { section: { rev, source, at, force, stored, value } }, history: [<=20] }
+ * The heartbeat reports appliedRev, the conflicts and the deferred sections; the hub stops sending
+ * pendingSettings once the applied revision has caught up.
+ *
+ * A site that existed before this version gets an edit time for each shop settings section the
+ * owner had changed from the defaults (stampOwnerShopEdits, a 2.3.0 migration), so the first
+ * spec reports a conflict there instead of overwriting the owner's values.
  *
  * Processes that serve the same site share a lock file (settings-spec.lock next to the state):
  * applySpec, stampEdited and locked(fn) (an admin save together with its stamp) run one at a
@@ -28,6 +40,7 @@ import { writeJsonAtomic } from './atomic-write.js';
 import { acquireWaiting, createFileLock } from './file-lock.js';
 import { isSectionName, validateSection } from './settings-spec-schema.js';
 import { NO_EVENTS } from './events.js';
+import { normalizeShopSettings } from './shop/settings.js';
 
 const HISTORY_MAX = 20;
 const LOCK_STALE_MS = 30_000;
@@ -143,6 +156,7 @@ export function createSettingsSpec({ dataPath, clock = () => Date.now(), log = c
             editedAt: isPlainObject(raw.editedAt) ? raw.editedAt : {},
             conflicts: Array.isArray(raw.conflicts) ? raw.conflicts : [],
             rejected: Array.isArray(raw.rejected) ? raw.rejected : [],
+            deferred: isPlainObject(raw.deferred) ? raw.deferred : {},
             history: Array.isArray(raw.history) ? raw.history.slice(-HISTORY_MAX) : [],
         };
     }
@@ -151,7 +165,10 @@ export function createSettingsSpec({ dataPath, clock = () => Date.now(), log = c
         writeJsonAtomic(file, { ...state, history: state.history.slice(-HISTORY_MAX) });
     }
 
-    /** Add the handler of a section: { apply(value, ctx) -> { conflicts?, cleared? } | void, read?() }. */
+    /**
+     * Add the handler of a section: { apply(value, ctx) -> { conflicts?, cleared? } | void, read?(), storeOnly? }.
+     * `storeOnly: true` means the handler only keeps the value for a later version (nothing reads it yet).
+     */
     function registerSection(name, handler) {
         if (!isSectionName(name))
             throw new Error(`Unknown settings section ${name}.`);
@@ -187,79 +204,173 @@ export function createSettingsSpec({ dataPath, clock = () => Date.now(), log = c
         return locked(() => applyUnderLock(spec, rev, options));
     }
 
+    function emptyOutcome() {
+        return { applied: [], stored: [], conflicts: [], forced: [], rejected: [], skipped: [], deferred: [] };
+    }
+
+    /**
+     * Write one valid section through its handler (or keep it in `deferred`), with the edit-map rules.
+     * Adds the section to the outcome lists and updates `state` (edit map and deferred rows).
+     */
+    function applySection(state, out, name, value, { isForced, source, rev, at, context = {} }) {
+        const handler = handlers.get(name);
+        if (!handler) {
+            out.skipped.push({ name, reason: 'no-store' });
+            out.deferred.push(name);
+            state.deferred[name] = { rev, source, at, force: isForced, stored: false, value };
+            return;
+        }
+        if (state.editedAt[name] && !isForced) {
+            out.conflicts.push(name);
+            delete state.deferred[name];
+            return;
+        }
+        try {
+            const result = handler.apply(value, { force: isForced, editedAt: { ...state.editedAt }, source, rev, ...context }) || {};
+            if (handler.storeOnly === true) {
+                out.stored.push(name);
+                out.deferred.push(name);
+                state.deferred[name] = { rev, source, at, force: isForced, stored: true, value };
+            }
+            else {
+                out.applied.push(name);
+                delete state.deferred[name];
+            }
+            if (isForced && state.editedAt[name]) {
+                out.forced.push(name);
+                delete state.editedAt[name];
+            }
+            for (const part of Array.isArray(result.conflicts) ? result.conflicts : [])
+                out.conflicts.push(part);
+            for (const part of Array.isArray(result.cleared) ? result.cleared : []) {
+                if (state.editedAt[part]) {
+                    out.forced.push(part);
+                    delete state.editedAt[part];
+                }
+            }
+        }
+        catch (error) {
+            out.rejected.push({ name, errors: [{ path: `sections.${name}`, message: String(error?.message || error).slice(0, 200) }] });
+        }
+    }
+
     function applyUnderLock(spec, rev, { source = 'hub', context = {} } = {}) {
         const state = readState();
         if (rev <= state.appliedRev)
             return { status: 'noop', rev, appliedRev: state.appliedRev, source };
         const sections = isPlainObject(spec.sections) ? spec.sections : {};
         const force = new Set(Array.isArray(spec.force) ? spec.force.map(String) : []);
-        const applied = [];
-        const conflicts = [];
-        const forced = [];
-        const rejected = [];
-        const skipped = [];
+        const at = new Date(clock()).toISOString();
+        const out = emptyOutcome();
         for (const [name, value] of Object.entries(sections)) {
+            // A newer revision that names a section decides it; an older deferred value no longer counts.
+            delete state.deferred[name];
             if (value === null) {
-                skipped.push({ name, reason: 'removed' });
+                out.skipped.push({ name, reason: 'removed' });
                 continue;
             }
             const errors = validateSection(name, value, { registry });
             if (errors.length) {
-                rejected.push({ name, errors: errors.slice(0, 5) });
+                out.rejected.push({ name, errors: errors.slice(0, 5) });
                 continue;
             }
-            const handler = handlers.get(name);
-            if (!handler) {
-                skipped.push({ name, reason: 'no-store' });
-                continue;
-            }
-            const isForced = force.has(name);
-            if (state.editedAt[name] && !isForced) {
-                conflicts.push(name);
-                continue;
-            }
-            try {
-                const out = handler.apply(value, { force: isForced, editedAt: { ...state.editedAt }, source, rev, ...context }) || {};
-                applied.push(name);
-                if (isForced && state.editedAt[name]) {
-                    forced.push(name);
-                    delete state.editedAt[name];
-                }
-                for (const part of Array.isArray(out.conflicts) ? out.conflicts : [])
-                    conflicts.push(part);
-                for (const part of Array.isArray(out.cleared) ? out.cleared : []) {
-                    if (state.editedAt[part]) {
-                        forced.push(part);
-                        delete state.editedAt[part];
-                    }
-                }
-            }
-            catch (error) {
-                rejected.push({ name, errors: [{ path: `sections.${name}`, message: String(error?.message || error).slice(0, 200) }] });
-            }
+            applySection(state, out, name, value, { isForced: force.has(name), source, rev, at, context });
         }
-        const at = new Date(clock()).toISOString();
+        const { applied, stored, conflicts, forced, rejected, skipped, deferred } = out;
         mergeEdited(state, new Set(forced));
         state.appliedRev = rev;
         state.appliedSource = source;
         state.appliedAt = at;
         state.conflicts = conflicts;
         state.rejected = rejected.map((row) => row.name);
-        state.history = [...state.history, { rev, source, at, applied, conflicts, forced, rejected: state.rejected, skipped: skipped.map((row) => row.name) }];
+        state.history = [...state.history, { rev, source, at, applied, stored, conflicts, forced, rejected: state.rejected, skipped: skipped.map((row) => row.name), deferred }];
         writeState(state);
         if (rejected.length)
             log.warn?.(`[cms] Settings rev ${rev} (${source}): sections left out because they are invalid: ${state.rejected.join(', ')}.`);
-        events.emit('settings.applied', { rev, source, applied, conflicts, forced, rejected: state.rejected });
-        return { status: 'applied', rev, source, applied, conflicts, forced, rejected, skipped };
+        events.emit('settings.applied', { rev, source, applied, stored, conflicts, forced, rejected: state.rejected, deferred });
+        return { status: 'applied', rev, source, applied, stored, conflicts, forced, rejected, skipped, deferred };
+    }
+
+    /**
+     * Apply the deferred sections that now have a handler that is not store-only (call it once the
+     * handlers are registered). The edit-map rules hold: an owner edit since then is a conflict,
+     * unless the revision forced the section. Returns { applied, conflicts, rejected, waiting }.
+     */
+    function applyDeferred({ context = {} } = {}) {
+        const readyIn = (state) => Object.entries(state.deferred).filter(([name, row]) => isPlainObject(row) && handlers.has(name) && handlers.get(name).storeOnly !== true);
+        const first = readState();
+        if (!readyIn(first).length)
+            return { applied: [], conflicts: [], rejected: [], waiting: Object.keys(first.deferred).sort() };
+        return locked(() => {
+            const state = readState();
+            const ready = readyIn(state);
+            if (!ready.length)
+                return { applied: [], conflicts: [], rejected: [], waiting: Object.keys(state.deferred).sort() };
+            const at = new Date(clock()).toISOString();
+            const out = emptyOutcome();
+            for (const [name, row] of ready) {
+                delete state.deferred[name];
+                const errors = validateSection(name, row.value, { registry });
+                if (errors.length) {
+                    out.rejected.push({ name, errors: errors.slice(0, 5) });
+                    continue;
+                }
+                applySection(state, out, name, row.value, { isForced: row.force === true, source: 'deferred', rev: Number(row.rev) || state.appliedRev, at, context });
+            }
+            mergeEdited(state, new Set(out.forced));
+            const rejected = out.rejected.map((r) => r.name);
+            // Conflicts of a deferred section are added to the current list (the hub sees them in the next beat).
+            state.conflicts = [...new Set([...state.conflicts, ...out.conflicts])];
+            state.history = [...state.history, { rev: state.appliedRev, source: 'deferred', at, applied: out.applied, stored: out.stored, conflicts: out.conflicts, forced: out.forced, rejected, skipped: [], deferred: out.deferred }];
+            writeState(state);
+            if (out.applied.length || out.conflicts.length)
+                events.emit('settings.applied', { rev: state.appliedRev, source: 'deferred', applied: out.applied, stored: out.stored, conflicts: out.conflicts, forced: out.forced, rejected, deferred: out.deferred });
+            return { applied: out.applied, conflicts: out.conflicts, rejected, waiting: Object.keys(state.deferred).sort() };
+        });
     }
 
     /** Heartbeat fields. */
     function report() {
         const state = readState();
-        return { settingsRevApplied: state.appliedRev, settingsConflicts: [...state.conflicts] };
+        return { settingsRevApplied: state.appliedRev, settingsConflicts: [...state.conflicts], settingsDeferred: Object.keys(state.deferred).sort() };
     }
 
-    return { registerSection, stampEdited, applySpec, locked, readState, report, sections: () => [...handlers.keys()] };
+    return { registerSection, stampEdited, applySpec, applyDeferred, locked, readState, report, sections: () => [...handlers.keys()] };
+}
+
+/**
+ * The 2.3.0 migration for a site that existed before: an edit time for each shop settings section
+ * (seller, tax, shipping, checkout, orders, bookings) whose stored value differs from the defaults.
+ * Before 2.3.0 only the owner wrote cms/shop/settings.json, so such a value is the owner's, and the
+ * first settings spec reports a conflict there instead of overwriting it. Nothing is done when the
+ * settings spec has already applied a revision here (its own writes cannot be told apart). Existing
+ * stamps are kept, so running it again changes nothing (the router also runs it at every start,
+ * before any spec, in case another process still holds the migration lock). Returns { changed, sections }.
+ */
+export function stampOwnerShopEdits(dataPath, { now = Date.now(), lock = {} } = {}) {
+    const raw = readJson(join(String(dataPath || ''), 'cms', 'shop', 'settings.json'), null);
+    if (!isPlainObject(raw))
+        return { changed: 0, sections: [] };
+    const stored = normalizeShopSettings(raw);
+    const defaults = normalizeShopSettings({});
+    const changedSections = Object.entries(SHOP_SETTINGS_SECTIONS)
+        .filter(([key]) => JSON.stringify(stored[key]) !== JSON.stringify(defaults[key]))
+        .map(([, section]) => section);
+    if (!changedSections.length)
+        return { changed: 0, sections: [] };
+    const spec = createSettingsSpec({ dataPath, clock: () => new Date(now).getTime(), lock });
+    const missingIn = (state) => (state.appliedRev > 0 || state.history.length ? null : changedSections.filter((section) => !state.editedAt[section]));
+    const first = missingIn(spec.readState());
+    if (!first?.length)
+        return { changed: 0, sections: [], ...(first ? {} : { skipped: 'spec-applied' }) };
+    return spec.locked(() => {
+        const missing = missingIn(spec.readState());
+        if (!missing)
+            return { changed: 0, sections: [], skipped: 'spec-applied' };
+        if (missing.length)
+            spec.stampEdited(missing, { at: new Date(now).getTime() });
+        return { changed: missing.length, sections: missing };
+    });
 }
 
 /** Site-settings store for the sections without a store of their own. */
@@ -280,8 +391,9 @@ export function createSiteSettings(dataPath) {
 
 /**
  * The built-in section handlers: the shop sections go to the shop settings (merged per section,
- * as the admin saves them), the others to site-settings.json. Custom fields, content types,
- * content seeds and blog categories wait for their own stores (left out, reported as skipped).
+ * as the admin saves them), the others to site-settings.json (store-only: reported as stored and
+ * kept as deferred). Custom fields, content types, content seeds and blog categories wait for
+ * their own stores (skipped and kept as deferred, applied by applyDeferred once a store exists).
  */
 export function registerBuiltInSections(settingsSpec, { shopDb, siteSettings }) {
     for (const [key, section] of Object.entries(SHOP_SETTINGS_SECTIONS)) {
@@ -293,7 +405,9 @@ export function registerBuiltInSections(settingsSpec, { shopDb, siteSettings }) 
         });
     }
     for (const section of SITE_SETTINGS_SECTIONS) {
+        // Nothing reads these yet: they are kept (reported as stored and deferred) for the version that adds their store.
         settingsSpec.registerSection(section, {
+            storeOnly: true,
             apply: (value) => siteSettings.write(section, value),
             read: () => siteSettings.read()[section],
         });

@@ -34,7 +34,9 @@ test('settings spec: rev 1 applies every section; a section the owner edited is 
     const { spec, shopDb, siteSettings } = setup(root);
     const first = spec.applySpec({ rev: 1, sections: { 'shop.seller': { legalName: 'Eksempel AS', orgNumber: '999999999' }, 'shop.shipping': zones(79), general: { siteName: 'Eksempel', currency: 'NOK' }, social: { instagram: 'https://instagram.com/eksempel' } } }, { source: 'hub' });
     assert.equal(first.status, 'applied');
-    assert.deepEqual(first.applied.sort(), ['general', 'shop.seller', 'shop.shipping', 'social']);
+    assert.deepEqual(first.applied.sort(), ['shop.seller', 'shop.shipping']);
+    assert.deepEqual(first.stored.sort(), ['general', 'social'], 'sections nothing reads yet are stored, not applied');
+    assert.deepEqual(first.deferred.sort(), ['general', 'social']);
     assert.equal(shopDb.getSettings().seller.legalName, 'Eksempel AS');
     assert.equal(shopDb.getSettings().shipping.zones[0].methods[0].price, 79);
     assert.equal(siteSettings.read().general.siteName, 'Eksempel');
@@ -44,7 +46,7 @@ test('settings spec: rev 1 applies every section; a section the owner edited is 
     assert.deepEqual(second.conflicts, ['shop.shipping']);
     assert.equal(shopDb.getSettings().shipping.zones[0].methods[0].price, 79, 'the owner value stays');
     assert.equal(shopDb.getSettings().seller.legalName, 'Eksempel Drift AS', 'other sections still apply');
-    assert.deepEqual(spec.report(), { settingsRevApplied: 2, settingsConflicts: ['shop.shipping'] });
+    assert.deepEqual(spec.report(), { settingsRevApplied: 2, settingsConflicts: ['shop.shipping'], settingsDeferred: ['general', 'social'] });
     const third = spec.applySpec({ rev: 3, sections: { 'shop.shipping': zones(99) }, force: ['shop.shipping'] }, { source: 'hub' });
     assert.deepEqual(third.forced, ['shop.shipping']);
     assert.equal(shopDb.getSettings().shipping.zones[0].methods[0].price, 99);
@@ -259,4 +261,154 @@ test('settings spec HTTP: the shop settings save and its stamp run inside one ho
     assert.deepEqual(calls, [{ section: ['shop.shipping'], inside: true }]);
     assert.ok(cms.settingsSpec.readState().editedAt['shop.shipping']);
   });
+});
+
+test('settings spec: on a site from before this version, shop settings the owner changed survive the first spec and are reported as conflicts', async () => {
+  const { runBootMigrations, readMigrationsLedger } = await import('../server/migrations.js');
+  const withMigration = tempData();
+  const without = tempData();
+  try {
+    for (const root of [withMigration, without]) {
+      // Before 2.3.0 only the owner's admin saves wrote cms/shop/settings.json (the whole normalized object).
+      createShopDb(root).saveSettings({ shipping: zones(55) });
+    }
+    runBootMigrations({ dataPath: withMigration, version: '2.3.0', log: quiet, now: Date.parse('2026-11-01T10:00:00Z') });
+    const entry = readMigrationsLedger(withMigration).applied['2.3.0-settings-owner-edits'];
+    assert.equal(entry.status, 'ok');
+    assert.equal(entry.changed, 1, 'only shipping differs from the defaults');
+    const rev1 = { rev: 1, sections: { 'shop.shipping': zones(99), 'shop.seller': { legalName: 'Fra Asoldi AS' } } };
+    const kept = setup(withMigration);
+    const result = kept.spec.applySpec(rev1, { source: 'hub' });
+    assert.deepEqual(result.conflicts, ['shop.shipping']);
+    assert.deepEqual(result.applied, ['shop.seller'], 'a section left at its defaults still applies');
+    assert.equal(kept.shopDb.getSettings().shipping.zones[0].methods[0].price, 55, 'the owner shipping price stays');
+    assert.deepEqual(kept.spec.report().settingsConflicts, ['shop.shipping']);
+    // Negative control: without the migration the same spec overwrites the owner's price.
+    const lost = setup(without);
+    assert.deepEqual(lost.spec.applySpec(rev1, { source: 'hub' }).conflicts, []);
+    assert.equal(lost.shopDb.getSettings().shipping.zones[0].methods[0].price, 99);
+  } finally {
+    rmSync(withMigration, { recursive: true, force: true });
+    rmSync(without, { recursive: true, force: true });
+  }
+});
+
+test('stampOwnerShopEdits: nothing for default settings or after a spec applied; existing stamps are kept and a second run changes nothing', async () => {
+  const { stampOwnerShopEdits } = await import('../server/settings-spec.js');
+  const roots = [tempData(), tempData(), tempData()];
+  try {
+    const [defaults, applied, stamped] = roots;
+    assert.deepEqual(stampOwnerShopEdits(defaults), { changed: 0, sections: [] }, 'no settings file');
+    createShopDb(defaults).saveSettings({});
+    assert.equal(stampOwnerShopEdits(defaults).changed, 0, 'a saved file with the defaults stamps nothing');
+    assert.equal(existsSync(settingsSpecPath(defaults)), false, 'and writes nothing');
+    // The spec applied first: its own writes cannot be told from the owner's, so nothing is stamped.
+    setup(applied).spec.applySpec({ rev: 1, sections: { 'shop.shipping': zones(70) } }, { source: 'seed' });
+    assert.equal(stampOwnerShopEdits(applied).skipped, 'spec-applied');
+    assert.equal(setup(applied).spec.readState().editedAt['shop.shipping'], undefined);
+    // An existing stamp keeps its time; a second run adds nothing.
+    createShopDb(stamped).saveSettings({ shipping: zones(55), seller: { legalName: 'Eier AS' } });
+    const spec = setup(stamped).spec;
+    spec.stampEdited('shop.shipping', { at: Date.parse('2026-10-01T00:00:00Z') });
+    const first = stampOwnerShopEdits(stamped, { now: Date.parse('2026-11-01T10:00:00Z') });
+    assert.deepEqual(first, { changed: 1, sections: ['shop.seller'] });
+    const state = spec.readState();
+    assert.equal(state.editedAt['shop.shipping'], '2026-10-01T00:00:00.000Z');
+    assert.equal(state.editedAt['shop.seller'], '2026-11-01T10:00:00.000Z');
+    assert.equal(stampOwnerShopEdits(stamped).changed, 0);
+  } finally {
+    for (const root of roots) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('settings spec HTTP: an existing shop keeps its owner shipping when the hub sends the first spec at the first start of this version', async () => {
+  const { bootCms, fakeHub } = await import('./_cms-boot.js');
+  const root = tempData();
+  createShopDb(root).saveSettings({ shipping: zones(55) });
+  const hub = await fakeHub({ siteKey: 'owner-site', config: { name: 'Butikk', features: { users: true, ecommerce: true }, pendingSettings: { rev: 1, sections: { 'shop.shipping': zones(99), 'shop.seller': { legalName: 'Fra Asoldi AS' } } } } });
+  const cms = await bootCms({ dataPath: root, hubUrl: hub.url, siteKey: 'owner-site', adminSecret: 'test-secret' });
+  try {
+    assert.equal((await fetch(`${cms.base}/config`)).status, 200);
+    const settings = createShopDb(root).getSettings();
+    assert.equal(settings.shipping.zones[0].methods[0].price, 55, 'the owner shipping price stays');
+    assert.equal(settings.seller.legalName, 'Fra Asoldi AS');
+    const state = JSON.parse(readFileSync(settingsSpecPath(root), 'utf8'));
+    assert.equal(state.appliedRev, 1);
+    assert.deepEqual(state.conflicts, ['shop.shipping']);
+  } finally {
+    await cms.close();
+    await hub.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('settings spec: sections nothing reads yet are kept and applied once a later version registers their store', () => {
+  const root = tempData();
+  try {
+    const fields = [{ key: 'farge', label: 'Farge', type: 'text' }];
+    const { spec, siteSettings } = setup(root);
+    const first = spec.applySpec({ rev: 1, sections: { customFields: fields, general: { siteName: 'Eksempel', currency: 'NOK' }, 'shop.seller': { legalName: 'Eksempel AS' } } }, { source: 'hub' });
+    assert.deepEqual(first.applied, ['shop.seller']);
+    assert.deepEqual(first.stored, ['general'], 'site-settings.json only keeps it');
+    assert.deepEqual(first.skipped, [{ name: 'customFields', reason: 'no-store' }]);
+    assert.deepEqual(first.deferred.sort(), ['customFields', 'general']);
+    assert.equal(siteSettings.read().general.siteName, 'Eksempel');
+    let state = spec.readState();
+    assert.deepEqual(state.deferred.customFields.value, fields);
+    assert.equal(state.deferred.customFields.rev, 1);
+    assert.deepEqual(state.history.at(-1).stored, ['general']);
+    assert.deepEqual(spec.report().settingsDeferred, ['customFields', 'general']);
+    assert.deepEqual(spec.applyDeferred(), { applied: [], conflicts: [], rejected: [], waiting: ['customFields', 'general'] }, 'nothing to do while no store exists');
+    // A later version: custom fields and general settings have stores of their own.
+    const later = createSettingsSpec({ dataPath: root, registry: featureRegistry(), log: quiet });
+    registerBuiltInSections(later, { shopDb: createShopDb(root), siteSettings });
+    const received = [];
+    later.registerSection('customFields', { apply: (value) => received.push(['customFields', value]) });
+    later.registerSection('general', { apply: (value) => received.push(['general', value]) });
+    const replay = later.applyDeferred();
+    assert.deepEqual(replay.applied.sort(), ['customFields', 'general']);
+    assert.deepEqual(replay.waiting, []);
+    assert.deepEqual(received.find(([name]) => name === 'customFields')[1], fields, 'the kept value reaches the new store');
+    state = later.readState();
+    assert.deepEqual(state.deferred, {});
+    assert.equal(state.history.at(-1).source, 'deferred');
+    assert.equal(state.appliedRev, 1, 'the applied revision does not change');
+    assert.deepEqual(later.applyDeferred().applied, [], 'a second run applies nothing');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('settings spec: a kept section follows the edit map when it is applied later, and a newer revision replaces or clears it', () => {
+  const root = tempData();
+  try {
+    const { spec } = setup(root);
+    spec.applySpec({ rev: 1, sections: { customFields: [{ key: 'a', label: 'A', type: 'text' }], blog: { categories: ['Nytt'] } } }, { source: 'hub' });
+    spec.applySpec({ rev: 2, sections: { customFields: [{ key: 'b', label: 'B', type: 'text' }], blog: null } }, { source: 'hub' });
+    let state = spec.readState();
+    assert.deepEqual(state.deferred.customFields.value, [{ key: 'b', label: 'B', type: 'text' }], 'the newer revision replaces the kept value');
+    assert.equal(state.deferred.customFields.rev, 2);
+    assert.equal(state.deferred.blog, undefined, 'a removed section is no longer kept');
+    // The owner edits custom fields in the version that adds their store, before the kept value is applied.
+    const later = createSettingsSpec({ dataPath: root, registry: featureRegistry(), log: quiet });
+    const received = [];
+    later.registerSection('customFields', { apply: (value) => received.push(value) });
+    later.stampEdited('customFields');
+    const replay = later.applyDeferred();
+    assert.deepEqual(replay.conflicts, ['customFields']);
+    assert.deepEqual(received, [], 'the owner edit wins');
+    state = later.readState();
+    assert.deepEqual(state.deferred, {}, 'the row is settled');
+    assert.ok(state.conflicts.includes('customFields'), 'the heartbeat reports the conflict');
+    // A forced section is applied even over an owner edit.
+    spec.applySpec({ rev: 3, sections: { blog: { categories: ['Tvunget'] } }, force: ['blog'] }, { source: 'hub' });
+    const forcedLater = createSettingsSpec({ dataPath: root, registry: featureRegistry(), log: quiet });
+    const blog = [];
+    forcedLater.registerSection('blog', { apply: (value) => blog.push(value) });
+    forcedLater.stampEdited('blog');
+    assert.deepEqual(forcedLater.applyDeferred().applied, ['blog']);
+    assert.deepEqual(blog, [{ categories: ['Tvunget'] }]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
