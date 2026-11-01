@@ -6,7 +6,7 @@ import path from 'node:path';
 import express from 'express';
 import './_admin.js';
 import createCmsRoutes from '../server/routes.js';
-import { createHubConfig, devHubConfigPath, hubConfigPath } from '../server/hub-config.js';
+import { createHubConfig, devHubConfigPath, hubConfigPath, hubConfigSiteTag, HUB_NOT_FOUND_DROP_MS } from '../server/hub-config.js';
 import { listen } from './_cms-boot.js';
 
 const SITE_KEY = 'cache-site';
@@ -33,14 +33,66 @@ async function stubHub(answer = { name: 'Kafe', features: { users: true, ecommer
   return { state, url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((r) => server.close(r)) };
 }
 
-/** A CMS with an injected clock (the test moves `clock.now`). */
-async function bootWithClock({ dataPath, hubUrl, clock, localMode = false }) {
+/** A CMS with an injected clock (the test moves `clock.now`). `options` go to createCmsRoutes. */
+async function bootWithClock({ dataPath, hubUrl, clock, localMode = false, options = {} }) {
   const app = express();
   app.use(express.json());
-  app.use('/api/cms', createCmsRoutes({ dataPath, hubUrl, siteKey: SITE_KEY, adminSecret: 'test-secret', hubEnroll: false, clock: () => clock.now, localMode }));
+  const router = createCmsRoutes({ dataPath, hubUrl, siteKey: SITE_KEY, adminSecret: 'test-secret', hubEnroll: false, clock: () => clock.now, localMode, ...options });
+  app.use('/api/cms', router);
   const server = await listen(app);
   const base = `http://127.0.0.1:${server.address().port}/api/cms`;
-  return { base, close: () => new Promise((r) => server.close(r)) };
+  return {
+    base,
+    router,
+    close: () => {
+      router.cms.scheduler.stop();
+      server.closeAllConnections?.();
+      return new Promise((r) => server.close(r));
+    },
+  };
+}
+
+/** A saved answer as the cache writes it for SITE_KEY at `hubUrl`. */
+function writeSaved(root, hubUrl, config, extra = {}) {
+  mkdirSync(path.dirname(hubConfigPath(root)), { recursive: true });
+  writeFileSync(hubConfigPath(root), JSON.stringify({ v: 1, site: hubConfigSiteTag(hubUrl, SITE_KEY), savedAt: '2026-10-31T10:00:00.000Z', config, ...extra }));
+}
+
+async function waitFor(fn, ms = 20_000) {
+  const until = Date.now() + ms;
+  for (;;) {
+    const value = fn();
+    if (value) return value;
+    if (Date.now() > until) throw new Error('timed out waiting');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+function signIn(base, username, password) {
+  return fetch(`${base}/admin/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }) }).then((r) => r.status);
+}
+
+/**
+ * A stub hub for the client admin password: site-config carries `pending` as pendingAdmin; a heartbeat with
+ * adminApplied true marks it synced (pending = null) as the hub does, when `beatStatus` is 200.
+ */
+async function adminHub() {
+  const state = { pending: null, beats: [], configStatus: 200, beatStatus: 200 };
+  const app = express();
+  app.use(express.json());
+  app.get('/api/hub/site-config', (req, res) => {
+    if (req.get('x-site-key') !== SITE_KEY) return res.status(404).json({ message: 'Site not found' });
+    if (state.configStatus !== 200) return res.status(state.configStatus).json({ message: 'down' });
+    return res.json({ name: 'Kafe', features: { users: true }, ...(state.pending ? { pendingAdmin: state.pending } : {}) });
+  });
+  app.post('/api/hub/heartbeat', (req, res) => {
+    state.beats.push(req.body);
+    if (state.beatStatus !== 200) return res.status(state.beatStatus).json({ message: 'down' });
+    if (req.body?.adminApplied === true) state.pending = null;
+    return res.json({ ok: true });
+  });
+  const server = await listen(app);
+  return { state, url: `http://127.0.0.1:${server.address().port}`, close: () => { server.closeAllConnections?.(); return new Promise((r) => server.close(r)); } };
 }
 
 const fallback = () => ({ features: { users: true, ecommerce: false }, name: 'Site', fallback: true });
@@ -266,41 +318,44 @@ test('hub config: the client admin password from the hub is applied through the 
 });
 
 test('hub config: a hub that never answers does not hold up the first requests after a restart, with or without a saved answer', async () => {
-  // site-config requests are taken and never answered (the CMS gives up after its 10 s timeout).
+  // site-config requests are taken and never answered, and the CMS waits up to 120 s for one. The check is
+  // structural, not a stopwatch: each answer must come while no hub fetch has settled yet (no answer and no
+  // error recorded), so it cannot have waited for the hub however slow the machine is. A request that did
+  // wait would hang, and the 60 s client limit turns that into a failure.
   let asked = 0;
+  const open = new Set();
   const app = express();
-  app.get('/api/hub/site-config', () => {
+  app.get('/api/hub/site-config', (_req, res) => {
     asked += 1;
+    open.add(res);
+    res.on('close', () => open.delete(res));
   });
   app.post('/api/hub/heartbeat', (_req, res) => res.json({ ok: true }));
   const server = await listen(app);
   const hubUrl = `http://127.0.0.1:${server.address().port}`;
   const savedAnswer = { name: 'Kafe', features: { users: true, ecommerce: true }, ecommerceCatalogType: 'menu', featureEnforcement: 'log' };
-  // The CMS waits up to 10 s for the hub; well under that means nothing waited for it (about 0.1 s on an idle machine).
-  const bound = 4000;
+  const unsettled = (cms) => {
+    const status = cms.router.cms.hubConfig.status();
+    return status.lastError === null && status.source !== 'hub';
+  };
   try {
     for (const withSaved of [true, false]) {
       const root = tempData();
-      if (withSaved) {
-        mkdirSync(path.dirname(hubConfigPath(root)), { recursive: true });
-        writeFileSync(hubConfigPath(root), JSON.stringify({ v: 1, savedAt: '2026-10-31T10:00:00.000Z', config: savedAnswer }));
-      }
+      if (withSaved) writeSaved(root, hubUrl, savedAnswer);
       const clock = { now: Date.parse('2026-11-01T10:00:00Z') };
-      const cms = await bootWithClock({ dataPath: root, hubUrl, clock });
+      const cms = await bootWithClock({ dataPath: root, hubUrl, clock, options: { hubTimeoutMs: 120_000, bootDelayMs: 3_600_000 } });
       try {
-        const started = Date.now();
-        const cart = await fetch(`${cms.base}/cart.json`);
-        const cartMs = Date.now() - started;
+        const cart = await fetch(`${cms.base}/cart.json`, { signal: AbortSignal.timeout(60_000) });
         assert.equal(cart.status, 200);
-        assert.ok(cartMs < bound, `the cart answered in ${cartMs} ms (${withSaved ? 'saved answer' : 'nothing saved'})`);
+        assert.ok(unsettled(cms), `the cart answered before any hub fetch settled (${withSaved ? 'saved answer' : 'nothing saved'})`);
         if (withSaved) {
-          const t = Date.now();
-          const catalog = await fetch(`${cms.base}/catalog`);
-          const catalogMs = Date.now() - t;
+          const catalog = await fetch(`${cms.base}/catalog`, { signal: AbortSignal.timeout(60_000) });
           assert.equal(catalog.status, 200, 'the saved answer enables the shop while the hub is silent');
-          assert.ok(catalogMs < bound, `the catalog answered in ${catalogMs} ms from the saved answer`);
-          assert.ok(asked >= 1, 'a background fetch was started');
+          assert.ok(unsettled(cms), 'the catalog answered from the saved answer before any hub fetch settled');
+          assert.equal(cms.router.cms.hubConfig.status().source, 'lkg');
         }
+        await waitFor(() => asked >= 1 && open.size >= 1);
+        assert.ok(unsettled(cms), 'the hub fetch was still open after the answers');
       } finally {
         server.closeAllConnections();
         await cms.close();
@@ -313,6 +368,165 @@ test('hub config: a hub that never answers does not hold up the first requests a
   }
 });
 
+test('hub config: a scheduled heartbeat inside the cache time never reports a newer client admin password as applied', async () => {
+  const bcrypt = (await import('bcryptjs')).default;
+  const hub = await adminHub();
+  const root = tempData();
+  const clock = { now: Date.parse('2026-11-01T10:00:00Z') };
+  const cms = await bootWithClock({ dataPath: root, hubUrl: hub.url, clock, options: { bootDelayMs: 3_600_000 } });
+  try {
+    // The scheduler's first run (with its heartbeat) happens now, so no request below starts one.
+    await cms.router.cms.scheduler.tick();
+    hub.state.pending = { username: 'eier', passwordHash: bcrypt.hashSync('forste-kode-123', 4) };
+    assert.equal((await fetch(`${cms.base}/config`)).status, 200);
+    await waitFor(() => hub.state.pending === null);
+    assert.equal(await signIn(cms.base, 'eier', 'forste-kode-123'), 200, 'the first password is applied');
+    // Within the 60 s cache the superadmin sets a second password; then the scheduled beat goes out.
+    hub.state.pending = { username: 'eier', passwordHash: bcrypt.hashSync('andre-kode-456', 4) };
+    await cms.router.cms.sendHeartbeat();
+    // The beat fetched the hub's answer first, so it applied the second password before it reported it.
+    assert.equal(hub.state.beats.at(-1).adminApplied, true);
+    assert.equal(hub.state.pending, null, 'the hub marked the second password as synced');
+    assert.equal(await signIn(cms.base, 'eier', 'andre-kode-456'), 200, 'the password the hub marked as synced works');
+    assert.equal(await signIn(cms.base, 'eier', 'forste-kode-123'), 401, 'the first password no longer works');
+  } finally {
+    await cms.close();
+    await hub.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('hub config: a heartbeat after a failed hub fetch never reports a client admin password as applied', async () => {
+  const bcrypt = (await import('bcryptjs')).default;
+  const hub = await adminHub();
+  const root = tempData();
+  const clock = { now: Date.parse('2026-11-01T10:00:00Z') };
+  const cms = await bootWithClock({ dataPath: root, hubUrl: hub.url, clock, options: { bootDelayMs: 3_600_000 } });
+  try {
+    await cms.router.cms.scheduler.tick();
+    // The first password is applied, but the beat that reports it does not reach the hub.
+    hub.state.beatStatus = 503;
+    hub.state.pending = { username: 'eier', passwordHash: bcrypt.hashSync('forste-kode-123', 4) };
+    await fetch(`${cms.base}/config`);
+    await waitFor(() => hub.state.beats.some((b) => b.adminApplied === true));
+    assert.equal(await signIn(cms.base, 'eier', 'forste-kode-123'), 200);
+    // Now site-config fails, the superadmin sets a second password and the heartbeat endpoint works again.
+    hub.state.configStatus = 500;
+    hub.state.beatStatus = 200;
+    const second = { username: 'eier', passwordHash: bcrypt.hashSync('andre-kode-456', 4) };
+    hub.state.pending = second;
+    const before = hub.state.beats.length;
+    await cms.router.cms.sendHeartbeat();
+    assert.equal(hub.state.beats.length, before + 1);
+    assert.equal(hub.state.beats.at(-1).adminApplied, false, 'a cached answer after a failed fetch never claims the password');
+    assert.equal(hub.state.pending, second, 'the second password stays pending on the hub');
+    // Once site-config answers again, the second password arrives and works.
+    hub.state.configStatus = 200;
+    await fetch(`${cms.base}/config`);
+    await waitFor(() => hub.state.pending === null);
+    assert.equal(await signIn(cms.base, 'eier', 'andre-kode-456'), 200);
+    assert.equal(await signIn(cms.base, 'eier', 'forste-kode-123'), 401);
+  } finally {
+    await cms.close();
+    await hub.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('createHubConfig: a saved answer written for another site key or hub address is not used', async () => {
+  const root = tempData();
+  const clock = { now: Date.parse('2026-11-01T10:00:00Z') };
+  const offline = async () => { throw new Error('offline'); };
+  const warnings = [];
+  const log = { warn: (line) => warnings.push(line) };
+  try {
+    writeSaved(root, 'http://hub.test', { name: 'Saved', features: { users: true, ecommerce: true } });
+    const same = createHubConfig({ hubUrl: 'http://hub.test/', siteKey: SITE_KEY, dataPath: root, fetchImpl: offline, fallback, clock: () => clock.now, log });
+    assert.equal((await same.get()).name, 'Saved', 'the same site and hub (a trailing slash does not matter) use it');
+    const otherKey = createHubConfig({ hubUrl: 'http://hub.test', siteKey: 'another-site', dataPath: root, fetchImpl: offline, fallback, clock: () => clock.now, log });
+    assert.equal(otherKey.peek(), null, 'another site key does not see it');
+    assert.equal((await otherKey.get()).fallback, true);
+    const otherHub = createHubConfig({ hubUrl: 'http://other-hub.test', siteKey: SITE_KEY, dataPath: root, fetchImpl: offline, fallback, clock: () => clock.now, log });
+    assert.equal((await otherHub.get()).fallback, true, 'another hub address does not see it');
+    assert.ok(warnings.some((w) => w.includes('another site or hub')), 'a warning says why');
+    assert.equal(readFileSync(hubConfigPath(root), 'utf8').includes(SITE_KEY), false, 'the site key itself is never written');
+    // A file without the tag (written by hand or by an earlier build) is not used either.
+    writeFileSync(hubConfigPath(root), JSON.stringify({ v: 1, savedAt: '2026-10-31T10:00:00.000Z', config: { name: 'Untagged' } }));
+    const untagged = createHubConfig({ hubUrl: 'http://hub.test', siteKey: SITE_KEY, dataPath: root, fetchImpl: offline, fallback, clock: () => clock.now, log });
+    assert.equal((await untagged.get()).fallback, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('createHubConfig: a hub that answers 404 keeps the saved answer for 7 days, also across a restart, then drops it', async () => {
+  const root = tempData();
+  const clock = { now: Date.parse('2026-11-01T10:00:00Z') };
+  let mode = 'ok';
+  const fetchImpl = async () => (mode === 'ok'
+    ? new Response(JSON.stringify({ name: 'Shop', features: { users: true, ecommerce: true } }), { status: 200 })
+    : mode === '404'
+      ? new Response(JSON.stringify({ message: 'Site not found' }), { status: 404 })
+      : new Response(JSON.stringify({ message: 'down' }), { status: 500 }));
+  const make = () => createHubConfig({ hubUrl: 'http://hub.test', siteKey: SITE_KEY, dataPath: root, fetchImpl, fallback, clock: () => clock.now, log: { warn() {} } });
+  const DAY = 24 * HOUR;
+  try {
+    let cfg = make();
+    assert.equal((await cfg.get()).features.ecommerce, true);
+    mode = '404';
+    clock.now += MINUTE * 2;
+    assert.equal((await cfg.get({ fresh: true })).features.ecommerce, true, 'the first 404 keeps the saved answer');
+    const since = cfg.status().notFoundSince;
+    assert.ok(since);
+    assert.equal(JSON.parse(readFileSync(hubConfigPath(root), 'utf8')).notFoundSince, since, 'the start of the 404 period is saved');
+    clock.now += 3 * DAY;
+    cfg = make(); // a restart keeps counting from the first 404
+    assert.equal((await cfg.get()).features.ecommerce, true, 'after a restart on day 3 the saved answer still serves');
+    await cfg.get({ fresh: true });
+    assert.equal(cfg.status().notFoundSince, since);
+    clock.now += 4 * DAY - MINUTE;
+    assert.equal((await cfg.get({ fresh: true })).features.ecommerce, true, 'just under 7 days: still kept');
+    clock.now += 2 * MINUTE;
+    const dropped = await cfg.get({ fresh: true });
+    assert.equal(dropped.fallback, true, 'after 7 days of 404 the fallback applies');
+    assert.equal(existsSync(hubConfigPath(root)), false, 'the saved answer is dropped');
+    assert.equal(make().peek(), null, 'a restart has nothing saved to serve');
+    // A good answer starts over.
+    mode = 'ok';
+    clock.now += HOUR;
+    assert.equal((await cfg.get({ fresh: true })).features.ecommerce, true);
+    assert.equal(cfg.status().notFoundSince, null);
+    assert.equal(JSON.parse(readFileSync(hubConfigPath(root), 'utf8')).notFoundSince, undefined);
+    assert.equal(HUB_NOT_FOUND_DROP_MS, 7 * DAY);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('createHubConfig: other hub failures never drop the saved answer, even for a year (negative control)', async () => {
+  const root = tempData();
+  const clock = { now: Date.parse('2026-11-01T10:00:00Z') };
+  let mode = 'ok';
+  const fetchImpl = async () => {
+    if (mode === 'ok') return new Response(JSON.stringify({ name: 'Shop', features: { users: true, ecommerce: true } }), { status: 200 });
+    if (mode === 'offline') throw new Error('fetch failed');
+    return new Response('{}', { status: 503 });
+  };
+  try {
+    const cfg = createHubConfig({ hubUrl: 'http://hub.test', siteKey: SITE_KEY, dataPath: root, fetchImpl, fallback, clock: () => clock.now, log: { warn() {} } });
+    await cfg.get();
+    for (const [i, failure] of ['503', 'offline', '503', 'offline'].entries()) {
+      mode = failure;
+      clock.now += 100 * 24 * HOUR;
+      assert.equal((await cfg.get({ fresh: true })).features.ecommerce, true, `kept after ${(i + 1) * 100} days of ${failure}`);
+      assert.equal(cfg.status().notFoundSince, null);
+    }
+    assert.ok(existsSync(hubConfigPath(root)));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('hub config: peek() never waits; it loads the saved answer, else gives null for a linked site', async () => {
   const root = tempData();
   try {
@@ -321,8 +535,7 @@ test('hub config: peek() never waits; it loads the saved answer, else gives null
     const never = () => { fetches += 1; return new Promise(() => {}); };
     const cfg = createHubConfig({ hubUrl: 'http://hub.test', siteKey: SITE_KEY, dataPath: root, fetchImpl: never, fallback, clock: () => clock.now, log: { warn() {} } });
     assert.equal(cfg.peek(), null, 'nothing saved and no answer yet');
-    mkdirSync(path.dirname(hubConfigPath(root)), { recursive: true });
-    writeFileSync(hubConfigPath(root), JSON.stringify({ v: 1, savedAt: '2026-10-31T10:00:00.000Z', config: { name: 'Saved', features: { users: true } } }));
+    writeSaved(root, 'http://hub.test', { name: 'Saved', features: { users: true } });
     assert.equal(cfg.peek().name, 'Saved');
     assert.equal(cfg.status().stale, true);
     assert.equal(fetches, 0, 'peek asks nobody');

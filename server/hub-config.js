@@ -11,6 +11,12 @@
  *    {dataPath}/cms/private/state/hub-config.json, without the one-shot fields (pendingAdmin,
  *    pendingSettings, clientAdmin). When the hub fails, the last good answer is served and marked
  *    stale, also after a restart. `fallback()` is used only when there is no last good answer.
+ *  - The saved answer carries a tag of the hub origin and site key (a hash, not the key); a file
+ *    written for another site or hub is ignored, so a reused data folder never serves it.
+ *  - A reachable hub that answers 404 (the site is no longer on the hub) keeps the saved answer
+ *    in use for `notFoundDropMs` (7 days) from the first 404; then the saved answer is dropped and
+ *    the fallback is served. A good answer ends the 404 period. Its start is kept in the saved
+ *    file, so a restart does not reset it. Other failures never drop the saved answer.
  *  - A failed fetch is retried at most once per `ttlMs`, so a hub that is down is not asked on
  *    every request.
  *  - Local source: {dataPath}/cms/dev-hub-config.json stands in for the hub only when there is no
@@ -20,12 +26,15 @@
  *    before it is served. `raw` still has the one-shot fields; `changed` says whether the answer
  *    differs from the last one. A failing listener is logged and never stops the answer.
  */
-import { existsSync, readFileSync, statSync } from 'fs';
+import { existsSync, readFileSync, rmSync, statSync } from 'fs';
+import { createHash } from 'crypto';
 import { join } from 'path';
 import { writeJsonAtomic } from './atomic-write.js';
 
 export const HUB_CONFIG_TTL_MS = 60_000;
 const FETCH_TIMEOUT_MS = 10_000;
+/** How long a reachable hub may answer 404 before the saved answer is dropped. */
+export const HUB_NOT_FOUND_DROP_MS = 7 * 24 * 60 * 60 * 1000;
 const LKG_VERSION = 1;
 /** Fields of a hub answer that are acted on once and never written to disk. */
 export const ONE_SHOT_FIELDS = Object.freeze(['pendingAdmin', 'pendingSettings', 'clientAdmin']);
@@ -33,6 +42,16 @@ export const ONE_SHOT_FIELDS = Object.freeze(['pendingAdmin', 'pendingSettings',
 /** {dataPath}/cms/private/state/hub-config.json: the last good hub answer. */
 export function hubConfigPath(dataPath) {
     return join(String(dataPath || ''), 'cms', 'private', 'state', 'hub-config.json');
+}
+
+/** The tag of a hub origin and site key kept with the saved answer (a hash; the key itself is never written). */
+export function hubConfigSiteTag(hubUrl, siteKey) {
+    let origin = String(hubUrl || '').replace(/\/$/, '');
+    try {
+        origin = new URL(origin).origin;
+    }
+    catch { /* not a URL: the text as it is */ }
+    return createHash('sha256').update(`${origin}\n${String(siteKey || '')}`).digest('hex').slice(0, 24);
 }
 
 /** {dataPath}/cms/dev-hub-config.json: the local stand-in for the hub (local mode only). */
@@ -68,10 +87,11 @@ function stableKey(value) {
  * `fallback()` gives the config without any hub answer. `clock` and `fetchImpl` are for tests.
  * Returns { get, peek, refresh, onChange, status, current, linked }.
  */
-export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_TTL_MS, localMode = false, fetchImpl = fetch, fallback = () => ({}), prepare = (raw) => raw, clock = () => Date.now(), log = console, timeoutMs = FETCH_TIMEOUT_MS } = {}) {
+export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_TTL_MS, localMode = false, fetchImpl = fetch, fallback = () => ({}), prepare = (raw) => raw, clock = () => Date.now(), log = console, timeoutMs = FETCH_TIMEOUT_MS, notFoundDropMs = HUB_NOT_FOUND_DROP_MS } = {}) {
     const linked = Boolean(hubUrl && siteKey);
     const base = String(hubUrl || '').replace(/\/$/, '');
     const lkgFile = hubConfigPath(dataPath);
+    const siteTag = hubConfigSiteTag(base, siteKey);
     const devFile = devHubConfigPath(dataPath);
     const listeners = [];
     /** { config, at, source: 'hub'|'lkg'|'local', stale, key, savedAt } */
@@ -81,7 +101,10 @@ export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_
     let nextAttemptAt = 0;
     let lastError = null;
     let warnedDevFile = false;
+    let warnedOtherSite = false;
     let local = null; // { mtimeMs, config }
+    /** When a reachable hub first answered 404 since the last good answer (ms), or null. */
+    let notFoundSince = null;
 
     async function notify(event) {
         for (const fn of listeners) {
@@ -94,13 +117,34 @@ export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_
         }
     }
 
+    /** The saved file when it is this site's (throws when it cannot be read). */
+    function readSaved() {
+        if (!existsSync(lkgFile))
+            return null;
+        const saved = JSON.parse(readFileSync(lkgFile, 'utf8'));
+        if (!isPlainObject(saved?.config))
+            return null;
+        if (saved.site !== siteTag) {
+            if (!warnedOtherSite) {
+                warnedOtherSite = true;
+                log.warn?.('[cms] The saved hub config was written for another site or hub address; it is not used.');
+            }
+            return null;
+        }
+        return saved;
+    }
+
     function readLkg() {
         try {
-            if (!existsSync(lkgFile))
+            const saved = readSaved();
+            if (!saved)
                 return null;
-            const saved = JSON.parse(readFileSync(lkgFile, 'utf8'));
-            if (!isPlainObject(saved?.config))
-                return null;
+            const since = Date.parse(saved.notFoundSince || '');
+            if (Number.isFinite(since)) {
+                notFoundSince = notFoundSince === null ? since : Math.min(notFoundSince, since);
+                if (clock() - notFoundSince >= notFoundDropMs)
+                    return null;
+            }
             return { config: prepare(saved.config), at: clock(), source: 'lkg', stale: true, key: stableKey(saved.config), savedAt: saved.savedAt || null };
         }
         catch (error) {
@@ -109,10 +153,9 @@ export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_
         }
     }
 
-    function writeLkg(kept) {
+    function writeLkg(kept, { savedAt = new Date(clock()).toISOString(), notFound = null } = {}) {
         try {
-            const savedAt = new Date(clock()).toISOString();
-            writeJsonAtomic(lkgFile, { v: LKG_VERSION, savedAt, config: kept });
+            writeJsonAtomic(lkgFile, { v: LKG_VERSION, site: siteTag, savedAt, config: kept, ...(notFound !== null ? { notFoundSince: new Date(notFound).toISOString() } : {}) });
             return savedAt;
         }
         catch (error) {
@@ -171,8 +214,9 @@ export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_
                 const previous = current?.config || null;
                 const changed = !current || current.source !== 'hub' || current.key !== key;
                 await notify({ config, raw, previous, changed, source: 'hub' });
-                const savedAt = changed || !existsSync(lkgFile) ? writeLkg(kept) : current.savedAt;
+                const savedAt = changed || notFoundSince !== null || !existsSync(lkgFile) ? writeLkg(kept) : current.savedAt;
                 current = { config, at: clock(), source: 'hub', stale: false, key, savedAt };
+                notFoundSince = null;
                 lastError = null;
                 nextAttemptAt = 0;
                 return config;
@@ -182,6 +226,8 @@ export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_
                 nextAttemptAt = clock() + ttlMs;
                 if (current)
                     current = { ...current, stale: true };
+                if (error?.status === 404)
+                    notFoundFor();
                 return serve();
             }
             finally {
@@ -189,6 +235,36 @@ export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_
             }
         })();
         return inFlight;
+    }
+
+    /**
+     * The hub answered 404: note when that started (in the saved file too, so a restart keeps it)
+     * and drop the saved answer once it has lasted `notFoundDropMs`.
+     */
+    function notFoundFor() {
+        const now = clock();
+        let saved = null;
+        try {
+            saved = readSaved();
+        }
+        catch { /* unreadable: nothing to keep */ }
+        const fileSince = Date.parse(saved?.notFoundSince || '');
+        if (notFoundSince === null)
+            notFoundSince = Number.isFinite(fileSince) ? fileSince : now;
+        else if (Number.isFinite(fileSince))
+            notFoundSince = Math.min(notFoundSince, fileSince);
+        if (now - notFoundSince >= notFoundDropMs) {
+            if (current || saved)
+                log.warn?.(`[cms] The hub has answered 404 for this site since ${new Date(notFoundSince).toISOString()}; the saved hub config is dropped and the built-in defaults apply.`);
+            current = null;
+            try {
+                rmSync(lkgFile, { force: true });
+            }
+            catch { /* the next 404 tries again */ }
+            return;
+        }
+        if (saved && !Number.isFinite(fileSince))
+            writeLkg(saved.config, { savedAt: saved.savedAt || new Date(now).toISOString(), notFound: notFoundSince });
     }
 
     async function localConfig() {
@@ -273,11 +349,21 @@ export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_
         return existsSync(devFile) && !hubUrl && localMode ? null : fallback();
     }
 
+    /**
+     * True when `config` is the answer of the last hub fetch, that fetch succeeded and it is less
+     * than `ttlMs` old: what a heartbeat may report as applied (never a cached or saved answer
+     * after a failed fetch).
+     */
+    function answered(config) {
+        return linked && Boolean(config) && current?.config === config && current.source === 'hub' && !current.stale && clock() - current.at < ttlMs;
+    }
+
     return {
         linked,
         get,
         peek,
         refresh,
+        answered,
         /** The cached config without asking the hub (null before the first answer). */
         current: () => (linked ? current?.config || null : local?.config || null),
         onChange(fn) {
@@ -292,6 +378,7 @@ export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_
                 stale: linked ? Boolean(current?.stale) || (attempted && !current) : false,
                 at: current ? new Date(current.at).toISOString() : null,
                 savedAt: current?.savedAt || null,
+                notFoundSince: notFoundSince === null ? null : new Date(notFoundSince).toISOString(),
                 lastError,
             };
         },

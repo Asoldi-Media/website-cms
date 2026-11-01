@@ -128,10 +128,10 @@ const HEARTBEAT_DEDUPE_MS = 5 * 60 * 1000;
  * CMS router. Pass hubUrl, siteKey, and optional dataPath, siteSeed, siteSeedPath, publicPath, adminSecret (else env or the private
  * data folder) and hubEnroll (false: do not enroll the site credential on its own; the proof route still answers). `migrations`
  * replaces the migration registry (tests only). `localMode` (the dev server) lets {dataPath}/cms/dev-hub-config.json
- * stand in for a hub when there is no hub address (CMS_LOCAL_OPEN=1 does the same). `clock` and `bootDelayMs` (when the
- * scheduler first runs, default 10 s) are for tests.
+ * stand in for a hub when there is no hub address (CMS_LOCAL_OPEN=1 does the same). `clock`, `bootDelayMs` (when the
+ * scheduler first runs, default 10 s) and `hubTimeoutMs` (how long a site-config fetch may take, default 10 s) are for tests.
  */
-export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: siteSeedInput, siteSeedPath, publicPath, adminSecret: adminSecretOption, migrations: migrationsOption = MIGRATIONS, hubEnroll = true, localMode: localModeOption = false, clock: clockOption = null, bootDelayMs = SCHEDULER_BOOT_DELAY_MS, } = {}) {
+export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: siteSeedInput, siteSeedPath, publicPath, adminSecret: adminSecretOption, migrations: migrationsOption = MIGRATIONS, hubEnroll = true, localMode: localModeOption = false, clock: clockOption = null, bootDelayMs = SCHEDULER_BOOT_DELAY_MS, hubTimeoutMs, } = {}) {
     const resolvedDataPath = resolveCmsDataPath({ dataPath, siteKey });
     const secrets = resolveCmsSecrets({ dataPath: resolvedDataPath, env: process.env, explicit: adminSecretOption });
     if (secrets.warning)
@@ -210,6 +210,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         fetchImpl: hubFetch,
         prepare: withPackageVersion,
         fallback: configFallback,
+        ...(Number(hubTimeoutMs) > 0 ? { timeoutMs: Number(hubTimeoutMs) } : {}),
     });
     function resolveListForForm(form) {
         const wanted = String(form?.destination?.listId || '');
@@ -514,7 +515,12 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             lastAdminUrl = adminUrl;
         return adminUrl;
     }
-    /** The heartbeat body: version, admin state, migrations, sign-in mode, features, blocks and settings. */
+    /**
+     * The heartbeat body: version, admin state, migrations, sign-in mode, features, blocks and settings.
+     * `adminApplied` is true only when this config is the answer of a fetch that just succeeded and carried
+     * the client admin password the change hook applied (the hub then marks that password as synced, so a
+     * cached or saved answer must never claim it).
+     */
     function heartbeatBody(config, req) {
         return {
             site_key: siteKey,
@@ -522,7 +528,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             packageBuild: PACKAGE_BUILD,
             adminUrl: adminUrlFor(req),
             name: config?.name || '',
-            adminApplied: config?.adminSynced === true,
+            adminApplied: config?.adminSynced === true && hubConfig.answered(config),
             initialAdminPending: Boolean(readInitialAdminFile(resolvedDataPath)),
             migrations: migrationsSummary(resolvedDataPath, { version: PACKAGE_VERSION, migrations: migrationsOption, boot: bootMigrations }),
             ...loginAddressReport(req),
@@ -534,13 +540,15 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     /**
      * Send a heartbeat. The scheduler sends one at boot and every 15 minutes; GET /config sends one too, unless it
      * repeats the last one sent in the last 5 minutes with the same site credential state (a beat right after
-     * enrollment is verified by the hub, so it always goes). Resolves to true when the hub took it.
+     * enrollment is verified by the hub, so it always goes). Without a config it waits for a fresh hub answer
+     * (the 60 s cache has expired by the next scheduled beat anyway), so the beat reports what the hub asks now.
+     * Resolves to true when the hub took it.
      */
     async function sendHeartbeat({ req = null, config = null } = {}) {
         if (!siteKey || !hubUrl)
             return false;
         try {
-            const body = heartbeatBody(config || (await hubConfig.get()), req);
+            const body = heartbeatBody(config || (await hubConfig.get({ fresh: true })), req);
             const key = `${hubCredential.enrolledHere() ? 'enrolled' : 'not-enrolled'} ${JSON.stringify(body)}`;
             if (req && key === lastBeat.key && clock() - lastBeat.at < HEARTBEAT_DEDUPE_MS)
                 return false;
