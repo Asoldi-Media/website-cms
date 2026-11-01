@@ -48,7 +48,7 @@ export function number(value, options = {}, lang = 'nb') {
   return formatter('number', lang, options).format(n);
 }
 
-/** Money from minor units (øre): money(12950, 'NOK') -> 'kr 129,50' (nb) or 'NOK 129.50' (en). */
+/** Money from minor units (øre): money(12950, 'NOK') -> '129,50 kr' (nb) or 'NOK 129.50' (en); money(1295, 'JPY') -> 'JP¥1,295' (en). A code Intl does not know falls back to the plain amount and the code. */
 export function money(minor, currency = 'NOK', lang = 'nb') {
   const n = Number(minor);
   if (!Number.isFinite(n)) return '';
@@ -58,7 +58,7 @@ export function money(minor, currency = 'NOK', lang = 'nb') {
     return formatter('number', lang, { style: 'currency', currency: code }).format(n / 10 ** digits);
   }
   catch {
-    return `${number(n / 100, { minimumFractionDigits: 2, maximumFractionDigits: 2 }, lang)} ${code}`;
+    return `${number(n / 10 ** digits, { minimumFractionDigits: digits, maximumFractionDigits: digits }, lang)} ${code}`;
   }
 }
 

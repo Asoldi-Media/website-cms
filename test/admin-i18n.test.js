@@ -97,6 +97,8 @@ test('fmt: money from minor units in nb-NO and en-GB', () => {
   assert.match(plain(money(-50, 'nok', 'nb')), /^[−-](kr 0,50|0,50 kr)$|^(kr [−-]0,50|[−-]0,50 kr)$/);
   assert.equal(currencyDigits('JPY'), 0);
   assert.match(plain(money(1500, 'JPY', 'en')), /^JP¥ ?1,500$/);
+  // A code Intl does not know: the plain amount and the code, with the currency's digits.
+  assert.equal(plain(money(12950, 'NOPE', 'nb')), '129,50 NOPE');
   assert.equal(money('x', 'NOK', 'nb'), '');
 });
 
