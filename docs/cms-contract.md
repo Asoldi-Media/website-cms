@@ -1,0 +1,117 @@
+# CMS contract
+
+The site creator binds a client website to this CMS through one closed list of names, the **contract**, in
+`server/capabilities.js`. A page may only use slots, attributes, commands and endpoints that are in it, and
+`cms.site.json` may only use the page kinds, schema keys, route keys and modes that are in it. The same CMS code serves
+every client; what differs per site lives in `public/`, `cms.site.json`, the hub's data and the site's data folder.
+
+## Version 2
+
+`CONTRACT_VERSION` is 2 from release 2.3.0. The number only changes when the meaning of the seed or of the HTML
+attributes changes. New names inside version 2 ride ordinary minor releases, so no request forces a version 3.
+
+| Vocabulary | Export | `cmsCapabilities()` key |
+|---|---|---|
+| Page kinds | `PAGE_KINDS` | `pageKinds` |
+| Slots (`data-cms-slot`) | `PRODUCT_SLOTS`, `POST_SLOTS`, `LISTING_SLOTS`, `CART_SLOTS`, `PAGE_SLOTS`, `LEGAL_SLOTS`, all in `ALL_CMS_SLOTS` | `slots` |
+| Attributes (`data-cms-*`) | `CMS_ATTRIBUTES` | `attributes` |
+| Commands (`data-cms-command`) | `CMS_COMMANDS` | `commands` |
+| Regions (`data-cms-region`) | `CMS_REGIONS` | `regions` |
+| `data-cms-when` values | `CMS_WHEN_VALUES` | `whenValues` |
+| Route keys (`routes`, `funnel`) | `ROUTE_KEYS` | `routeKeys` |
+| Funnel modes | `FUNNEL_MODES` | `funnelModes` |
+| Shop modes | `SHOP_MODES` | `shopModes` |
+| SEO feelers | `SEO_FEELERS` | `seoFeelers` |
+| Form purposes, destinations, schema keys | `FORM_PURPOSES`, `DESTINATION_TYPES`, `LEAD_SCHEMA`, `INBOX_SCHEMA`, `SCHEMA_KEYS` | `formPurposes`, `destinationTypes`, `leadSchema`, `inboxSchema`, `schemaKeys` |
+| Public and admin endpoints | `PUBLIC_SITE_ENDPOINTS`, `ADMIN_CONTENT_ENDPOINTS` | `publicEndpoints`, `adminEndpoints` |
+
+`cmsCapabilities()` also returns `contractVersion`, `packageVersion` and `seedVersion` (2). Endpoint rows added after
+version 1 carry `since`.
+
+## Append-only
+
+- A name is never renamed or removed, and an existing entry never moves. New names go to the end of their list.
+  `ALL_CMS_SLOTS` keeps the version 1 slots first, in their old order.
+- `test/fixtures/contract-v1.json` is the frozen version 1 contract: the exports as they stood before version 2,
+  generated once and never edited. `test/contract-v2.test.js` fails when any of its values is missing from the live
+  exports or has moved. A fixture for a later version is added only if the contract number ever changes again.
+- `test/capabilities-runtime.test.js` scans the runtimes (`content-runtime.js` and, once they exist,
+  `commerce-runtime.js`, `ssr-fill.js`, `page-shell.js` and `fragments.js`) and fails when one of them uses a slot or a
+  `data-cms-*` attribute the contract does not declare. Declare the name before the code that uses it ships.
+
+## The request registry
+
+`test/fixtures/contract-v2-requests.json` has one row per name added after version 1:
+
+```json
+{ "name": "cart.count", "kind": "slot", "since": "2.3.0", "requester": "binding" }
+```
+
+- `kind` is one of `pageKind`, `slot`, `schemaKey`, `attribute`, `command`, `region`, `whenValue`, `routeKey`,
+  `funnelMode`, `shopMode`, `seoFeeler`, `publicEndpoint`, `adminEndpoint`. Endpoint rows also carry `method` and
+  `path`, which must match the live row.
+- `since` is the release that ships the name. `requester` is the area that asked for it (for example `binding`,
+  `storefront`, `platform`, `email`, `seo`, `site-intelligence`); a failing check names it.
+- Rows for a later release are **reserved**: they document what is coming and must not be live yet. The `search`
+  route key, for example, is reserved until its search page renderer ships.
+
+The registry test checks, for the release the live lists describe (the package version, or the newest
+`CONTRACT_HISTORY` release when that is later):
+
+1. every row with `since` up to that release is in its live list;
+2. no row for a later release is live;
+3. every live name that contract v1 did not have has a row;
+4. the `CONTRACT_HISTORY` entry of each release lists exactly the rows of that release, by vocabulary (`added`) and by
+   requester (`requesters`).
+
+## How to add a name
+
+1. Add a row to `contract-v2-requests.json` with `since` set to the release that will ship the runtime for it.
+2. In the release that ships that runtime, append the name to the end of its live list in `server/capabilities.js`
+   and add it to that release's `CONTRACT_HISTORY` entry (create the entry for a new release).
+3. Run `npm test`. The registry, append-only and runtime checks must pass.
+
+Never edit or remove an existing row; a correction is a new row plus a note.
+
+## Checks the site creator runs before it publishes
+
+- `checkCmsSeedCompatibility(seed)` returns `{ ok, errors }` for a `cms.site.json`. Besides form destinations, schema
+  keys, page kinds and slots it checks `contract.minCms` against the package version (a release candidate counts as its
+  release), the seed and contract versions, route keys and alias targets, funnel steps and modes, the slots listed in
+  `pages[].binding` (`slots`, `stamped`, `injected`) and `setup.sections['shop.mode']`. The shape of `seo` is checked
+  where it is read.
+- `checkCmsHtmlCompatibility(htmlByPath)` parses each page with htmlparser2 and returns `{ ok, errors, warnings, files }`.
+  Every attribute with a value list or pattern in `CMS_ATTRIBUTES` is checked: `data-cms-slot`, `data-cms-command`,
+  `data-cms-region`, `data-cms-item`, each `|` part of `data-cms-when`, and the others that have a list. Script text and
+  comments are not markup. An attribute name the CMS does not know is a warning. htmlparser2 loads on first use, so the
+  rest of the CMS starts without it.
+- `cmsCapabilitiesPromptBlock()` is the closed vocabulary for the binding model: one line per vocabulary and at most
+  1,400 characters.
+
+## Seed version 2
+
+`normalizeSiteSeed` reads a seed as version 2 only when `version` is 2 or higher. A version 1 seed (or one without a
+version) normalizes to exactly the bytes earlier releases gave (`test/fixtures/seed-v1`). A version 2 seed also keeps
+`contract`, `brand`, `publish`, `routes` (with `aliases`), `shell`, `theme`, `setup`, `funnel`, the page fields
+`pageType`, `entity`, `kindSource` and `binding`, `catalog.source` and `catalog.confirmedAt`, `seo` (an object of at most
+64 KB) and `keptFromLive`. A value that is not valid is dropped, never thrown: theme colours must be hex or `rgb()`,
+theme strings are at most 120 characters and cannot leave their CSS declaration, class lists are at most 200
+characters, and routes cannot point into `/api` or `/admin`.
+
+`seedFileHash(buffer)` is the sha256 of the raw `cms.site.json` bytes with CRLF read as LF, as `sha256:<hex>`. It is
+never computed from a parsed seed, so keys one reader drops cannot change it. `GET /api/cms/health` reports it, and
+the site creator hashes the bytes it publishes the same way.
+
+## Site start and health
+
+`import { startSite } from '@damianhch/client-cms/site'` starts a client site the way the template `server.js` does
+(`CMS_HUB_URL`, `CMS_SITE_KEY`, `CMS_PUBLIC_PATH`, `CMS_SITE_SEED`, `PORT`, then `cms.config.json`) and listens on
+`0.0.0.0`. `legacyPrecedence: 'defined'` (the default) treats a set but empty `CMS_HUB_URL` as "no hub";
+`'truthy'` lets it fall through to the file and then the default.
+
+`GET /api/cms/health` is public and sent with `Cache-Control: no-store`. Its body has only these keys: `ok`,
+`packageVersion`, `packageBuild`, `contractVersion`, `siteKeyFingerprint` (the first 12 hex characters of
+sha256 of the site key), `seed` (`version`, `hash`, `generatedAt`, `publishTarget`), `shell`, `routes`, `hub`
+(`reachable`, `source`, `checkedAt`; the address itself is never shown), `shop` (`mode`, `testMode`, `testOrders`,
+`providersReady`), `ssr`, `data` and `uptimeSec`. The hub check is a plain `GET <hub>/api/health` without the site key,
+at most once every 5 minutes.

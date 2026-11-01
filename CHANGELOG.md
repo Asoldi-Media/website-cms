@@ -4,6 +4,10 @@
 
 - Website forms can bind a terms or privacy checkbox to the new `termsAccept` lead key: the lead records `termsAcceptedAt` and its marketing consent stays unchanged. Each bound form in `cms.site.json` may carry `consentEvidence` (the box, heading and button text the visitor saw). Existing seeds and forms work as before.
 - An inbox form whose field map names a consent or terms box keeps the answer as an extra field (`yes` or `no`) on the submission.
+- Contract version 2: new page kinds, slots (cart, page title, privacy notice and more), the `data-cms-*` attribute list, commands, route keys, funnel and shop modes and SEO feelers, each recorded with its release and the area that asked for it. Every version 1 name stays. `checkCmsHtmlCompatibility` checks the `data-cms-*` values of published pages, and the seed check also covers `minCms`, route keys, funnel modes and binding slots. See [docs/cms-contract.md](docs/cms-contract.md).
+- `cms.site.json` version 2 keeps routes, shell, theme, brand, publish target, setup, funnel, page bindings, the catalog source and the SEO block. Version 1 seeds read exactly as before. `seedFileHash` hashes the seed file as published.
+- `startSite()` (`@damianhch/client-cms/site`) runs a whole client site from a three-line `server.js` and answers like the template server. `GET /api/cms/health` reports versions, the seed hash, a site key fingerprint, the hub source and the shop state, with no secrets and no caching.
+- New dependency: `htmlparser2` (exact version), used only by the HTML contract check.
 
 ## 2.2.2 (2026-10-23)
 
