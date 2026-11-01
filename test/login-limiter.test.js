@@ -311,13 +311,14 @@ test('HTTP: the heartbeat reports how sign-ins reach the CMS, never an address',
   const cms = await bootCms({ dataPath: root, hubUrl: hub.url, siteKey: 'limit-site' });
   try {
     await fetch(`${cms.base}/config`);
-    const first = await waitFor(() => hub.state.heartbeats[0]);
+    // The scheduled beat at boot has no request and no sign-in yet, so it reports no sign-in mode.
+    const first = await waitFor(() => hub.state.heartbeats.find((b) => b.loginAddressFrom === 'request'));
     assert.equal(first.loginAddressMode, 'shared-proxy', 'a loopback request with no header');
     assert.equal(first.loginForwardedFor, false);
     assert.equal(first.loginAddressFrom, 'request');
     await postJson(`${cms.base}/admin/login`, { username: 'admin', password: 'wrong-once' }, { 'x-forwarded-for': '198.51.100.60' });
     await fetch(`${cms.base}/config`);
-    const second = await waitFor(() => hub.state.heartbeats[1]);
+    const second = await waitFor(() => hub.state.heartbeats.find((b) => b.loginAddressFrom === 'sign-in'));
     assert.equal(second.loginAddressMode, 'forwarded');
     assert.equal(second.loginForwardedFor, true);
     assert.equal(second.loginAddressFrom, 'sign-in');

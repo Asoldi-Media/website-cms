@@ -5,14 +5,15 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import multer from 'multer';
 import { createStore } from './store.js';
-import { startLocalBlogScheduler } from './local-blog-job.js';
+import { runLocalBlogOnce } from './local-blog-job.js';
+import { SIX_HOURS_MS, localBlogEnabled } from './local-blog.js';
 import { seedTestBlogPosts } from './test-posts.js';
 import { resolveCmsDataPath } from './data-path.js';
 import { DEFAULT_FEATURES, normalizeFeatures, publicCategory, publicProduct, resolveCatalogType, } from './catalog.js';
 import { filterOrders, summarizeOrders, rangeFromPreset } from './orders.js';
 import { publicLead } from './leads.js';
 import { isPostPublic, publicPost } from './blog.js';
-import { canDeleteUsers, normalizeRank } from './ranks.js';
+import { canDeleteUsers, normalizeRank, requireOwner } from './ranks.js';
 import { publicAnalyticsSnippet, verifyAnalyticsDns } from './analytics.js';
 import { createAnalyticsEventStore } from './analytics-events.js';
 import { analyticsTrackerScript, rangeFromPreset as analyticsRangeFromPreset, summarizeTrafficEvents } from './analytics-tracker.js';
@@ -29,7 +30,7 @@ import { createSsoVerifier, ssoLandingHtml, SSO_SESSION_MS } from './sso.js';
 import { createHubCredential } from './hub-credential.js';
 import { createEmailTemplateStore, mergeFieldsMeta, shouldSeedAsoldiPresets } from './email-templates.js';
 import { loadSiteSeed } from './site-seed.js';
-import { hostnameFromHostHeader, isLocalCmsOpenRequest, isLoopbackOrPrivateHostname, localDevInboxForm, LOCAL_DEV_INBOX_FORM_ID } from './local-open.js';
+import { hostnameFromHostHeader, isLocalCmsOpenEnvOn, isLocalCmsOpenRequest, isLoopbackOrPrivateHostname, localDevInboxForm, LOCAL_DEV_INBOX_FORM_ID } from './local-open.js';
 import { createMediaLibrary, isAllowedMediaName, listPublicSiteMedia } from './media.js';
 import { createSiteEditsStore } from './site-edits.js';
 import { siteHydratorScript } from './site-hydrator.js';
@@ -42,8 +43,17 @@ import { clearInitialAdminFile, initialAdminCredentials, isUsableAdminPassword, 
 import { createTokenSigner, LOCAL_TOKEN_MS, LOGIN_TOKEN_MS } from './admin-token.js';
 import { createLoginLimiter, clientAddressMode, clientIp, guardLogin, readLoginBody, MAX_PASSWORD_LENGTH } from './login-limiter.js';
 import { publicConfig, readPackageBuild } from './public-config.js';
-import { MIGRATIONS, migrationsSummary, runBootMigrations, startDailyBackupPrune } from './migrations.js';
+import { MIGRATIONS, migrationsSummary, pruneBackupsUnderLock, runBootMigrations } from './migrations.js';
 import { applyFieldMap, consentFlagsToExtra, errorMessageFor, formsRuntimeScript, looksLikeBot, publicSubmission, safeReturnPath, successMessageFor, wantsJson, } from './forms.js';
+import { createHubConfig } from './hub-config.js';
+import { createEventBus } from './events.js';
+import { createScheduler } from './scheduler.js';
+import { featureRegistry } from './features.js';
+import { createFeatureStore, migrateFeatureToggles } from './feature-store.js';
+import { createFeatureBlocks, createFeatureGuard, enforcementMode } from './feature-routes.js';
+import { changedShopSections, createSeedSetupSource, createSettingsSpec, createSiteSettings, registerBuiltInSections } from './settings-spec.js';
+import { registerEmailSection } from './email/settings.js';
+import { emitStockChanges } from './shop/stock.js';
 export { resolveCmsDataPath } from './data-path.js';
 export { loadSiteSeed, normalizeSiteSeed } from './site-seed.js';
 export { getAdminDistDir, mountCmsAdmin } from './admin-static.js';
@@ -62,16 +72,22 @@ const PASSWORD_RULE = 'Choose a password with at least 8 characters that is not 
 function acceptablePassword(value) {
     return typeof value === 'string' && value.length <= MAX_PASSWORD_LENGTH && isUsableAdminPassword(value);
 }
-function fallbackConfig() {
+/**
+ * Config without a hub answer (and without a saved one). `setup` is the settings-spec copy in the
+ * site seed: its legacyFeatures and catalogType stand in for the hub's flags when present.
+ */
+function fallbackConfig(setup = null) {
     const devEcommerce = process.env.CMS_DEV_ECOMMERCE === '1';
     const publicUrl = String(process.env.CMS_PUBLIC_URL || '').trim();
     const domain = publicUrl.replace(/^https?:\/\//, '').split('/')[0];
+    const seedFlags = setup && typeof setup.legacyFeatures === 'object' && setup.legacyFeatures ? normalizeFeatures({ ...DEFAULT_FEATURES, ...setup.legacyFeatures }) : null;
+    const seedCatalog = seedFlags?.ecommerce && setup.catalogType ? resolveCatalogType(setup.catalogType) : null;
     return {
-        features: applyDevFlags({ ...DEFAULT_FEATURES }),
+        features: applyDevFlags(seedFlags || { ...DEFAULT_FEATURES }),
         name: 'Site',
         id: null,
         domain,
-        ecommerceCatalogType: devEcommerce ? resolveCatalogType(process.env.CMS_DEV_CATALOG_TYPE || 'menu') : null,
+        ecommerceCatalogType: devEcommerce ? resolveCatalogType(process.env.CMS_DEV_CATALOG_TYPE || 'menu') : seedCatalog,
         websitePlan: null,
         analyticsLevel: 'none',
         desiredCmsVersion: null,
@@ -103,14 +119,16 @@ function withPackageVersion(data) {
         packageVersion: PACKAGE_VERSION,
     };
 }
-/** Data folders whose daily backup prune runs in this process (one timer each). */
-const dailyPruneStarted = new Set();
+const HEARTBEAT_EVERY_MS = 15 * 60 * 1000;
+/** A heartbeat from GET /config that repeats the last one this soon is not sent again. */
+const HEARTBEAT_DEDUPE_MS = 5 * 60 * 1000;
 /**
  * CMS router. Pass hubUrl, siteKey, and optional dataPath, siteSeed, siteSeedPath, publicPath, adminSecret (else env or the private
  * data folder) and hubEnroll (false: do not enroll the site credential on its own; the proof route still answers). `migrations`
- * replaces the migration registry (tests only).
+ * replaces the migration registry (tests only). `localMode` (the dev server) lets {dataPath}/cms/dev-hub-config.json
+ * stand in for a hub when there is no hub address (CMS_LOCAL_OPEN=1 does the same). `clock` is for tests.
  */
-export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: siteSeedInput, siteSeedPath, publicPath, adminSecret: adminSecretOption, migrations: migrationsOption = MIGRATIONS, hubEnroll = true, } = {}) {
+export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: siteSeedInput, siteSeedPath, publicPath, adminSecret: adminSecretOption, migrations: migrationsOption = MIGRATIONS, hubEnroll = true, localMode: localModeOption = false, clock: clockOption = null, } = {}) {
     const resolvedDataPath = resolveCmsDataPath({ dataPath, siteKey });
     const secrets = resolveCmsSecrets({ dataPath: resolvedDataPath, env: process.env, explicit: adminSecretOption });
     if (secrets.warning)
@@ -132,6 +150,17 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     const resolvedPublicPath = publicPath || join(process.cwd(), 'public');
     const router = express.Router();
     const store = createStore(resolvedDataPath);
+    // One clock for the scheduler, the event bus and the caches. Under NODE_ENV=test the test tick route moves it.
+    const testMode = process.env.NODE_ENV === 'test';
+    let testNow = null;
+    const clock = typeof clockOption === 'function' ? clockOption : () => (testNow ?? Date.now());
+    const events = createEventBus({ dataPath: resolvedDataPath, clock });
+    const scheduler = createScheduler({ dataPath: resolvedDataPath, clock });
+    // Before every route: a cheap scheduler wake-up after an idle gap, then the feature guard (feature-routes.js).
+    router.use((req, res, next) => {
+        scheduler.poke();
+        featureGuard.middleware(req, res, next);
+    });
     // Data migrations for this version run once, before any request, after a backup (docs/release-trains.md).
     let bootMigrations = runBootMigrations({
         dataPath: resolvedDataPath,
@@ -139,23 +168,19 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         migrations: migrationsOption,
         onUpdate: (result) => { bootMigrations = result; },
     });
-    // Boot pruned expired backups; a long-running site also prunes once a day (backups expire after 30 days).
-    if (!dailyPruneStarted.has(resolvedDataPath)) {
-        dailyPruneStarted.add(resolvedDataPath);
-        startDailyBackupPrune({ dataPath: resolvedDataPath });
+    // Boot pruned expired backups; the scheduler's daily job prunes after that (backups expire after 30 days).
+    // First run of this version: the owner's feature toggles from the data the site already has (feature-store.js).
+    try {
+        migrateFeatureToggles(resolvedDataPath, { now: clock() });
+    }
+    catch (error) {
+        console.warn(`[cms] Feature toggles could not be prepared: ${error?.message || error}`);
     }
     // Counts for real usernames are never dropped to make room while they are inside the window.
     const loginLimiter = createLoginLimiter({ isKnownAccount: (username) => store.isKnownUsername(username) });
     /** Failed 'Open CMS as Asoldi' links per address, so the link check cannot be used to flood the hub. */
     const ssoLimiter = createLoginLimiter({ maxPerIp: 10, maxInFlight: 2 });
     seedTestBlogPosts(store, resolvedDataPath);
-    startLocalBlogScheduler({
-        store,
-        dataPath: resolvedDataPath,
-        hubUrl,
-        siteKey,
-        env: process.env,
-    });
     const analyticsEvents = createAnalyticsEventStore(resolvedDataPath);
     const emailTemplates = createEmailTemplateStore(resolvedDataPath);
     const siteEdits = createSiteEditsStore(resolvedDataPath);
@@ -169,6 +194,20 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     const seedListIdMap = store.seedLists(siteSeed.lists);
     if (siteSeed.catalog)
         store.seedCatalog(siteSeed.catalog);
+    /** The settings-spec copy in the site seed (its setup block), for the fallback config and the applier. */
+    const seedSetup = createSeedSetupSource({ siteSeed: siteSeedInput, siteSeedPath, normalizedSeed: siteSeed });
+    const configFallback = () => fallbackConfig(seedSetup.current());
+    /** The hub's site-config: 60 s in memory, the last good answer on disk (hub-config.js). */
+    const hubConfig = createHubConfig({
+        hubUrl,
+        siteKey,
+        dataPath: resolvedDataPath,
+        localMode: localModeOption === true || isLocalCmsOpenEnvOn(process.env),
+        clock,
+        fetchImpl: hubFetch,
+        prepare: withPackageVersion,
+        fallback: configFallback,
+    });
     function resolveListForForm(form) {
         const wanted = String(form?.destination?.listId || '');
         if (!wanted)
@@ -338,7 +377,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         siteKey,
         hubCredential,
         adminSecret,
-        getSiteName: async () => (await fetchHubConfig()).name || siteSeed.name || '',
+        events,
+        getSiteName: async () => (await hubConfig.get()).name || siteSeed.name || '',
         notifyOwner: (order, { lowStock = [], message = '' } = {}) => {
             if (!order)
                 return forwardToHub({ id: 'shop-notice', label: 'Nettbutikk', purpose: 'order' }, { name: 'Nettbutikk', message }, {}, '/api/cms/shop');
@@ -354,41 +394,59 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     });
     const shopOps = createOps(shop);
     const privateDir = join(resolvedDataPath, 'cms', 'private');
+    /** One settings channel (settings-spec.js): hub pendingSettings and the seed's setup, one edit map. */
+    const settingsSpec = createSettingsSpec({ dataPath: resolvedDataPath, clock, events, registry: featureRegistry() });
+    /** The owner's feature toggles and the resolved tree (feature-store.js). */
+    const featureStore = createFeatureStore({
+        dataPath: resolvedDataPath,
+        clock,
+        events,
+        onClientEdit: (section) => settingsSpec.stampEdited(section),
+        seedSpec: () => seedSetup.current()?.featureSpec || null,
+    });
+    registerBuiltInSections(settingsSpec, { shopDb: shop.db, siteSettings: createSiteSettings(resolvedDataPath) });
+    registerEmailSection(settingsSpec, { dataPath: resolvedDataPath, featureStore, getConfig: () => hubConfig.current() || configFallback() });
+    const featureBlocks = createFeatureBlocks({ dataPath: resolvedDataPath, clock });
+    const featureGuard = createFeatureGuard({
+        getConfig: () => hubConfig.get(),
+        isEffective: (config, key) => featureStore.isEffective(config, key),
+        blocks: featureBlocks,
+    });
+    // A good hub answer applies its one-shot fields: the client admin password and the settings spec.
+    hubConfig.onChange(async ({ config, raw }) => {
+        if (!raw?.pendingAdmin?.passwordHash)
+            return;
+        // First-start setup must finish first, or it could overwrite the hub's login.
+        await ensureAdmin();
+        const applied = store.applyAdminHash(raw.pendingAdmin.username, raw.pendingAdmin.passwordHash);
+        if (applied?.ok !== false)
+            clearInitialAdminFile(resolvedDataPath);
+        config.adminSynced = true;
+    });
+    hubConfig.onChange(({ config, raw, source }) => {
+        if (raw?.pendingSettings && typeof raw.pendingSettings === 'object')
+            settingsSpec.applySpec(raw.pendingSettings, { source: source === 'local' ? 'local' : 'hub', context: { config } });
+    });
+    /** Apply the seed's setup block when it is new or changed (the higher revision wins). */
+    function applySeedSetup() {
+        const { setup, changed } = seedSetup.read();
+        if (!changed || !setup)
+            return null;
+        return settingsSpec.applySpec(setup, { source: 'seed', context: { config: hubConfig.current() } });
+    }
+    try {
+        applySeedSetup();
+    }
+    catch (error) {
+        console.warn(`[cms] The seed settings could not be applied: ${error?.message || error}`);
+    }
     function attachCmsConfig(req, res, next) {
-        fetchHubConfig()
+        hubConfig.get()
             .then((config) => {
             req.cmsConfig = config;
             next();
         })
             .catch(next);
-    }
-    async function fetchHubConfig() {
-        if (!siteKey || !hubUrl)
-            return fallbackConfig();
-        try {
-            const base = hubUrl.replace(/\/$/, '');
-            // x-site-key is the preferred channel; ?site_key= stays for hubs that only read the query.
-            // The client admin fields (pendingAdmin) come only with this site's credential.
-            const r = await hubFetch(`${base}/api/hub/site-config?site_key=${encodeURIComponent(siteKey)}`, {
-                headers: { Accept: 'application/json', 'x-site-key': siteKey },
-            });
-            if (!r.ok)
-                return fallbackConfig();
-            const data = await r.json();
-            const config = withPackageVersion(data);
-            if (data?.pendingAdmin?.passwordHash) {
-                // First-start setup must finish first, or it could overwrite the hub's login.
-                await ensureAdmin();
-                const applied = store.applyAdminHash(data.pendingAdmin.username, data.pendingAdmin.passwordHash);
-                if (applied?.ok !== false)
-                    clearInitialAdminFile(resolvedDataPath);
-                config.adminSynced = true;
-            }
-            return config;
-        }
-        catch {
-            return fallbackConfig();
-        }
     }
     async function fetchHubAnalytics(query = {}) {
         if (!siteKey || !hubUrl)
@@ -424,15 +482,21 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             body: JSON.stringify({ site_key: siteKey, events }),
         }).catch(() => { });
     }
-    /** Which address the sign-in limits use (`direct`, `forwarded`, `shared-proxy`), from the last sign-in or else this request. No address is sent. */
+    /**
+     * Which address the sign-in limits use (`direct`, `forwarded`, `shared-proxy`), from the last sign-in or else
+     * this request. No address is sent. A scheduled beat before any sign-in has no request: then nothing is reported.
+     */
     function loginAddressReport(req) {
-        const seen = lastSignInAddress || clientAddressMode(req);
+        const seen = lastSignInAddress || (req ? clientAddressMode(req) : null);
+        if (!seen)
+            return {};
         return { loginAddressMode: seen.mode, loginForwardedFor: seen.forwardedFor, loginAddressFrom: lastSignInAddress ? 'sign-in' : 'request' };
     }
-    function sendHeartbeat(req, config) {
-        if (!siteKey || !hubUrl)
-            return;
-        const base = hubUrl.replace(/\/$/, '');
+    let lastAdminUrl = '';
+    let lastBeat = { key: '', at: 0 };
+    function adminUrlFor(req) {
+        if (!req)
+            return process.env.CMS_PUBLIC_URL ? `${process.env.CMS_PUBLIC_URL.replace(/\/$/, '')}/admin` : lastAdminUrl;
         const host = req.get('host') || '';
         // A visitor can write X-Forwarded-Proto; public hosts are always https behind the proxy.
         const proto = isLoopbackOrPrivateHostname(hostnameFromHostHeader(host)) ? (req.get('x-forwarded-proto') || req.protocol || 'http').split(',')[0].trim() || 'http' : 'https';
@@ -441,32 +505,122 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             : host
                 ? `${proto}://${host}/admin`
                 : '';
-        // Enroll first when needed (paused after a failure), so the hub can act on this heartbeat.
-        void hubCredential.ensureEnrolled();
-        hubFetch(`${base}/api/hub/heartbeat`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                site_key: siteKey,
-                packageVersion: PACKAGE_VERSION,
-                packageBuild: PACKAGE_BUILD,
-                adminUrl,
-                name: config?.name || '',
-                adminApplied: config?.adminSynced === true,
-                initialAdminPending: Boolean(readInitialAdminFile(resolvedDataPath)),
-                migrations: migrationsSummary(resolvedDataPath, { version: PACKAGE_VERSION, migrations: migrationsOption, boot: bootMigrations }),
-                ...loginAddressReport(req),
-            }),
-        }).catch(() => { });
+        if (adminUrl)
+            lastAdminUrl = adminUrl;
+        return adminUrl;
+    }
+    /** The heartbeat body: version, admin state, migrations, sign-in mode, features, blocks and settings. */
+    function heartbeatBody(config, req) {
+        return {
+            site_key: siteKey,
+            packageVersion: PACKAGE_VERSION,
+            packageBuild: PACKAGE_BUILD,
+            adminUrl: adminUrlFor(req),
+            name: config?.name || '',
+            adminApplied: config?.adminSynced === true,
+            initialAdminPending: Boolean(readInitialAdminFile(resolvedDataPath)),
+            migrations: migrationsSummary(resolvedDataPath, { version: PACKAGE_VERSION, migrations: migrationsOption, boot: bootMigrations }),
+            ...loginAddressReport(req),
+            ...featureStore.report(config),
+            featureBlocksDaily: featureBlocks.daily(),
+            ...settingsSpec.report(),
+        };
+    }
+    /**
+     * Send a heartbeat. The scheduler sends one at boot and every 15 minutes; GET /config sends one too, unless it
+     * repeats the last one sent in the last 5 minutes with the same site credential state (a beat right after
+     * enrollment is verified by the hub, so it always goes). Resolves to true when the hub took it.
+     */
+    async function sendHeartbeat({ req = null, config = null } = {}) {
+        if (!siteKey || !hubUrl)
+            return false;
+        try {
+            const body = heartbeatBody(config || (await hubConfig.get()), req);
+            const key = `${hubCredential.enrolledHere() ? 'enrolled' : 'not-enrolled'} ${JSON.stringify(body)}`;
+            if (req && key === lastBeat.key && clock() - lastBeat.at < HEARTBEAT_DEDUPE_MS)
+                return false;
+            lastBeat = { key, at: clock() };
+            // Enroll first when needed (paused after a failure), so the hub can act on this heartbeat.
+            void hubCredential.ensureEnrolled();
+            const response = await hubFetch(`${hubUrl.replace(/\/$/, '')}/api/hub/heartbeat`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+                signal: AbortSignal.timeout(10_000),
+            });
+            await response.body?.cancel?.().catch?.(() => { });
+            return response.ok;
+        }
+        catch (error) {
+            // A hub that cannot be reached is normal (the next beat tries again); anything else is a bug worth a line.
+            const unreachable = ['TimeoutError', 'AbortError'].includes(error?.name) || /fetch failed/i.test(String(error?.message));
+            if (!unreachable)
+                console.warn(`[cms] The heartbeat could not be sent: ${error?.message || error}`);
+            return false;
+        }
     }
     ensureAdmin();
     router.get('/config', async (req, res) => {
-        const config = await fetchHubConfig();
-        sendHeartbeat(req, config);
-        res.json(publicConfig(config));
+        // The admin opens with this call, so it waits for a fresh hub answer (one fetch shared by concurrent calls).
+        const config = await hubConfig.get({ fresh: true });
+        void sendHeartbeat({ req, config });
+        let featureTree;
+        try {
+            featureTree = featureStore.configTree(config);
+        }
+        catch (error) {
+            console.warn(`[cms] The feature tree could not be resolved: ${error?.message || error}`);
+        }
+        res.json(featureTree ? { ...publicConfig(config), featureTree } : publicConfig(config));
     });
+    /** The resolved feature tree for the admin (any signed-in rank). */
+    router.get('/features', anyAuth, async (_req, res) => {
+        const config = await hubConfig.get();
+        res.json(featureStore.adminPayload(config, { enforcement: enforcementMode(config) }));
+    });
+    /** Effective keys and values for the site's browser runtimes. No plan data. */
+    router.get('/features/public', async (_req, res) => {
+        const config = await hubConfig.get();
+        res.set('Cache-Control', 'public, max-age=60');
+        res.json(featureStore.publicPayload(config));
+    });
+    /** The owner's toggles: { rev, set: { key: boolean } }. 409 on a stale rev, 403 feature_locked on keys the owner may not set. */
+    router.put('/features', allow(), async (req, res) => {
+        if (!requireOwner(req.actor)) {
+            res.status(403).json({ message: 'Forbidden' });
+            return;
+        }
+        const config = await hubConfig.get();
+        const bySupport = Boolean(req.admin?.sso);
+        const result = featureStore.put(req.body, { config, actor: { username: req.actor.username, sso: bySupport }, enforcement: enforcementMode(config) });
+        if (result.status === 200 && bySupport) {
+            try {
+                sso.audit({ action: 'features-change', by: req.admin.by || 'asoldi', keys: Object.keys(req.body?.set || {}).slice(0, 50) });
+            }
+            catch (error) {
+                console.warn(`[cms] A feature change by Asoldi support could not be written to the audit log (${error?.code || 'error'}).`);
+            }
+        }
+        res.status(result.status).json(result.body);
+    });
+    if (testMode) {
+        // Tests only (NODE_ENV=test, local Host): move the clock to `now` and run the scheduler once.
+        router.post('/_test/tick', async (req, res) => {
+            if (!isLoopbackOrPrivateHostname(hostnameFromHostHeader(req.get('host') || ''))) {
+                res.status(404).json({ message: 'Not found' });
+                return;
+            }
+            const at = Date.parse(req.body?.now);
+            if (Number.isFinite(at))
+                testNow = at;
+            while (scheduler.running())
+                await scheduler.running().catch(() => { });
+            const result = await scheduler.tick();
+            res.json({ now: new Date(clock()).toISOString(), ...result });
+        });
+    }
     router.get('/catalog', async (req, res) => {
-        const config = await fetchHubConfig();
+        const config = await hubConfig.get();
         const products = store.getAllProducts();
         if (!config.features.ecommerce && !products.length) {
             res.status(404).json({ message: 'Ecommerce is not enabled' });
@@ -815,7 +969,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.json(store.getAllProducts());
     });
     router.post('/products', adminAuth, attachCmsConfig, async (req, res) => {
-        const config = req.cmsConfig || (await fetchHubConfig());
+        const config = req.cmsConfig || (await hubConfig.get());
         const result = store.createProduct({
             ...(req.body || {}),
             defaultProductType: resolveCatalogType(config.ecommerceCatalogType),
@@ -825,14 +979,17 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             res.status(400).json({ message: result.error });
             return;
         }
+        emitStockChanges(events, null, result.product, shop.db.getSettings().checkout.lowStockAt);
         res.status(201).json(result.product);
     });
     router.put('/products/:id', adminAuth, attachCmsConfig, (req, res) => {
+        const before = store.getProductById(req.params.id);
         const result = store.updateProduct(req.params.id, req.body || {});
         if (!result.ok) {
             res.status(result.error === 'Product not found' ? 404 : 400).json({ message: result.error });
             return;
         }
+        emitStockChanges(events, before, result.product, shop.db.getSettings().checkout.lowStockAt);
         res.json(result.product);
     });
     router.delete('/products/:id', adminAuth, attachCmsConfig, (req, res) => {
@@ -910,6 +1067,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             res.status(400).json({ message: result.error });
             return;
         }
+        if (result.created)
+            events.emit('lead.created', { lead: { id: result.lead.id, email: result.lead.email, listId: list.id }, form: null, source: result.lead.source || '' });
         res.status(result.created ? 201 : 200).json({ ok: true, id: result.lead.id, listId: list.id, listSlug: list.slug });
     });
     router.delete('/leads/:id', adminAuth, (req, res) => {
@@ -1055,6 +1214,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             if (!result.ok)
                 return fail(400, result.error || 'Could not save.');
             stored = { kind: 'lead', id: result.lead.id, listId: list.id };
+            if (result.created)
+                events.emit('lead.created', { lead: { id: result.lead.id, email: result.lead.email, listId: list.id }, form: { id: form.id, purpose: form.purpose, destination: form.destination.type } });
             if (form.notify)
                 forwardToHub(form, mapped, extra, page).catch(() => { });
         }
@@ -1077,6 +1238,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
                 .then((ok) => ok && store.updateSubmission(result.submission.id, { forwarded: true }))
                 .catch(() => { });
         }
+        events.emit('form.submitted', { formId: form.id, purpose: form.purpose, destination: form.destination.type, kind: stored.kind, id: stored.id, page });
         if (json) {
             res.status(201).json({ ok: true, ...stored, message: successMessageFor(form, siteSeed.site.language) });
             return;
@@ -1113,7 +1275,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.status(201).json(result.list);
     });
     router.get('/email-templates', adminAuth, async (req, res) => {
-        const config = req.cmsConfig || (await fetchHubConfig());
+        const config = req.cmsConfig || (await hubConfig.get());
         res.json({
             templates: emailTemplates.list({ seedAsoldi: shouldSeedAsoldiPresets(config) }),
             mergeFields: mergeFieldsMeta(),
@@ -1160,7 +1322,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.json(store.queryLeads(req.query || {}).map(publicLead));
     });
     router.get('/posts', async (req, res) => {
-        const config = await fetchHubConfig();
+        const config = await hubConfig.get();
         const posts = store.getAllPosts().filter((post) => isPostPublic(post)).map(publicPost);
         if (!config.features.blog && !posts.length) {
             res.status(404).json({ message: 'Blog is not enabled' });
@@ -1169,7 +1331,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.json(posts);
     });
     router.get('/posts/:slug', async (req, res) => {
-        const config = await fetchHubConfig();
+        const config = await hubConfig.get();
         if (!config.features.blog) {
             res.status(404).json({ message: 'Blog is not enabled' });
             return;
@@ -1209,7 +1371,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.json({ ok: true });
     });
     router.get('/analytics', adminAuth, async (req, res) => {
-        const config = req.cmsConfig || (await fetchHubConfig());
+        const config = req.cmsConfig || (await hubConfig.get());
         const settings = store.getAnalytics({
             domain: config.domain || '',
             measurementId: process.env.GA4_MEASUREMENT_ID || '',
@@ -1223,14 +1385,14 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         });
     });
     router.put('/analytics', adminAuth, attachCmsConfig, async (req, res) => {
-        const config = req.cmsConfig || (await fetchHubConfig());
+        const config = req.cmsConfig || (await hubConfig.get());
         const settings = store.writeAnalytics(req.body || {}, {
             domain: req.body?.domain || config.domain || '',
         });
         res.json(settings);
     });
     router.post('/analytics/verify', adminAuth, attachCmsConfig, async (req, res) => {
-        const config = req.cmsConfig || (await fetchHubConfig());
+        const config = req.cmsConfig || (await hubConfig.get());
         const current = store.getAnalytics({ domain: config.domain || '' });
         const verified = await verifyAnalyticsDns(current);
         store.writeAnalytics(verified);
@@ -1241,7 +1403,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.json(publicAnalyticsSnippet(settings));
     });
     router.get('/analytics/collect.js', async (req, res) => {
-        const config = req.cmsConfig || (await fetchHubConfig());
+        const config = req.cmsConfig || (await hubConfig.get());
         const ctaPath = normalizeAnalyticsPath(config?.analyticsGoals?.ctaPath || config?.analyticsGoals?.mainCtaUrl || '');
         res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
         res.setHeader('Cache-Control', 'public, max-age=120');
@@ -1255,7 +1417,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.json({ ok: true, accepted });
     });
     router.get('/analytics/overview', adminAuth, attachCmsConfig, async (req, res) => {
-        const config = req.cmsConfig || (await fetchHubConfig());
+        const config = req.cmsConfig || (await hubConfig.get());
         const level = config.analyticsLevel || (config.features?.ecommerce ? 'advanced' : config.features?.analytics ? 'basic' : 'none');
         if (level === 'none' && !config.features?.analytics) {
             res.status(403).json({ message: 'Analytics is not enabled for this plan.' });
@@ -1314,6 +1476,42 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     mountPayments(router, shop, { adminAuth, ownerAuth: allow(), siteOrigin });
     mountStorefront(router, shop, { siteOrigin });
     mountAccount(router, shop, shopOps, { siteOrigin, privateDir });
-    mountShopAdmin(router, shop, shopOps, { adminAuth, ownerAuth: allow(), privateDir });
+    mountShopAdmin(router, shop, shopOps, {
+        adminAuth,
+        ownerAuth: allow(),
+        privateDir,
+        // A section the owner saves is never overwritten by a later settings spec (unless it forces it).
+        onSettingsSaved: (before, after, patch) => settingsSpec.stampEdited(changedShopSections(before, after, patch)),
+    });
+    // Timed work (scheduler.js): heartbeat, backup prune, event delivery and compaction, the seed's settings, local posts.
+    scheduler.register({ id: 'heartbeat', everyMs: HEARTBEAT_EVERY_MS }, () => sendHeartbeat(), { atBoot: true });
+    scheduler.register({ id: 'backups.prune', everyMs: 24 * 60 * 60 * 1000 }, ({ now }) => {
+        pruneBackupsUnderLock(resolvedDataPath, { now });
+    });
+    scheduler.register({ id: 'events.dispatch', everyMs: 60 * 1000 }, () => events.dispatch());
+    scheduler.register({ id: 'events.compact', at: '03:30', tz: 'Europe/Oslo' }, () => {
+        events.compact();
+    });
+    scheduler.register({ id: 'settings.seed', everyMs: 5 * 60 * 1000 }, () => {
+        applySeedSetup();
+    });
+    if (localBlogEnabled(process.env)) {
+        // Automatic local posts run only while blog.autoPosts is an effective feature of this site.
+        scheduler.register({ id: 'blog.autoPosts', everyMs: SIX_HOURS_MS }, async () => {
+            const result = await runLocalBlogOnce({
+                store,
+                dataPath: resolvedDataPath,
+                hubUrl,
+                siteKey,
+                env: process.env,
+                featureOn: async () => (await featureGuard.check('blog.autoPosts', { record: false })).effective,
+            });
+            if (result?.skipped && !['not-due', 'feature-off'].includes(result.skipped))
+                console.log(`[local-blog] ${siteKey} skipped: ${result.skipped}`);
+        });
+    }
+    scheduler.start();
+    // For tests and diagnostics; not part of the HTTP API.
+    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat }) });
     return router;
 }

@@ -154,7 +154,7 @@ test('recovery: the hub client admin replaces the generated login and clears the
     await fetch(`${cms.base}/config`);
     assert.equal((await login(cms.base, 'eier', 'eier-kode-123')).status, 200);
     assert.equal(existsSync(initialAdminPath(root)), false);
-    const beat = await waitFor(() => hub.state.heartbeats.at(-1));
+    const beat = await waitFor(() => hub.state.heartbeats.find((b) => b.adminApplied === true));
     assert.equal(beat.initialAdminPending, false);
   } finally {
     await cms.close();

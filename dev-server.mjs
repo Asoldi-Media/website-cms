@@ -28,6 +28,8 @@ export function startDevServer(env = process.env) {
       dataPath: defaultDevDataPath(env),
       hubUrl: '',
       siteKey: 'local-dev',
+      // {data}/cms/dev-hub-config.json may stand in for the hub here (never on a server).
+      localMode: true,
     })
   );
   mountCmsAdmin(app);

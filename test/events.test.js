@@ -1,0 +1,250 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createEventBus, eventCursorsPath, eventsPath, parseEvents } from '../server/events.js';
+import { EVENT_TYPES, EVENT_TYPE_NAMES, isEventType } from '../server/event-types.js';
+import { api, browser, createProduct, payStripe, shopSettings, withShop } from './_shop-harness.js';
+
+const quiet = { warn() {}, log() {}, error() {} };
+const MINUTE = 60_000;
+
+function tempData() {
+  return mkdtempSync(path.join(tmpdir(), 'asoldi-events-'));
+}
+
+function outbox(root) {
+  try {
+    return parseEvents(readFileSync(eventsPath(root), 'utf8'));
+  } catch {
+    return [];
+  }
+}
+
+/** The 18 event types the shop, forms and leads emit in this version. */
+const WIRED = [
+  'order.created', 'order.paid', 'order.fulfilled', 'order.refunded', 'order.cancelled',
+  'checkout.started', 'checkout.email_captured', 'checkout.status_changed',
+  'customer.created', 'form.submitted', 'lead.created', 'review.created',
+  'booking.created', 'booking.cancelled', 'stock.changed', 'stock.low',
+  'subscription.renewed', 'subscription.cancelled',
+];
+
+test('event catalogue: append-only names, each emitted type is listed, reserved types say so', () => {
+  assert.equal(EVENT_TYPES.length, 27);
+  assert.equal(new Set(EVENT_TYPE_NAMES).size, EVENT_TYPE_NAMES.length);
+  for (const type of WIRED) assert.ok(isEventType(type), type);
+  for (const row of EVENT_TYPES) assert.ok(row.emittedBy && (row.since === null || /^\d+\.\d+\.\d+$/.test(row.since)), row.type);
+  const emittedNow = EVENT_TYPES.filter((row) => row.since).map((row) => row.type).sort();
+  assert.deepEqual(emittedNow, [...WIRED, 'features.changed', 'settings.applied'].sort());
+  assert.equal(isEventType('order.exploded'), false);
+});
+
+test('events: emit appends one line and runs in-process subscribers; unknown types and failing subscribers never throw', () => {
+  const root = tempData();
+  try {
+    const bus = createEventBus({ dataPath: root, log: quiet, autoDispatch: false });
+    const seen = [];
+    bus.subscribe('audit', { handle: (evt) => seen.push(evt.type) });
+    bus.subscribe('broken', { handle: () => { throw new Error('boom'); } });
+    bus.subscribe('orders-only', { types: ['order.paid'], handle: (evt) => seen.push(`only:${evt.type}`) });
+    const evt = bus.emit('order.created', { orderId: 'o1' });
+    assert.match(evt.id, /^evt_[0-9a-z]{12}[0-9a-f]{10}$/);
+    bus.emit('order.paid', { orderId: 'o1' });
+    assert.equal(bus.emit('not.a.type', {}), null);
+    assert.deepEqual(seen, ['order.created', 'order.paid', 'only:order.paid']);
+    const lines = outbox(root);
+    assert.deepEqual(lines.map((e) => e.type), ['order.created', 'order.paid']);
+    assert.equal(lines[0].data.orderId, 'o1');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('events: after a crash between the append and the delivery, a restart delivers each event exactly once per subscriber', async () => {
+  const root = tempData();
+  try {
+    // Process 1: the subscribers exist, the events are written, the process dies before dispatching.
+    const first = createEventBus({ dataPath: root, log: quiet, autoDispatch: false });
+    first.subscribe('webhooks', { durable: true, handle: () => {} });
+    first.subscribe('email', { durable: true, handle: () => {} });
+    first.emit('order.paid', { orderId: 'a' });
+    first.emit('checkout.started', { ref: 'r1' });
+    first.emit('order.paid', { orderId: 'b' });
+    // Process 2: catch-up from the cursors.
+    const got = { webhooks: [], email: [] };
+    const second = createEventBus({ dataPath: root, log: quiet, autoDispatch: false });
+    second.subscribe('webhooks', { durable: true, handle: (evt) => got.webhooks.push(evt.id) });
+    second.subscribe('email', { durable: true, types: ['order.paid'], handle: (evt) => got.email.push(evt.data.orderId) });
+    await second.dispatch();
+    assert.equal(got.webhooks.length, 3);
+    assert.deepEqual(got.email, ['a', 'b']);
+    // Process 3: nothing is delivered again.
+    const third = createEventBus({ dataPath: root, log: quiet, autoDispatch: false });
+    const again = [];
+    third.subscribe('webhooks', { durable: true, handle: (evt) => again.push(evt.id) });
+    third.subscribe('email', { durable: true, handle: (evt) => again.push(evt.id) });
+    await third.dispatch();
+    assert.deepEqual(again, []);
+    const cursors = JSON.parse(readFileSync(eventCursorsPath(root), 'utf8')).subscribers;
+    assert.equal(cursors.webhooks.cursor, outbox(root).at(-1).id);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('events: a failing durable subscriber is retried with backoff, keeps its order, and a poisoned event is parked after 5 failures', async () => {
+  const root = tempData();
+  const clock = { now: Date.parse('2026-11-01T10:00:00Z') };
+  try {
+    const bus = createEventBus({ dataPath: root, clock: () => clock.now, log: quiet, autoDispatch: false });
+    const calls = [];
+    bus.subscribe('hub-notify', {
+      durable: true,
+      handle: (evt) => {
+        calls.push(evt.data.n);
+        if (evt.data.n === 1) throw new Error('hub down');
+      },
+    });
+    bus.emit('order.paid', { n: 1 });
+    bus.emit('order.paid', { n: 2 });
+    await bus.dispatch();
+    assert.deepEqual(calls, [1], 'the next event waits: delivery is in order');
+    await bus.dispatch();
+    assert.deepEqual(calls, [1], 'no retry before the backoff (1 minute)');
+    for (const wait of [1, 5, 30, 120]) {
+      clock.now += wait * MINUTE + 1;
+      await bus.dispatch();
+    }
+    assert.deepEqual(calls, [1, 1, 1, 1, 1, 2], 'parked after 5 failures, then the next event goes');
+    const row = bus.readCursors().subscribers['hub-notify'];
+    assert.equal(row.parked.length, 1);
+    assert.equal(row.parked[0].attempts, 5);
+    assert.match(row.parked[0].error, /hub down/);
+    assert.equal(row.failing, null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('events: compaction keeps 14 days and never drops an event at or after the lowest cursor', async () => {
+  const root = tempData();
+  const clock = { now: Date.parse('2026-10-01T10:00:00Z') };
+  try {
+    const bus = createEventBus({ dataPath: root, clock: () => clock.now, log: quiet, autoDispatch: false, maxLines: 1000 });
+    let stuck = true;
+    bus.subscribe('slow', { durable: true, handle: () => { if (stuck) throw new Error('later'); } });
+    bus.subscribe('fast', { durable: true, handle: () => {} });
+    for (let day = 0; day < 30; day += 1) {
+      bus.emit('stock.changed', { day });
+      clock.now += 24 * 60 * MINUTE;
+    }
+    await bus.dispatch();
+    let result = bus.compact();
+    assert.equal(result.dropped, 0, 'the slow subscriber still needs every event');
+    stuck = false;
+    clock.now += 3 * 60 * MINUTE;
+    await bus.dispatch();
+    result = bus.compact();
+    const left = outbox(root);
+    assert.ok(result.dropped >= 15, `dropped ${result.dropped}`);
+    assert.ok(left.every((e) => clock.now - Date.parse(e.at) <= 14 * 24 * 60 * MINUTE), 'only the last 14 days stay');
+    // A torn last line (a crash mid-append) is skipped, not fatal.
+    appendFileSync(eventsPath(root), '{"id":"evt_x","type":"order.p');
+    assert.equal(outbox(root).length, left.length);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('events HTTP: shop, form and lead flows emit the 18 wired event types; a failing durable subscriber never breaks a request', async () => {
+  const savedOpen = process.env.CMS_LOCAL_OPEN;
+  process.env.CMS_LOCAL_OPEN = '1';
+  try {
+    await withShop(async ({ base, root, hub, admin }) => {
+      const json = { 'Content-Type': 'application/json' };
+      // Stock, a low-stock line and a paid card order.
+      const coffee = await createProduct(base, admin, { name: 'Kaffe', price: 199, stockQty: 5, lowStockAt: 3 });
+      const v = browser(base);
+      await v.post('/cart/add', { product: coffee.id, quantity: '3' });
+      await v.post('/cart/options', { email: 'ola@example.com', consent: '1' });
+      await v.post('/checkout', { provider: 'stripe', terms: '1', email: 'ola@example.com' });
+      assert.equal((await payStripe(hub, v, 'cs_test_1')).status, 200);
+      const order = (await api(base, admin, 'GET', '/orders')).data[0];
+      assert.equal((await api(base, admin, 'POST', `/orders/${order.id}/ship`, { carrier: 'posten', trackingNumber: '123' })).status, 200);
+      assert.equal((await api(base, admin, 'POST', `/orders/${order.id}/refund`, { amount: 10 })).status, 200);
+      // A cancelled checkout and an unpaid order that is cancelled.
+      const w = browser(base);
+      await w.post('/cart/add', { product: coffee.id });
+      await w.post('/checkout', { provider: 'stripe', terms: '1', email: 'kari@example.com' });
+      const ref = new URL(hub.sessions.get('cs_test_2').successUrl).searchParams.get('ref');
+      assert.equal((await w.get(`/checkout/cancel?ref=${ref}`)).status, 303);
+      const manual = await api(base, admin, 'POST', '/orders', { productName: 'Manuell', quantity: 1, amount: 100, customerName: 'Per' });
+      assert.equal((await api(base, admin, 'POST', `/orders/${manual.data.id}/cancel`)).status, 200);
+      // Bookings.
+      const all = Object.fromEntries(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].map((d) => [d, [['09:00', '17:00']]]));
+      await shopSettings(base, admin, { bookings: { hours: all, payMode: 'both', minNoticeMinutes: 0 } });
+      const cut = await createProduct(base, admin, { name: 'Klipp', price: 450, kind: 'booking', booking: { durationMinutes: 30 } });
+      const start = new Date(Date.now() + 2 * 86_400_000);
+      start.setUTCHours(10, 0, 0, 0);
+      const booking = await api(base, admin, 'POST', '/shop/admin/bookings', { productId: cut.id, start: start.toISOString(), customerName: 'Kari', force: true });
+      assert.equal(booking.status, 201);
+      assert.equal((await api(base, admin, 'PUT', `/shop/admin/bookings/${booking.data.id}`, { status: 'cancelled' })).status, 200);
+      // A subscription that renews and is cancelled.
+      const box = await createProduct(base, admin, { name: 'Abonnement', price: 299, kind: 'subscription', subscription: { interval: 'month', intervalCount: 1 } });
+      const s = browser(base);
+      await s.post('/cart/add', { product: box.id });
+      await s.post('/checkout', { provider: 'stripe', terms: '1', email: 'sub@example.com' });
+      assert.equal((await payStripe(hub, s, 'cs_test_3')).status, 200);
+      hub.invoices.set('in_2', { id: 'in_2', paid: true, subscriptionId: 'sub_cs_test_3', billingReason: 'subscription_cycle', amountMinor: 29900, currency: 'nok', customerEmail: 'sub@example.com' });
+      await fetch(`${base}/checkout/notify`, { method: 'POST', headers: json, body: JSON.stringify({ type: 'invoice.paid', id: 'in_2' }) });
+      const sub = (await api(base, admin, 'GET', '/shop/admin/subscriptions')).data[0];
+      assert.equal((await api(base, admin, 'POST', `/shop/admin/subscriptions/${sub.id}/cancel`, { atPeriodEnd: true })).status, 200);
+      // A review, a list signup and a form post.
+      assert.equal((await fetch(`${base}/reviews`, { method: 'POST', headers: json, body: JSON.stringify({ productId: coffee.id, rating: 5, name: 'Ola', email: 'ola@example.com', text: 'God kaffe' }) })).status, 201);
+      assert.equal((await fetch(`${base}/leads`, { method: 'POST', headers: json, body: JSON.stringify({ email: 'news@example.com' }) })).status, 201);
+      assert.equal((await fetch(`${base}/forms/contact/submit`, { method: 'POST', headers: { ...json, Accept: 'application/json' }, body: JSON.stringify({ name: 'Per', email: 'per@example.com', message: 'Hei' }) })).status, 201);
+
+      const events = outbox(root);
+      const types = new Set(events.map((e) => e.type));
+      for (const type of WIRED) assert.ok(types.has(type), `${type} was emitted`);
+      const paid = events.find((e) => e.type === 'order.paid' && e.data.orderId === order.id);
+      assert.equal(paid.data.customerOrderIndex, 1);
+      assert.equal(paid.data.orderCount, 1);
+      const low = events.find((e) => e.type === 'stock.low');
+      assert.deepEqual([low.data.productId, low.data.qty, low.data.lowStockAt], [coffee.id, 2, 3]);
+      const changed = events.filter((e) => e.type === 'stock.changed' && e.data.productId === coffee.id);
+      assert.ok(changed.some((e) => e.data.prevQty === 5 && e.data.qty === 2), 'the paid order took 3');
+      const statuses = events.filter((e) => e.type === 'checkout.status_changed').map((e) => e.data.status);
+      assert.ok(statuses.includes('paid') && statuses.includes('cancelled'));
+      const captured = events.find((e) => e.type === 'checkout.email_captured');
+      assert.equal(captured.data.email, 'ola@example.com');
+      assert.equal(captured.data.consent.cartReminder, true);
+      const booked = events.find((e) => e.type === 'booking.created');
+      assert.ok(booked.data.start && booked.data.end, 'bookings carry start and end');
+      const ids = events.map((e) => e.id);
+      assert.equal(new Set(ids).size, ids.length, 'every event has its own id');
+    });
+  } finally {
+    if (savedOpen === undefined) delete process.env.CMS_LOCAL_OPEN;
+    else process.env.CMS_LOCAL_OPEN = savedOpen;
+  }
+});
+
+test('events HTTP: a durable subscriber that throws does not change the order flow', async () => {
+  await withShop(async ({ base, root, hub, admin }) => {
+    const { createEventBus: makeBus } = await import('../server/events.js');
+    // A second bus on the same folder stands in for a broken subscriber in the serving process.
+    const broken = makeBus({ dataPath: root, log: quiet });
+    broken.subscribe('broken', { durable: true, handle: () => { throw new Error('always'); } });
+    const coffee = await createProduct(base, admin, { name: 'Te', price: 99 });
+    const v = browser(base);
+    await v.post('/cart/add', { product: coffee.id });
+    await v.post('/checkout', { provider: 'stripe', terms: '1', email: 'te@example.com' });
+    assert.equal((await payStripe(hub, v, 'cs_test_1')).status, 200);
+    await broken.dispatch();
+    assert.equal((await api(base, admin, 'GET', '/orders')).data.length, 1);
+    assert.ok(broken.readCursors().subscribers.broken.failing, 'the failure is kept for a retry');
+  });
+});
