@@ -5,6 +5,9 @@
     "plan": "scripts/security/plan-id-offenders.json",
     "pii": "scripts/security/client-data-offenders.json"
   },
-  "codemodSkip": [],
+  "codemodSkipReason": "The hub keeps a byte-for-byte copy of server/features.js (lib/cms-features.js), which the release train check compares. Reword its comments together with the owner values in server/feature-tree.json, and copy both to the hub in the same step.",
+  "codemodSkip": [
+    "server/features.js"
+  ],
   "scrubExclude": []
 }
