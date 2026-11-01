@@ -24,8 +24,7 @@ import { ClientCMS } from '@damianhch/client-cms/ClientCMS';
 - `server/` is the API and the scripts injected into public HTML.
 - `client/` is the React admin UI. JSX stays in `.jsx` files.
 - `admin-dist/` is the Vite build of `client/admin-main.jsx`. Generated. Do not edit.
-- `test/` is node:test against `server/`.
-- `admin/` is an unused second entry. It imports `client/ClientCMS.jsx`.
+- `test/` is node:test against `server/` and the admin modules (JSX is bundled with esbuild in `test/_jsx.js`).
 
 ## Server modules
 
@@ -54,7 +53,7 @@ import { ClientCMS } from '@damianhch/client-cms/ClientCMS';
 
 ## Client modules
 
-`ClientCMS.jsx` is the shell. Panels: products, orders, payments, blog, analytics, email, media, general (pages and inbox), site editor. `admin-main.jsx` is only the Vite entry. The shop tab is `EcommercePanel.jsx`; its pages are in `Shop*.jsx`, with shared pieces in `shop-ui.jsx` and product shop fields in `ShopCommerceFields.jsx`.
+`ClientCMS.jsx` (the package export) renders `app/AdminApp.jsx`: sign-in, then the shell in `app/` (hash router, route table, access rules). Panels live by area in `panels/<area>/` (home, orders, products, shop, blog, marketing, site, analytics, settings, shared); each area's `screens.jsx` is what the route table loads lazily. Texts are in `i18n/` (nb and en). `admin-main.jsx` is only the Vite entry. See [../admin-shell.md](../admin-shell.md).
 
 New and moved panels use the design system in `client/ui/` (tokens, primitives, `#/__ui` gallery) and call the API only through `client/api.js`. See [../design-system.md](../design-system.md).
 

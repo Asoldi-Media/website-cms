@@ -14,7 +14,7 @@ The CMS ships in three trains. Each train is released, canaried and rolled out a
 
 Nothing here changes a Hostinger environment variable. Pushes are done by a developer, never by an automated agent.
 
-1. **All tasks of the train are merged**, and these pass in `website-cms`: `npm test`, `npm run lint`, `npm run build:admin`, `npm run test:ui-gallery`, and, once they exist, `npm run test:admin`, `scripts/i18n-check.mjs` and `scripts/jargon-check.mjs`.
+1. **All tasks of the train are merged**, and these pass in `website-cms`: `npm test`, `npm run lint`, `npm run build:admin`, `npm run test:ui-gallery`, `npm run test:ui-lint` (admin texts), `npm run test:admin-shell` (admin shell in a browser, see [admin-shell.md](admin-shell.md)), and, once it exists, `scripts/jargon-check.mjs`.
 2. **Train check:** `node scripts/release-train.mjs check <version> --from v<previous> --hub ../asoldi-website`. It checks:
    - the feature registry is append-only (no key removed, renamed or retyped, no enum value lost; `test/fixtures/feature-keys.v1.json` is frozen);
    - **hub registry sync first:** when the train adds feature keys, bundles or spec sections, the hub's synced copy (`data/cms-feature-tree.json`, written by the hub's sync script) must already match. Push the hub first, then show it with `--hub <hub repo>` or with a saved `GET /api/hub/site-config` response (`--site-config <file>`, read-only) whose `featureTree.registryVersion` is at least the CMS's;

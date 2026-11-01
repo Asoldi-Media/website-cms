@@ -74,6 +74,8 @@ import { ClientCMS } from '@damianhch/client-cms/ClientCMS';
 
 Optionally hide the main site nav/footer when `pathname === '/admin'`.
 
+The admin routes inside `/admin` with the URL hash (`/admin#/orders`, `/admin#/settings/payments`), so the host app needs only the one `/admin` route. See [docs/admin-shell.md](docs/admin-shell.md).
+
 ---
 
 ## 4. Env on the client host

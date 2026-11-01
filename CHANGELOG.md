@@ -4,6 +4,10 @@
 
 - Website forms can bind a terms or privacy checkbox to the new `termsAccept` lead key: the lead records `termsAcceptedAt` and its marketing consent stays unchanged. Each bound form in `cms.site.json` may carry `consentEvidence` (the box, heading and button text the visitor saw). Existing seeds and forms work as before.
 - An inbox form whose field map names a consent or terms box keeps the answer as an extra field (`yes` or `no`) on the submission.
+- Admin: a new shell with deep links (`#/orders`, `#/settings/payments`, ...), a menu built from the site's features and the user's rank, a top bar and drawer on phones, and panels that load when opened. It opens on `#/home`; Stripe and PayPal onboarding return to `#/settings/payments`. The social sync placeholder is gone. Without `GET /api/cms/features` the menu comes from the hub flags as before. `@damianhch/client-cms/ClientCMS` renders the new shell; existing panels work as they did. See [docs/admin-shell.md](docs/admin-shell.md).
+- Admin in Norwegian (default) or English: each user picks a language in the user menu, saved with `PUT /api/cms/admin/me { lang }` and returned by `GET /api/cms/admin/me` and the user list. Dates and times show in Oslo time on a 24-hour clock.
+- The admin's first load drops from about 2 MB of JavaScript (the email template editor was preloaded on every page) to under 300 KB. The email template editor loads only on its own page and no longer reports usage to its maker.
+- `dev-server.mjs` can take its site config from a JSON file (`CMS_DEV_HUB_CONFIG`, local development only). New checks: `npm run test:ui-lint` (admin texts) and `npm run test:admin-shell` (the admin in a browser).
 
 ## 2.2.2 (2026-10-23)
 
