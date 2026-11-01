@@ -264,3 +264,73 @@ test('hub config: the client admin password from the hub is applied through the 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('hub config: a hub that never answers does not hold up the first requests after a restart, with or without a saved answer', async () => {
+  // site-config requests are taken and never answered (the CMS gives up after its 10 s timeout).
+  let asked = 0;
+  const app = express();
+  app.get('/api/hub/site-config', () => {
+    asked += 1;
+  });
+  app.post('/api/hub/heartbeat', (_req, res) => res.json({ ok: true }));
+  const server = await listen(app);
+  const hubUrl = `http://127.0.0.1:${server.address().port}`;
+  const savedAnswer = { name: 'Kafe', features: { users: true, ecommerce: true }, ecommerceCatalogType: 'menu', featureEnforcement: 'log' };
+  // The CMS waits up to 10 s for the hub; well under that means nothing waited for it (about 0.1 s on an idle machine).
+  const bound = 4000;
+  try {
+    for (const withSaved of [true, false]) {
+      const root = tempData();
+      if (withSaved) {
+        mkdirSync(path.dirname(hubConfigPath(root)), { recursive: true });
+        writeFileSync(hubConfigPath(root), JSON.stringify({ v: 1, savedAt: '2026-10-31T10:00:00.000Z', config: savedAnswer }));
+      }
+      const clock = { now: Date.parse('2026-11-01T10:00:00Z') };
+      const cms = await bootWithClock({ dataPath: root, hubUrl, clock });
+      try {
+        const started = Date.now();
+        const cart = await fetch(`${cms.base}/cart.json`);
+        const cartMs = Date.now() - started;
+        assert.equal(cart.status, 200);
+        assert.ok(cartMs < bound, `the cart answered in ${cartMs} ms (${withSaved ? 'saved answer' : 'nothing saved'})`);
+        if (withSaved) {
+          const t = Date.now();
+          const catalog = await fetch(`${cms.base}/catalog`);
+          const catalogMs = Date.now() - t;
+          assert.equal(catalog.status, 200, 'the saved answer enables the shop while the hub is silent');
+          assert.ok(catalogMs < bound, `the catalog answered in ${catalogMs} ms from the saved answer`);
+          assert.ok(asked >= 1, 'a background fetch was started');
+        }
+      } finally {
+        server.closeAllConnections();
+        await cms.close();
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test('hub config: peek() never waits; it loads the saved answer, else gives null for a linked site', async () => {
+  const root = tempData();
+  try {
+    const clock = { now: Date.parse('2026-11-01T10:00:00Z') };
+    let fetches = 0;
+    const never = () => { fetches += 1; return new Promise(() => {}); };
+    const cfg = createHubConfig({ hubUrl: 'http://hub.test', siteKey: SITE_KEY, dataPath: root, fetchImpl: never, fallback, clock: () => clock.now, log: { warn() {} } });
+    assert.equal(cfg.peek(), null, 'nothing saved and no answer yet');
+    mkdirSync(path.dirname(hubConfigPath(root)), { recursive: true });
+    writeFileSync(hubConfigPath(root), JSON.stringify({ v: 1, savedAt: '2026-10-31T10:00:00.000Z', config: { name: 'Saved', features: { users: true } } }));
+    assert.equal(cfg.peek().name, 'Saved');
+    assert.equal(cfg.status().stale, true);
+    assert.equal(fetches, 0, 'peek asks nobody');
+    assert.equal((await cfg.get()).name, 'Saved', 'the first get serves the saved answer without waiting');
+    assert.equal(fetches, 1, 'and starts one fetch in the background');
+    const unlinked = createHubConfig({ hubUrl: '', siteKey: SITE_KEY, dataPath: root, fallback, clock: () => clock.now });
+    assert.equal(unlinked.peek().fallback, true, 'a site without a hub peeks its fallback');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

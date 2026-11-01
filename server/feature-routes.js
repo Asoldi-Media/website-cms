@@ -17,17 +17,23 @@
  *  - on:  it is refused: admin calls 403 { code: 'feature_off', key }, browser pages and form posts
  *    404 "Ikke tilgjengelig", other public calls 404 { code: 'feature_off' }.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'fs';
 import { join } from 'path';
-import { writeJsonAtomic } from './atomic-write.js';
+import { writeFileAtomic, writeJsonAtomic } from './atomic-write.js';
 import { zonedDate } from './scheduler.js';
 
 export const ENFORCEMENT_MODES = Object.freeze(['off', 'log', 'on']);
 export const DEFAULT_ENFORCEMENT = 'log';
 export const ROUTE_CLASSES = Object.freeze(['core', 'retained']);
-const LINES_PER_DAY = 500;
+export const BLOCK_LINES_PER_DAY = 500;
+const LINES_PER_DAY = BLOCK_LINES_PER_DAY;
 const DAYS_KEPT = 14;
 const TOP_MAX = 10;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Own lines between two counts of today's lines in the file (what another process wrote meanwhile). */
+const RECOUNT_EVERY = 50;
+/** Tail of the line file read to count today's lines (500 lines are about 60 KB). */
+const COUNT_TAIL_BYTES = 256 * 1024;
 
 /** Every route of the CMS router and what it needs. Append a row with every new route. */
 export const ROUTE_FEATURES = Object.freeze({
@@ -95,13 +101,14 @@ export const ROUTE_FEATURES = Object.freeze({
     'POST /admin/posts': 'blog.posts',
     'PUT /admin/posts/:id': 'blog.posts',
     'DELETE /admin/posts/:id': 'blog.posts',
-    // Analytics.
+    // Analytics. The first-party tracker runs on every site and its visits go to Asoldi whatever the
+    // plan, so its two routes are core; the owner's analytics pages and settings need the key.
     'GET /analytics': 'analytics',
     'PUT /analytics': 'analytics',
     'POST /analytics/verify': 'analytics',
     'GET /analytics/public': 'analytics',
-    'GET /analytics/collect.js': 'analytics',
-    'POST /analytics/collect': 'analytics',
+    'GET /analytics/collect.js': 'core',
+    'POST /analytics/collect': 'core',
     'GET /analytics/overview': 'analytics',
     // Catalog and products.
     'GET /catalog': 'shop',
@@ -253,15 +260,74 @@ export function featureBlocksDailyPath(dataPath) {
 
 /**
  * Block log for one site: each would-block (log mode) or block (on mode) is counted per day
- * (Europe/Oslo date) and written as a line, at most 500 lines a day. Counts are kept in memory and
- * merged into the daily file on flush() (a few seconds after a block, and before each heartbeat).
+ * (Europe/Oslo date) and written as a line, about 500 lines a day at most. The line count is taken
+ * from the file itself (once a day per process and again every 50 own lines), so the cap holds
+ * across restarts and across processes (each may add up to 49 lines between two counts). Counts
+ * are kept in memory and merged into the daily file on flush() (a few seconds after a block, and
+ * before each heartbeat). prune() (a daily job) keeps the lines of the last 14 days.
  */
 export function createFeatureBlocks({ dataPath, clock = () => Date.now(), log = console, flushDelayMs = 5000 } = {}) {
     const linesPath = featureBlocksPath(dataPath);
     const dailyPath = featureBlocksDailyPath(dataPath);
     const pending = new Map(); // date -> { count, top: Map }
-    const linesToday = { date: null, count: 0 };
+    /** Today's lines: `known` in the file at the last count, `since` written by this process after it. */
+    let linesToday = { date: null, known: 0, since: 0 };
     let timer = null;
+
+    /** The lines of a date in the file (read from its tail; lines are in time order). */
+    function countLines(date) {
+        let text;
+        let fd = null;
+        try {
+            if (!existsSync(linesPath))
+                return 0;
+            fd = openSync(linesPath, 'r');
+            const size = fstatSync(fd).size;
+            const length = Math.min(size, COUNT_TAIL_BYTES);
+            const buffer = Buffer.alloc(length);
+            readSync(fd, buffer, 0, length, size - length);
+            text = buffer.toString('utf8');
+            if (length < size)
+                text = text.slice(text.indexOf('\n') + 1);
+        }
+        catch {
+            return 0;
+        }
+        finally {
+            if (fd !== null)
+                closeSync(fd);
+        }
+        const lines = text.split('\n');
+        let n = 0;
+        for (let i = lines.length - 1; i >= 0; i -= 1) {
+            if (!lines[i].trim())
+                continue;
+            let at;
+            try {
+                at = Date.parse(JSON.parse(lines[i]).at);
+            }
+            catch {
+                continue;
+            }
+            if (!Number.isFinite(at))
+                continue;
+            const day = zonedDate(at);
+            if (day === date)
+                n += 1;
+            else if (day < date)
+                break;
+        }
+        return n;
+    }
+
+    /** Whether one more line may be written today (counts the file when the day changes or every 50 lines). */
+    function lineAllowed(date) {
+        if (linesToday.date !== date)
+            linesToday = { date, known: countLines(date), since: 0 };
+        else if (linesToday.since >= RECOUNT_EVERY && linesToday.known + linesToday.since < LINES_PER_DAY)
+            linesToday = { date, known: countLines(date), since: 0 };
+        return linesToday.known + linesToday.since < LINES_PER_DAY;
+    }
 
     function readDaily() {
         try {
@@ -307,12 +373,8 @@ export function createFeatureBlocks({ dataPath, clock = () => Date.now(), log = 
         const name = `${key} ${route}`;
         row.top.set(name, (row.top.get(name) || 0) + 1);
         pending.set(date, row);
-        if (linesToday.date !== date) {
-            linesToday.date = date;
-            linesToday.count = 0;
-        }
-        if (linesToday.count < LINES_PER_DAY) {
-            linesToday.count += 1;
+        if (lineAllowed(date)) {
+            linesToday.since += 1;
             try {
                 mkdirSync(join(String(dataPath || ''), 'cms', 'private', 'state'), { recursive: true });
                 appendFileSync(linesPath, `${JSON.stringify({ at: new Date(now).toISOString(), key, route, mode })}\n`);
@@ -348,7 +410,56 @@ export function createFeatureBlocks({ dataPath, clock = () => Date.now(), log = 
         return (Number(readDaily()[date]?.count) || 0) + (pending.get(date)?.count || 0);
     }
 
-    return { record, flush, daily, today };
+    /**
+     * Keep the lines of the last 14 days (and at most 14 x 500 lines). Lines another process adds
+     * while this runs are kept. Returns { kept, dropped }.
+     */
+    function prune({ now = clock() } = {}) {
+        let text;
+        try {
+            if (!existsSync(linesPath))
+                return { kept: 0, dropped: 0 };
+            text = readFileSync(linesPath, 'utf8');
+        }
+        catch {
+            return { kept: 0, dropped: 0 };
+        }
+        const cutoff = zonedDate(now - (DAYS_KEPT - 1) * DAY_MS);
+        const lines = text.split('\n').filter((line) => line.trim());
+        let kept = lines.filter((line) => {
+            try {
+                const at = Date.parse(JSON.parse(line).at);
+                return Number.isFinite(at) && zonedDate(at) >= cutoff;
+            }
+            catch {
+                return false;
+            }
+        });
+        if (kept.length > DAYS_KEPT * LINES_PER_DAY)
+            kept = kept.slice(-DAYS_KEPT * LINES_PER_DAY);
+        const dropped = lines.length - kept.length;
+        if (!dropped)
+            return { kept: kept.length, dropped: 0 };
+        let out = kept.map((line) => `${line}\n`).join('');
+        try {
+            const size = statSync(linesPath).size;
+            const before = Buffer.byteLength(text);
+            if (size > before)
+                out += readFileSync(linesPath).subarray(before).toString('utf8');
+        }
+        catch { /* gone: nothing to add */ }
+        try {
+            writeFileAtomic(linesPath, out);
+        }
+        catch (error) {
+            log.warn?.(`[cms] The feature block log could not be pruned (${error?.code || 'error'}).`);
+            return { kept: lines.length, dropped: 0 };
+        }
+        linesToday = { date: null, known: 0, since: 0 };
+        return { kept: kept.length, dropped };
+    }
+
+    return { record, flush, daily, today, prune };
 }
 
 function wantsHtml(req) {
@@ -361,21 +472,19 @@ function wantsHtml(req) {
 const OFF_PAGE = '<!doctype html><meta charset="utf-8"><title>Ikke tilgjengelig</title><p>Ikke tilgjengelig.</p>';
 
 /**
- * Guard for one site. `getConfig()` gives the (cached) hub config, `isEffective(config, key)` the
- * resolved tree's answer, `blocks` the block log. Returns { middleware, requireFeature, check }.
+ * Guard for one site. `getConfig()` gives the (cached) hub config, `peekConfig()` the config at hand
+ * without waiting (null when there is none yet), `isEffective(config, key)` the resolved tree's
+ * answer, `blocks` the block log. Returns { middleware, requireFeature, check, decide }.
+ *
+ * Requests never wait for the hub: they are decided on the config at hand (memory, else the saved
+ * answer). With none yet the default mode (log) applies: the request is served at once and the
+ * check runs in the background when the config arrives. Jobs use check(), which may wait.
  */
-export function createFeatureGuard({ getConfig, isEffective, blocks, log = console }) {
-    /** { allowed, effective, mode } for a key now. Never throws (an error allows). */
-    async function check(key, { route = `job ${key}`, record = true } = {}) {
+export function createFeatureGuard({ getConfig, peekConfig = () => null, isEffective, blocks, log = console }) {
+    /** { allowed, effective, mode } for a key and a config. Never throws (an error allows). */
+    function decide(key, config, { route = `job ${key}`, record = true } = {}) {
         if (ROUTE_CLASSES.includes(key))
             return { allowed: true, effective: true, mode: null };
-        let config;
-        try {
-            config = await getConfig();
-        }
-        catch {
-            return { allowed: true, effective: true, mode: null };
-        }
         const mode = enforcementMode(config);
         let effective;
         try {
@@ -390,6 +499,29 @@ export function createFeatureGuard({ getConfig, isEffective, blocks, log = conso
         if (record)
             blocks.record({ key, route, mode });
         return { allowed: mode !== 'on', effective, mode };
+    }
+
+    /** { allowed, effective, mode } for a key now (waits for the config). Never throws (an error allows). */
+    async function check(key, options = {}) {
+        if (ROUTE_CLASSES.includes(key))
+            return { allowed: true, effective: true, mode: null };
+        let config;
+        try {
+            config = await getConfig();
+        }
+        catch {
+            return { allowed: true, effective: true, mode: null };
+        }
+        return decide(key, config, options);
+    }
+
+    function peek() {
+        try {
+            return peekConfig() || null;
+        }
+        catch {
+            return null;
+        }
     }
 
     function refuse(req, res, key) {
@@ -410,14 +542,23 @@ export function createFeatureGuard({ getConfig, isEffective, blocks, log = conso
             const row = resolveKey(req);
             if (!row || ROUTE_CLASSES.includes(row.key))
                 return next();
-            check(row.key, { route: row.route }).then(({ allowed }) => {
-                if (allowed)
-                    return next();
-                refuse(req, res, row.key);
-            }, () => next()).catch((error) => {
-                if (!res.headersSent)
-                    next(error);
-            });
+            const config = peek();
+            if (!config) {
+                // Nothing at hand yet: the default mode (log) serves the request; record once the config is in.
+                next();
+                void check(row.key, { route: row.route }).catch(() => { });
+                return;
+            }
+            let allowed = true;
+            try {
+                allowed = decide(row.key, config, { route: row.route }).allowed;
+            }
+            catch (error) {
+                log.warn?.(`[cms] Feature check for ${row.key} failed: ${error?.message || error}`);
+            }
+            if (allowed)
+                return next();
+            refuse(req, res, row.key);
         };
     }
 
@@ -427,5 +568,6 @@ export function createFeatureGuard({ getConfig, isEffective, blocks, log = conso
         /** Route-level middleware for one key. */
         requireFeature: (key) => guardFor((req) => ({ key, route: `${req.method} ${req.route?.path || req.path}` })),
         check,
+        decide,
     };
 }

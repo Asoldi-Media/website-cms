@@ -4,6 +4,9 @@
  *
  *  - In memory for `ttlMs` (60 s). After that the cached answer is still served while one fetch
  *    runs in the background (stale-while-revalidate); concurrent callers share that one fetch.
+ *  - Cold start: when a last good answer is on disk, the first call serves it at once (stale) and
+ *    starts one fetch in the background, so a slow hub never holds up the first requests after a
+ *    restart. Only a site with nothing saved waits for its first answer (as before the cache).
  *  - Last known good: every valid answer (status 200, a JSON object) is written atomically to
  *    {dataPath}/cms/private/state/hub-config.json, without the one-shot fields (pendingAdmin,
  *    pendingSettings, clientAdmin). When the hub fails, the last good answer is served and marked
@@ -63,7 +66,7 @@ function stableKey(value) {
 /**
  * Hub config cache. `prepare(raw)` turns a hub answer into the config the routes use;
  * `fallback()` gives the config without any hub answer. `clock` and `fetchImpl` are for tests.
- * Returns { get, refresh, onChange, status, current, linked }.
+ * Returns { get, peek, refresh, onChange, status, current, linked }.
  */
 export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_TTL_MS, localMode = false, fetchImpl = fetch, fallback = () => ({}), prepare = (raw) => raw, clock = () => Date.now(), log = console, timeoutMs = FETCH_TIMEOUT_MS } = {}) {
     const linked = Boolean(hubUrl && siteKey);
@@ -226,15 +229,24 @@ export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_
 
     /**
      * The config to use now. Fresh enough: from memory. Older: from memory while one fetch runs in
-     * the background. The first call waits for the hub, and so does every call that comes while
+     * the background. The first call serves the saved answer at once when there is one (and fetches
+     * in the background); without one it waits for the hub, and so does every call that comes while
      * that first fetch runs. `fresh: true` waits for a new answer (one fetch shared by concurrent
      * callers), and still gets the last good one when the hub fails.
      */
     async function get({ fresh = false } = {}) {
         if (!linked)
             return localConfig();
-        if (fresh || !attempted)
+        if (fresh)
             return refresh();
+        if (!attempted) {
+            if (!current)
+                current = readLkg();
+            if (!current)
+                return refresh();
+            void refresh();
+            return current.config;
+        }
         if (!current && inFlight)
             return inFlight;
         const now = clock();
@@ -245,9 +257,26 @@ export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_
         return serve();
     }
 
+    /**
+     * The config without waiting: from memory, else the saved answer (loaded, marked stale), else
+     * null for a linked site that has never had an answer. An unlinked site gets its local config
+     * when it has been read, else the fallback (null while a local file waits to be read).
+     */
+    function peek() {
+        if (linked) {
+            if (!current)
+                current = readLkg();
+            return current?.config || null;
+        }
+        if (local)
+            return local.config;
+        return existsSync(devFile) && !hubUrl && localMode ? null : fallback();
+    }
+
     return {
         linked,
         get,
+        peek,
         refresh,
         /** The cached config without asking the hub (null before the first answer). */
         current: () => (linked ? current?.config || null : local?.config || null),

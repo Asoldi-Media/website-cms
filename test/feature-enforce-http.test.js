@@ -7,6 +7,7 @@ import { api, browser, createProduct, payStripe, withShop } from './_shop-harnes
 import { resolveFeatures } from '../server/features.js';
 import { createFeatureBlocks, createFeatureGuard, featureBlocksPath } from '../server/feature-routes.js';
 import { runLocalBlogOnce } from '../server/local-blog-job.js';
+import createCmsRoutes from '../server/routes.js';
 
 /** site-config with a feature tree for a set of services and an agency spec. */
 function siteConfig({ services, tierId = 'tier-1-standard', spec = {}, enforcement = 'log' }) {
@@ -157,4 +158,156 @@ test('local posts run only while blog.autoPosts is effective', async () => {
   assert.equal(disabled.skipped, 'disabled', 'the env switch still comes first');
   const notConfigured = await runLocalBlogOnce({ env: { LOCAL_BLOG_ENABLED: '1' }, featureOn: async () => true });
   assert.equal(notConfigured.skipped, 'not-configured');
+});
+
+function blockLines(root) {
+  return existsSync(featureBlocksPath(root)) ? readFileSync(featureBlocksPath(root), 'utf8').split('\n').filter((l) => l.trim()) : [];
+}
+
+test('feature blocks: the 500-line day cap holds across three restarts on the same day', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'asoldi-blocks-'));
+  try {
+    const clock = { now: Date.parse('2026-11-01T09:00:00Z') };
+    for (let start = 0; start < 3; start += 1) {
+      // Each start is a new process: nothing carried over in memory.
+      const blocks = createFeatureBlocks({ dataPath: root, clock: () => clock.now, flushDelayMs: 0 });
+      for (let i = 0; i < 300; i += 1) {
+        blocks.record({ key: 'blog.posts', route: 'GET /posts', mode: 'log' });
+        clock.now += 1000;
+      }
+      blocks.flush();
+    }
+    assert.equal(blockLines(root).length, 500, 'at most 500 lines that day');
+    const blocks = createFeatureBlocks({ dataPath: root, clock: () => clock.now, flushDelayMs: 0 });
+    assert.equal(blocks.today(), 900, 'every block is still counted');
+    // The next day writes lines again.
+    clock.now = Date.parse('2026-11-02T09:00:00Z');
+    blocks.record({ key: 'blog.posts', route: 'GET /posts', mode: 'log' });
+    assert.equal(blockLines(root).length, 501);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('feature blocks: a second process sees the lines the first one wrote (a recount every 50 lines)', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'asoldi-blocks-'));
+  try {
+    const clock = { now: Date.parse('2026-11-01T09:00:00Z') };
+    const a = createFeatureBlocks({ dataPath: root, clock: () => clock.now, flushDelayMs: 0 });
+    const b = createFeatureBlocks({ dataPath: root, clock: () => clock.now, flushDelayMs: 0 });
+    for (let i = 0; i < 400; i += 1) {
+      a.record({ key: 'shop', route: 'GET /catalog', mode: 'log' });
+      b.record({ key: 'shop', route: 'GET /catalog', mode: 'log' });
+    }
+    const n = blockLines(root).length;
+    assert.ok(n >= 500 && n < 600, `two processes stay close to the cap (${n} lines)`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('feature blocks: prune keeps the lines of the last 14 days, and the daily job is registered', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'asoldi-blocks-'));
+  try {
+    const DAY = 24 * 60 * 60 * 1000;
+    const clock = { now: Date.parse('2026-10-01T10:00:00Z') };
+    const blocks = createFeatureBlocks({ dataPath: root, clock: () => clock.now, flushDelayMs: 0 });
+    for (let d = 0; d < 20; d += 1) {
+      for (let i = 0; i < 3; i += 1) blocks.record({ key: 'blog.posts', route: 'GET /posts', mode: 'log' });
+      clock.now += DAY;
+    }
+    clock.now -= DAY; // the last day written: 2026-10-20
+    assert.deepEqual(blocks.prune({ now: clock.now }), { kept: 42, dropped: 18 });
+    const dates = new Set(blockLines(root).map((l) => JSON.parse(l).at.slice(0, 10)));
+    assert.equal(dates.size, 14);
+    assert.ok(!dates.has('2026-10-06') && dates.has('2026-10-07') && dates.has('2026-10-20'));
+    assert.deepEqual(blocks.prune({ now: clock.now }), { kept: 42, dropped: 0 }, 'a second run changes nothing');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  const routerRoot = mkdtempSync(path.join(tmpdir(), 'asoldi-blocks-'));
+  try {
+    const router = createCmsRoutes({ dataPath: routerRoot, siteKey: 'prune-site', adminSecret: 'test-secret' });
+    router.cms.scheduler.stop();
+    assert.ok(router.cms.scheduler.jobIds().includes('features.blocks.prune'));
+  } finally {
+    rmSync(routerRoot, { recursive: true, force: true });
+  }
+});
+
+test('enforcement log mode: the site tracker records no would-blocks on a plan without analytics', async () => {
+  await withShop(async ({ base, root, hub }) => {
+    // Tier 1 without the analytics key.
+    await useConfig(hub, base, siteConfig({ services: ['site', 'changes', 'blog'], enforcement: 'log' }));
+    assert.equal((await fetch(`${base}/analytics/collect.js`)).status, 200);
+    const collect = await fetch(`${base}/analytics/collect`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ events: [{ type: 'pageview', path: '/' }] }) });
+    assert.equal(collect.status, 200);
+    const tracker = blockLines(root).map((l) => JSON.parse(l)).filter((l) => l.route.includes('/analytics/collect'));
+    assert.deepEqual(tracker, []);
+    // In on mode the tracker keeps collecting too.
+    await useConfig(hub, base, siteConfig({ services: ['site', 'changes', 'blog'], enforcement: 'on' }));
+    assert.equal((await fetch(`${base}/analytics/collect.js`)).status, 200);
+  });
+});
+
+test('feature guard: a request never waits for the hub; with no config at hand it is served and checked in the background', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'asoldi-guard-'));
+  try {
+    const blocks = createFeatureBlocks({ dataPath: root, flushDelayMs: 0 });
+    let resolveConfig;
+    const pending = new Promise((r) => { resolveConfig = r; });
+    const guard = createFeatureGuard({ getConfig: () => pending, peekConfig: () => null, isEffective: () => false, blocks });
+    let nexted = 0;
+    guard.middleware({ method: 'GET', path: '/posts' }, {}, () => { nexted += 1; });
+    assert.equal(nexted, 1, 'served at once');
+    assert.equal(blocks.today(), 0);
+    resolveConfig({ featureEnforcement: 'log' });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(blocks.today(), 1, 'recorded when the config came');
+    // A config at hand that says on refuses at once, without asking getConfig.
+    const seen = [];
+    const on = createFeatureGuard({ getConfig: () => new Promise(() => {}), peekConfig: () => ({ featureEnforcement: 'on' }), isEffective: () => false, blocks });
+    const res = { status(code) { seen.push(code); return this; }, json() { return this; }, type() { return this; }, send() { return this; } };
+    on.middleware({ method: 'GET', path: '/posts', get: () => '' }, res, () => seen.push('next'));
+    assert.deepEqual(seen, [404]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('local posts: a site without blog.autoPosts says so once per start, naming the key', async () => {
+  const saved = { NODE_ENV: process.env.NODE_ENV, LOCAL_BLOG_ENABLED: process.env.LOCAL_BLOG_ENABLED };
+  process.env.NODE_ENV = 'test';
+  process.env.LOCAL_BLOG_ENABLED = '1';
+  const root = mkdtempSync(path.join(tmpdir(), 'asoldi-blogjob-'));
+  const lines = [];
+  const log = console.log;
+  console.log = (...args) => lines.push(args.join(' '));
+  const express = (await import('express')).default;
+  const { listen } = await import('./_cms-boot.js');
+  const app = express();
+  app.use(express.json());
+  // No hub: the built-in config has no SEO bundle, so blog.autoPosts is not on.
+  const router = createCmsRoutes({ dataPath: root, siteKey: 'blog-site', adminSecret: 'test-secret', hubEnroll: false, bootDelayMs: 60_000 });
+  app.use('/api/cms', router);
+  const server = await listen(app);
+  const tick = (now) => fetch(`http://127.0.0.1:${server.address().port}/api/cms/_test/tick`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ now }) }).then((r) => r.json());
+  try {
+    const start = Date.now();
+    await tick(new Date(start + 60_000).toISOString());
+    await tick(new Date(start + 7 * 60 * 60_000).toISOString());
+    await tick(new Date(start + 14 * 60 * 60_000).toISOString());
+    assert.ok(router.cms.scheduler.state().jobs['blog.autoPosts'].runs >= 3, 'the job ran on every tick');
+    const told = lines.filter((l) => l.includes('[local-blog]') && l.includes('blog.autoPosts'));
+    assert.equal(told.length, 1, told.join(' | '));
+  } finally {
+    console.log = log;
+    router.cms.scheduler.stop();
+    await new Promise((r) => server.close(r));
+    rmSync(root, { recursive: true, force: true });
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });

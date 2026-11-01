@@ -412,6 +412,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     const featureBlocks = createFeatureBlocks({ dataPath: resolvedDataPath, clock });
     const featureGuard = createFeatureGuard({
         getConfig: () => hubConfig.get(),
+        // Requests are decided on the config at hand and never wait for the hub (feature-routes.js).
+        peekConfig: () => hubConfig.peek(),
         isEffective: (config, key) => featureStore.isEffective(config, key),
         blocks: featureBlocks,
     });
@@ -1491,15 +1493,23 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     scheduler.register({ id: 'backups.prune', everyMs: 24 * 60 * 60 * 1000 }, ({ now }) => {
         pruneBackupsUnderLock(resolvedDataPath, { now });
     });
-    scheduler.register({ id: 'events.dispatch', everyMs: 60 * 1000 }, () => events.dispatch());
-    scheduler.register({ id: 'events.compact', at: '03:30', tz: 'Europe/Oslo' }, () => {
+    // Delivery runs only while a durable subscriber exists, so a site without one writes nothing every minute.
+    scheduler.register({ id: 'events.dispatch', everyMs: 60 * 1000 }, () => events.dispatch(), { when: () => events.hasDurable() });
+    scheduler.register({ id: 'events.compact', at: '03:30', tz: 'Europe/Oslo' }, async () => {
+        while (events.running())
+            await events.running().catch(() => { });
         events.compact();
+    });
+    scheduler.register({ id: 'features.blocks.prune', at: '03:40', tz: 'Europe/Oslo' }, ({ now }) => {
+        featureBlocks.prune({ now });
     });
     scheduler.register({ id: 'settings.seed', everyMs: 5 * 60 * 1000 }, () => {
         applySeedSetup();
     });
     if (localBlogEnabled(process.env)) {
-        // Automatic local posts run only while blog.autoPosts is an effective feature of this site.
+        // Automatic local posts run only while blog.autoPosts is an effective feature of this site. A site whose plan
+        // does not include it says so once per start, naming the key.
+        let toldFeatureOff = false;
         scheduler.register({ id: 'blog.autoPosts', everyMs: SIX_HOURS_MS }, async () => {
             const result = await runLocalBlogOnce({
                 store,
@@ -1509,7 +1519,11 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
                 env: process.env,
                 featureOn: async () => (await featureGuard.check('blog.autoPosts', { record: false })).effective,
             });
-            if (result?.skipped && !['not-due', 'feature-off'].includes(result.skipped))
+            if (result?.skipped === 'feature-off' && !toldFeatureOff) {
+                toldFeatureOff = true;
+                console.log(`[local-blog] ${siteKey} skipped: the feature blog.autoPosts is not on for this site, so no automatic posts are written.`);
+            }
+            else if (result?.skipped && !['not-due', 'feature-off'].includes(result.skipped))
                 console.log(`[local-blog] ${siteKey} skipped: ${result.skipped}`);
         });
     }
