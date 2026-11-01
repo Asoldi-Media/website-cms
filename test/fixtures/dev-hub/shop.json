@@ -1,0 +1,16 @@
+{
+  "name": "Prøvebutikken",
+  "domain": "",
+  "websitePlan": "tier-3-ecommerce",
+  "ecommerceCatalogType": "normal",
+  "analyticsLevel": "advanced",
+  "features": {
+    "users": true,
+    "general": true,
+    "ecommerce": true,
+    "blog": true,
+    "emailMarketing": true,
+    "analytics": true,
+    "socialSync": false
+  }
+}

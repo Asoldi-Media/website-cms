@@ -1,0 +1,438 @@
+#!/usr/bin/env node
+/**
+ * Browser smoke for the admin shell. It starts dev-server.mjs with a temporary data folder and a
+ * synthetic shop preset (CMS_DEV_HUB_CONFIG), signs in through the local-open session and checks:
+ *  - every route at 1440 px and 390 px: no console or page error, no horizontal scroll, no raw
+ *    enum or feature key on screen; a screenshot of each goes to test-results/admin/;
+ *  - deep links survive a reload and the browser's back button;
+ *  - the first load (entry + shell) is at most 300 KB of JavaScript, and the GrapesJS email
+ *    editor loads only on #/marketing/email/templates;
+ *  - the Asoldi sign-in landing (/api/cms/admin/sso) and the local-open sign-in still sign in,
+ *    and a used sign-in link does not;
+ *  - the Stripe/PayPal return (/admin?payments=stripe) opens #/settings/payments;
+ *  - without GET /api/cms/features the legacy menu shows; a writer never reaches owner-only
+ *    routes; the language switch works and is remembered.
+ *
+ *   node scripts/admin-shell-smoke.mjs [--modules <dir with node_modules/playwright>] [--cdp <url>]
+ *        [--public-host <name|ip|auto>] [--port 4610] [--out test-results/admin] [--preset <json>]
+ *
+ * Needs a built admin (npm run build:admin). Playwright is passed in with --modules (no new
+ * dependency here); without --cdp it launches Playwright's Chromium. The sign-in check uses a
+ * second CMS in this process with a stand-in hub on 127.0.0.1. Nothing leaves this machine.
+ * Exit 0 = pass, 1 = failures, 2 = cannot run.
+ */
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import dns from 'node:dns/promises';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) => {
+  if (a.startsWith('--')) acc.push([a.slice(2), all[i + 1] && !all[i + 1].startsWith('--') ? all[i + 1] : 'true']);
+  return acc;
+}, []));
+const PORT = Number(args.port || 4610);
+const OUT = path.resolve(args.out || path.join(ROOT, 'test-results', 'admin'));
+const PRESET = path.resolve(args.preset || path.join(ROOT, 'test', 'fixtures', 'dev-hub', 'shop.json'));
+const INITIAL_JS_LIMIT = 300 * 1024;
+const NB = JSON.parse(readFileSync(path.join(ROOT, 'client', 'i18n', 'nb.json'), 'utf8'));
+// The shell's own check (CMS_LOCAL_OPEN) must only apply to the dev server, not to the sign-in CMS below.
+delete process.env.CMS_LOCAL_OPEN;
+
+function loadModule(name) {
+  const roots = [import.meta.url, ...(args.modules ? [path.join(path.resolve(args.modules), 'noop.js')] : [])];
+  for (const root of roots) {
+    try {
+      return createRequire(root)(name);
+    }
+    catch { /* next */ }
+  }
+  return null;
+}
+
+/** The address the browser uses for this machine: loopback, a name, or (auto) this container's private IPv4. */
+function publicHost() {
+  const wanted = args['public-host'];
+  if (!wanted) return '127.0.0.1';
+  if (wanted !== 'auto') return wanted;
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const nic of list || []) if (nic.family === 'IPv4' && !nic.internal) return nic.address;
+  }
+  return '127.0.0.1';
+}
+
+/** Chrome's debugging port answers only to an IP or localhost Host header, so resolve a container name first. */
+async function cdpUrl(raw) {
+  const url = new URL(raw);
+  if (!/^[\d.]+$/.test(url.hostname) && url.hostname !== 'localhost') url.hostname = (await dns.lookup(url.hostname, { family: 4 })).address;
+  return url.toString().replace(/\/$/, '');
+}
+
+async function waitForHttp(url, timeoutMs = 30000) {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return;
+    }
+    catch { /* not up yet */ }
+    if (Date.now() > until) throw new Error(`${url} did not answer`);
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+
+/** A small synthetic public site (the site-editor test pages) for the editor's preview frame. */
+function syntheticSite(dir) {
+  const pub = path.join(dir, 'public');
+  mkdirSync(path.join(pub, 'om-oss'), { recursive: true });
+  const fixtures = path.join(ROOT, 'test', 'fixtures', 'site-editor');
+  writeFileSync(path.join(pub, 'index.html'), readFileSync(path.join(fixtures, 'index.html')));
+  writeFileSync(path.join(pub, 'om-oss', 'index.html'), readFileSync(path.join(fixtures, 'about.html')));
+  return dir;
+}
+
+function startDevServerProcess(dataPath, host, siteDir) {
+  const child = spawn(process.execPath, [path.join(ROOT, 'dev-server.mjs')], {
+    // The dev server serves ./public from its working folder as the client site.
+    cwd: siteDir,
+    env: { ...process.env, CMS_DATA_PATH: dataPath, CMS_DEV_HUB_CONFIG: PRESET, CMS_LOCAL_OPEN: '1', PORT: String(PORT), HOST: host, NODE_ENV: 'development' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const log = [];
+  child.stdout.on('data', (d) => log.push(String(d)));
+  child.stderr.on('data', (d) => log.push(String(d)));
+  return { child, log };
+}
+
+/** A hub stand-in for the Asoldi sign-in check: each issued token works once. */
+async function startSignInHub() {
+  const tokens = new Map();
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      if (req.method === 'POST' && req.url === '/api/cms/sso/redeem') {
+        const token = JSON.parse(body || '{}').token;
+        const ok = tokens.get(token) === 'fresh';
+        if (ok) tokens.set(token, 'used');
+        res.writeHead(ok ? 200 : 401, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify(ok ? { ok: true, by: 'smoke@example.com' } : { ok: false }));
+      }
+      res.writeHead(404, { 'content-type': 'application/json' });
+      return res.end('{"message":"Not found"}');
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    issue() {
+      const token = randomBytes(32).toString('base64url');
+      tokens.set(token, 'fresh');
+      return token;
+    },
+    close: () => new Promise((r) => server.close(r)),
+  };
+}
+
+async function startSignInCms(hubUrl, dataPath, host) {
+  const { default: express } = await import('express');
+  const { default: createCmsRoutes, mountCmsAdmin } = await import('../server/routes.js');
+  const app = express();
+  app.use(express.json());
+  app.use('/api/cms', createCmsRoutes({ dataPath, hubUrl, siteKey: 'smoke-sso-site', hubEnroll: false, adminSecret: randomBytes(24).toString('hex') }));
+  mountCmsAdmin(app, { publicPath: dataPath });
+  const server = await new Promise((resolve) => {
+    const s = app.listen(PORT + 1, host, () => resolve(s));
+  });
+  return { close: () => new Promise((r) => server.close(r)) };
+}
+
+/** Concrete paths for every route (detail routes get sample ids). */
+async function routePaths() {
+  const { ROUTES } = await import('../client/app/routes.js');
+  return ROUTES.filter((r) => !r.redirect).map((r) => ({ id: r.id, label: r.label, path: r.path.replace(':id', r.id.startsWith('blog') ? '1' : 'sample-1').replace('/*', '') }));
+}
+
+/** Runs in the page: visible text that shows a raw enum (snake_case) or a feature key. */
+function rawEnums() {
+  const found = [];
+  const skip = 'code, pre, textarea, input, select, option, script, style, iframe, svg, [data-raw-ok]';
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const el = n.parentElement;
+    if (!el || el.closest(skip)) continue;
+    const s = getComputedStyle(el);
+    if (s.display === 'none' || s.visibility === 'hidden') continue;
+    const text = n.textContent;
+    const hit = text.match(/\b[a-z]+_[a-z_]+\b/) || text.match(/\b(shop|email|blog|site|seo|forms|content|reviews|social|integrations|users|analytics|changeRequests|experiments|i18n)\.[a-zA-Z]+(\.[a-zA-Z]+)*\b/)
+      || text.match(/\b(notEntitled|feature_off|feature_locked|employee|writer|member)\b/);
+    if (hit) found.push(`${hit[0]} in "${text.trim().slice(0, 60)}"`);
+  }
+  return found;
+}
+
+async function main() {
+  const pw = loadModule('playwright') || loadModule('playwright-core');
+  if (!pw) {
+    console.error('Playwright is not installed here. Pass --modules <dir that holds node_modules/playwright>.');
+    process.exit(2);
+  }
+  if (!existsSync(path.join(ROOT, 'admin-dist', 'index.html'))) {
+    console.error('No built admin in admin-dist. Run npm run build:admin first.');
+    process.exit(2);
+  }
+  const failures = [];
+  const fail = (msg) => {
+    failures.push(msg);
+    console.log(`  FAIL ${msg}`);
+  };
+  const ok = (msg) => console.log(`  ok   ${msg}`);
+  const check = (cond, good, bad = good) => (cond ? ok(good) : fail(bad));
+
+  const host = publicHost();
+  const bindHost = args['public-host'] ? '0.0.0.0' : '127.0.0.1';
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'cms-admin-smoke-'));
+  const dev = startDevServerProcess(path.join(tmp, 'dev'), bindHost, syntheticSite(path.join(tmp, 'site')));
+  const signInHub = await startSignInHub();
+  let signInCms = null;
+  let browser = null;
+  const base = `http://${host}:${PORT}`;
+  const ssoBase = `http://${host}:${PORT + 1}`;
+  mkdirSync(OUT, { recursive: true });
+  try {
+    await waitForHttp(`http://127.0.0.1:${PORT}/api/cms/config`);
+    signInCms = await startSignInCms(signInHub.url, path.join(tmp, 'sso'), bindHost);
+    ok(`dev server with ${path.relative(ROOT, PRESET)} at ${base}`);
+
+    // (c) The first load: the entry and everything it preloads.
+    const html = await (await fetch(`http://127.0.0.1:${PORT}/admin/`)).text();
+    const initial = [...html.matchAll(/<(?:script[^>]+src|link[^>]+rel="modulepreload"[^>]+href)="([^"]+\.js)"/g)].map((m) => m[1]);
+    let bytes = 0;
+    for (const src of initial) bytes += (await (await fetch(`http://127.0.0.1:${PORT}${src}`)).arrayBuffer()).byteLength;
+    check(initial.length > 0 && bytes <= INITIAL_JS_LIMIT, `first load: ${(bytes / 1024).toFixed(1)} KB of JavaScript in ${initial.length} file(s) (limit 300 KB)`, `first load is ${(bytes / 1024).toFixed(1)} KB (limit 300 KB): ${initial.join(', ')}`);
+    check(!/email-editor/.test(html), 'the email editor is not preloaded', 'the first load preloads the email editor');
+
+    browser = args.cdp ? await pw.chromium.connectOverCDP(await cdpUrl(args.cdp)) : await pw.chromium.launch();
+    const errors = [];
+    const thirdParty = new Set();
+    const ownHosts = new Set([new URL(base).host, new URL(ssoBase).host]);
+    const contextFor = async (width, { token } = {}) => {
+      const context = await browser.newContext({ viewport: { width, height: width < 600 ? 844 : 900 }, reducedMotion: 'reduce', locale: 'nb-NO', timezoneId: 'Europe/Oslo' });
+      // The init script also runs on about:blank, which has no storage.
+      if (token) await context.addInitScript((value) => { try { localStorage.setItem('adminToken', value); } catch { /* about:blank */ } }, token);
+      context.on('page', (page) => {
+        const where = () => new URL(page.url()).hash || page.url();
+        page.on('pageerror', (e) => errors.push(`page error on ${where()}: ${String(e?.stack || e).split('\n').slice(0, 3).join(' | ')}`));
+        page.on('request', (r) => {
+          const url = new URL(r.url());
+          if (/^https?:$/.test(url.protocol) && !ownHosts.has(url.host)) thirdParty.add(`${url.origin}${url.pathname} (from ${where()})`);
+        });
+        page.on('console', (m) => {
+          if (m.type() !== 'error') return;
+          const source = m.location()?.url || '';
+          // GET /api/cms/features answers 404 on a CMS without the features endpoint: the shell falls back on purpose.
+          if (/status of 404/.test(m.text()) && /\/api\/cms\/features$/.test(source)) return;
+          // This network has no way out; calls to other hosts are listed as notes below, not failures.
+          if (/^https?:/.test(source) && !ownHosts.has(new URL(source).host)) return;
+          errors.push(`console on ${where()}: ${m.text()} ${source}`);
+        });
+      });
+      return context;
+    };
+    const h1 = async (page) => ((await page.locator('main h1').count()) ? ((await page.locator('main h1').first().textContent()) || '').trim() : '');
+    const settle = async (page) => {
+      await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+      await page.waitForSelector('main h1, main iframe', { timeout: 10000 }).catch(() => {});
+      await page.waitForFunction(() => !document.querySelector('[data-cms-admin] [aria-busy="true"]'), null, { timeout: 15000 }).catch(() => {});
+      await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+    };
+    /** A full load of the admin at a hash in a new tab (as after typing the address), counting its requests. */
+    const open = async (context, hash) => {
+      const p = await context.newPage();
+      let requests = 0;
+      p.on('request', () => { requests += 1; });
+      await p.goto(`${base}/admin/#${hash}`);
+      await p.waitForSelector('main', { timeout: 20000 });
+      await settle(p);
+      return { p, requests: () => requests };
+    };
+
+    // (d) local-open: the dev server signs this machine in without a password.
+    const desk = await contextFor(1440);
+    const page = await desk.newPage();
+    const featureAnswers = [];
+    page.on('response', (r) => { if (r.url().endsWith('/api/cms/features')) featureAnswers.push(r.status()); });
+    await page.goto(`${base}/admin/`);
+    await page.waitForSelector('nav[aria-label="Hovedmeny"] a', { timeout: 20000 });
+    await settle(page);
+    check(new URL(page.url()).hash === '#/home' && (await h1(page)) === NB['nav.home'], 'local-open signs in and lands on #/home (Hjem)', `local-open landing: ${page.url()} "${await h1(page)}"`);
+    check((await page.evaluate(() => document.documentElement.lang)) === 'nb', '<html lang="nb">');
+    check(page.url().includes('/admin') && (await page.locator('text=Levert av Asoldi').count()) > 0, 'sidebar shows the "Levert av Asoldi" credit');
+
+    // Without the features endpoint the hub flags give the old tabs.
+    const nav = (await page.locator('nav[aria-label="Hovedmeny"] > ul > li > a').allTextContents()).map((s) => s.trim());
+    const legacyGroups = ['nav.home', 'nav.orders', 'nav.products', 'nav.customers', 'nav.bookings', 'nav.content', 'nav.reviews', 'nav.marketing', 'nav.site', 'nav.analytics'].map((k) => NB[k]);
+    check(featureAnswers.includes(404) && JSON.stringify(nav) === JSON.stringify(legacyGroups), `features endpoint absent (404): legacy menu ${nav.join(', ')}`, `menu ${JSON.stringify(nav)} (features answered ${featureAnswers.join(',')})`);
+    check(!(await page.locator('text=/Social sync|Dashboard \\(soon\\)/').count()), 'no social sync or "Dashboard (soon)" placeholder');
+
+    // Every route at both widths.
+    const routes = await routePaths();
+    for (const width of [1440, 390]) {
+      const context = width === 1440 ? desk : await contextFor(390, { token: await page.evaluate(() => localStorage.getItem('adminToken')) });
+      for (const r of routes) {
+        const { p, requests } = await open(context, r.path);
+        const hash = new URL(p.url()).hash;
+        const where = `${r.path} @${width}`;
+        if (!hash.startsWith(`#${r.path}`)) fail(`${where}: redirected to ${hash}`);
+        if (await p.locator(`text=${NB['locked.title']}`).count()) fail(`${where}: shows "${NB['locked.title']}" with the full shop preset`);
+        if (await p.locator(`text=${NB['error.screenTitle']}`).count()) fail(`${where}: the panel failed to render`);
+        const overflow = await p.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
+        if (overflow.scroll > overflow.client) fail(`${where}: horizontal scroll ${overflow.scroll} > ${overflow.client}`);
+        for (const hit of await p.evaluate(rawEnums)) fail(`${where}: raw value on screen: ${hit}`);
+        const grapes = await p.evaluate(() => performance.getEntriesByType('resource').some((e) => /\/email-editor-[^/]+\.js$/.test(e.name)));
+        const templates = r.path.startsWith('/marketing/email/templates');
+        if (grapes !== templates) fail(`${where}: email editor ${grapes ? 'loaded' : 'not loaded'}`);
+        // A panel that asks the API again and again (a render loop) shows up here.
+        if (requests() > 150) fail(`${where}: ${requests()} requests on one load`);
+        writeFileSync(path.join(OUT, `${r.id.replace(/[^a-z0-9.]+/gi, '-')}-${width}.png`), await p.screenshot({ fullPage: true, animations: 'disabled', caret: 'hide' }));
+        await p.close();
+      }
+      ok(`${routes.length} routes at ${width} px checked (overflow, raw values, email editor, screenshots)`);
+      if (width === 390) {
+        // The sidebar folds into a top bar and a drawer below 1024 px.
+        const { p } = await open(context, '/home');
+        await p.waitForSelector('header button[aria-label="Åpne menyen"]', { timeout: 15000 });
+        check(!(await p.locator('aside nav[aria-label="Hovedmeny"]').isVisible()), '390 px: the sidebar is folded away');
+        const userBox = await p.locator('header button[aria-haspopup="menu"]').boundingBox();
+        const clientWidth = await p.evaluate(() => document.documentElement.clientWidth);
+        check(userBox && userBox.x + userBox.width <= clientWidth, `390 px: the user menu sits inside the top bar (${Math.round(userBox?.x + userBox?.width)} <= ${clientWidth})`);
+        await p.click('header button[aria-label="Åpne menyen"]');
+        await p.waitForSelector('[role="dialog"] nav[aria-label="Hovedmeny"]');
+        await p.click(`[role="dialog"] a:has-text("${NB['nav.orders']}")`);
+        await p.waitForFunction(() => location.hash === '#/orders');
+        check(!(await p.locator('[role="dialog"]').count()), '390 px: the drawer menu navigates and closes');
+        await context.close();
+      }
+    }
+
+    // (a) Deep links survive a reload and the back button.
+    const deepLinks = [
+      ['/orders?tab=unfulfilled', NB['nav.ordersAll']], ['/settings/payments', NB['nav.settings']], ['/site/pages', null],
+      ['/marketing/email/templates', null], ['/blog?tab=pending', null], ['/products/new', NB['nav.products']],
+      ['/customers/sample-1', NB['nav.customers']], ['/reviews?tab=pending', NB['nav.reviews']], ['/bookings?view=week&date=2026-11-10', NB['nav.bookings']],
+      ['/site?route=/', null],
+    ];
+    for (const [link, title] of deepLinks) {
+      const { p: tab } = await open(desk, link);
+      const first = await h1(tab);
+      await tab.reload();
+      await settle(tab);
+      const afterReload = new URL(tab.url()).hash;
+      const reloadedTitle = await h1(tab);
+      await tab.click(`nav[aria-label="Hovedmeny"] a:has-text("${NB['nav.home']}")`);
+      await tab.waitForFunction(() => location.hash === '#/home');
+      await tab.goBack();
+      await tab.waitForFunction((want) => location.hash === want, `#${link}`, { timeout: 10000 }).catch(() => {});
+      await settle(tab);
+      const back = new URL(tab.url()).hash;
+      const backTitle = await h1(tab);
+      const good = afterReload === `#${link}` && back === `#${link}` && reloadedTitle === first && (!title || first === title) && backTitle === first;
+      check(good, `deep link #${link} survives reload and back ("${first || 'editor'}")`, `deep link #${link}: reload ${afterReload} "${reloadedTitle}", back ${back} "${backTitle}", title "${first}"`);
+      await tab.close();
+    }
+
+    // (e) Stripe/PayPal onboarding return.
+    await page.goto(`${base}/admin?payments=stripe`);
+    await page.waitForFunction(() => location.hash === '#/settings/payments', null, { timeout: 15000 }).catch(() => {});
+    await settle(page);
+    const returned = new URL(page.url());
+    const current = (await page.locator('nav[aria-label="Innstillinger"] a[aria-current="page"]').textContent().catch(() => '')).trim();
+    check(returned.hash === '#/settings/payments' && !returned.search.includes('payments') && current === NB['settings.payments'], 'payments return opens #/settings/payments (Betaling)', `payments return: ${returned.href} "${current}"`);
+
+    // Language: switch to English, kept after a reload (saved on /admin/me), then back.
+    await page.goto(`${base}/admin/#/home`);
+    await settle(page);
+    const menuButton = page.locator('aside button[aria-haspopup="menu"]');
+    await menuButton.click();
+    await page.click('[role="menuitem"]:has-text("English")');
+    await page.waitForFunction(() => document.documentElement.lang === 'en');
+    await page.reload();
+    await settle(page);
+    const englishNav = (await page.locator('nav[aria-label="Main menu"] > ul > li > a').allTextContents()).map((s) => s.trim());
+    check(englishNav.includes('Orders') && (await h1(page)) === 'Home' && (await page.evaluate(() => document.documentElement.lang)) === 'en', 'language switch to English is kept after a reload', `English: ${JSON.stringify(englishNav)} "${await h1(page)}"`);
+    writeFileSync(path.join(OUT, 'home-en-1440.png'), await page.screenshot({ fullPage: true }));
+    await page.locator('aside button[aria-haspopup="menu"]').click();
+    await page.click('[role="menuitem"]:has-text("Norsk")');
+    await page.waitForFunction(() => document.documentElement.lang === 'nb');
+    check((await h1(page)) === NB['nav.home'], 'and back to Norwegian');
+
+    // A writer: blog and media only; owner-only and staff routes send them to the blog.
+    const ownerToken = await page.evaluate(() => localStorage.getItem('adminToken'));
+    const made = await fetch(`http://127.0.0.1:${PORT}/api/cms/admin/users`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` }, body: JSON.stringify({ username: 'skribent', password: 'smoke-writer-2026', rank: 'writer' }) });
+    const writerLogin = await (await fetch(`http://127.0.0.1:${PORT}/api/cms/admin/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'skribent', password: 'smoke-writer-2026' }) })).json();
+    const writerContext = await contextFor(1440, { token: writerLogin.token });
+    const writer = await writerContext.newPage();
+    await writer.goto(`${base}/admin/#/settings/test`);
+    await writer.waitForFunction(() => location.hash === '#/blog', null, { timeout: 15000 }).catch(() => {});
+    await settle(writer);
+    const writerNav = (await writer.locator('nav[aria-label="Hovedmeny"] a').allTextContents()).map((s) => s.trim());
+    const writerSettings = await writer.locator(`a:has-text("${NB['nav.settings']}")`).count();
+    check(made.status === 201 && new URL(writer.url()).hash === '#/blog' && JSON.stringify(writerNav) === JSON.stringify([NB['nav.content'], NB['nav.site']]) && writerSettings === 0, `writer: owner-only #/settings/test goes to #/blog; menu ${writerNav.join(', ')}`, `writer: ${writer.url()} menu ${JSON.stringify(writerNav)} settings links ${writerSettings}`);
+    for (const blocked of ['/orders', '/settings/staff', '/site', '/home']) {
+      await writer.goto(`${base}/admin/#${blocked}`);
+      await writer.waitForFunction(() => location.hash === '#/blog', null, { timeout: 10000 }).catch(() => {});
+      if (new URL(writer.url()).hash !== '#/blog') fail(`writer reached #${blocked}`);
+    }
+    ok('writer: orders, staff, editor and home all redirect to the blog');
+    await writerContext.close();
+
+    // (d) The Asoldi sign-in landing, on a CMS that checks the link with a (stand-in) hub.
+    const token = signInHub.issue();
+    const ssoContext = await contextFor(1440);
+    const sso = await ssoContext.newPage();
+    await sso.goto(`${ssoBase}/api/cms/admin/sso?token=${token}`);
+    await sso.waitForSelector('nav[aria-label="Hovedmeny"] a', { timeout: 20000 }).catch(() => {});
+    await settle(sso);
+    const me = await sso.evaluate(async () => (await fetch('/api/cms/admin/me', { headers: { Authorization: `Bearer ${localStorage.getItem('adminToken')}` } })).json()).catch(() => ({}));
+    check(new URL(sso.url()).hash === '#/home' && me.support === true && me.username === 'asoldi-support', 'Asoldi sign-in landing signs in and opens #/home', `sign-in landing: ${sso.url()} ${JSON.stringify(me)}`);
+    await ssoContext.close();
+    // A used link does not sign in (the hub refuses it): the browser stays on the sign-in form.
+    const reuse = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const again = await reuse.newPage();
+    const refused = await again.goto(`${ssoBase}/api/cms/admin/sso?token=${token}`);
+    await again.goto(`${ssoBase}/admin/`);
+    await again.waitForSelector('main h1', { timeout: 15000 }).catch(() => {});
+    check(refused.status() === 401 && (await again.locator(`main h1:has-text("${NB['login.title']}")`).count()) === 1, 'a used sign-in link is refused and the admin asks for a password', `used link: status ${refused.status()}`);
+    await reuse.close();
+
+    if (errors.length) [...new Set(errors)].forEach((e) => fail(e));
+    else ok('no console or page errors');
+    for (const call of thirdParty) console.log(`  note request to another host: ${call}`);
+    await desk.close();
+  }
+  catch (error) {
+    fail(`smoke stopped: ${error?.stack || error}`);
+  }
+  finally {
+    // A browser reached over CDP may be shared: only the contexts made here were closed above.
+    if (browser && !args.cdp) await browser.close().catch(() => {});
+    dev.child.kill();
+    await signInCms?.close();
+    await signInHub.close();
+    await new Promise((r) => setTimeout(r, 300));
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  if (failures.length && dev.log.length) console.log(`\ndev server log:\n${dev.log.join('').slice(-3000)}`);
+  console.log(failures.length ? `\n${failures.length} check(s) failed.` : `\nAll admin shell checks passed. Screenshots: ${OUT}`);
+  process.exit(failures.length ? 1 : 0);
+}
+
+main().catch((error) => {
+  console.error(error?.stack || error);
+  process.exit(2);
+});
