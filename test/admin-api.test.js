@@ -166,3 +166,21 @@ test('/admin/me says support:true only for SSO and local sessions (gates #/__ui)
     else process.env.CMS_LOCAL_OPEN = prevOpen;
   }
 });
+
+test('messages follow the admin language through configureApi({ text }), and fall back to Norwegian', async () => {
+  const { calls } = harness(response(404, {}));
+  try {
+    configureApi({ text: (key, vars) => ({ 'api.notFound': 'Could not find what you asked for.', 'api.failed': `The request failed (${vars.status}).` })[key] || key });
+    await assert.rejects(() => api.get('/x'), (e) => e.message === 'Could not find what you asked for.');
+    assert.equal(calls.toasts.at(-1).message, 'Could not find what you asked for.');
+    assert.equal(errorMessage(418), 'The request failed (418).');
+    // The translator does not know the key (it returns the key): the Norwegian text is used.
+    assert.match(errorMessage(429), /For mange/);
+    configureApi({ text: () => { throw new Error('broken translator'); } });
+    assert.match(errorMessage(0), /Fikk ikke kontakt/);
+    assert.equal(errorMessage(400), 'Forespørselen feilet (400).');
+  }
+  finally {
+    configureApi({ text: () => '' });
+  }
+});

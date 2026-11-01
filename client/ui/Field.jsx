@@ -4,6 +4,7 @@
  */
 import { forwardRef, useId, useState } from 'react';
 import { Search, X } from 'lucide-react';
+import { t } from '../i18n/index.js';
 import { cx } from './cx.js';
 import { formatMinor, parseMoneyInput } from './money.js';
 
@@ -139,7 +140,7 @@ export function SearchInput({ label, value, onChange, placeholder, id, className
       <Search size={16} className="pointer-events-none absolute left-3 text-muted" aria-hidden="true" />
       <input id={controlId} type="search" value={value ?? ''} onChange={(e) => onChange?.(e.target.value)} placeholder={placeholder} className={cx(CONTROL, 'h-9 pl-9 pr-9')} {...rest} />
       {value ? (
-        <button type="button" onClick={() => onChange?.('')} aria-label="Tøm søket" className="cms-focus absolute right-2 inline-flex h-6 w-6 items-center justify-center rounded-cms-sm text-muted hover:bg-surface-2">
+        <button type="button" onClick={() => onChange?.('')} aria-label={t('ui.clearSearch')} className="cms-focus absolute right-2 inline-flex h-6 w-6 items-center justify-center rounded-cms-sm text-muted hover:bg-surface-2">
           <X size={14} aria-hidden="true" />
         </button>
       ) : null}
@@ -182,7 +183,7 @@ export function NumberInput({ label, hint, error, required, hideLabel, id, value
     <Input
       label={label}
       hint={hint}
-      error={error || (invalid ? 'Skriv et tall' : undefined)}
+      error={error || (invalid ? t('ui.enterNumber') : undefined)}
       required={required}
       hideLabel={hideLabel}
       id={id}
@@ -223,7 +224,7 @@ export function MoneyInput({ label, hint, error, required, hideLabel, id, valueM
     <Input
       label={label}
       hint={hint}
-      error={error || (invalid ? 'Skriv et beløp, for eksempel 1 499,50' : undefined)}
+      error={error || (invalid ? t('ui.enterAmount') : undefined)}
       required={required}
       hideLabel={hideLabel}
       id={id}
@@ -267,7 +268,7 @@ export function DateInput(props) {
 export function DateRange({ label, value, onChange, presets = [], className }) {
   const from = value?.from || '';
   const to = value?.to || '';
-  const error = from && to && to < from ? 'Sluttdatoen kan ikke være før startdatoen' : undefined;
+  const error = from && to && to < from ? t('ui.endBeforeStart') : undefined;
   return (
     <fieldset className={cx('space-y-2', className)}>
       <legend className="text-[13px] font-medium text-fg">{label}</legend>
@@ -284,8 +285,8 @@ export function DateRange({ label, value, onChange, presets = [], className }) {
         </div>
       ) : null}
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <DateInput label="Fra" value={from} max={to || undefined} onChange={(v) => onChange?.({ from: v, to })} />
-        <DateInput label="Til" value={to} min={from || undefined} error={error} onChange={(v) => onChange?.({ from, to: v })} />
+        <DateInput label={t('ui.from')} value={from} max={to || undefined} onChange={(v) => onChange?.({ from: v, to })} />
+        <DateInput label={t('ui.to')} value={to} min={from || undefined} error={error} onChange={(v) => onChange?.({ from, to: v })} />
       </div>
     </fieldset>
   );

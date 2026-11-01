@@ -6,7 +6,7 @@ import { normalizeCategory, normalizeProduct } from './catalog.js';
 import { normalizeOrder, normalizeSettings } from './orders.js';
 import { filterLeads, normalizeLead, normalizeList, slugifyListName } from './leads.js';
 import { normalizePost, publishDuePost, slugify as slugifyPost } from './blog.js';
-import { normalizeRank, publicUser } from './ranks.js';
+import { normalizeRank, normalizeUserLang, publicUser } from './ranks.js';
 import { normalizeAnalytics } from './analytics.js';
 import { normalizePayments } from './payments.js';
 import { normalizeSubmission } from './forms.js';
@@ -52,6 +52,7 @@ export function createStore(dataPath) {
         if (!raw || typeof raw !== 'object')
             return null;
         const createdAt = raw.createdAt || new Date().toISOString();
+        const lang = normalizeUserLang(raw.lang);
         return {
             id: String(raw.id || ''),
             username: String(raw.username || '').trim(),
@@ -60,6 +61,8 @@ export function createStore(dataPath) {
             email: String(raw.email || '').trim().toLowerCase(),
             avatarUrl: String(raw.avatarUrl || '').trim(),
             rank: normalizeRank(raw.rank),
+            // Stored only once the user picks an admin language, so older files stay as they were.
+            ...(lang ? { lang } : {}),
             createdAt,
         };
     }
@@ -74,6 +77,11 @@ export function createStore(dataPath) {
     }
     function writeAdmin(admin) {
         writeJson(ADMIN_PATH, admin);
+    }
+    /** { lang } when the owner has chosen an admin language, else {} (a new password keeps the choice). */
+    function adminLangField(admin) {
+        const lang = normalizeUserLang(admin?.lang);
+        return lang ? { lang } : {};
     }
     function migrateProducts(raw) {
         const rows = Array.isArray(raw) ? raw : [];
@@ -142,7 +150,7 @@ export function createStore(dataPath) {
         },
         async setAdminCredentials(username, password) {
             const hash = await this.hashPassword(password);
-            writeAdmin({ username, passwordHash: hash });
+            writeAdmin({ username, passwordHash: hash, ...adminLangField(readAdmin()) });
         },
         applyAdminHash(username, passwordHash) {
             if (!passwordHash)
@@ -151,8 +159,18 @@ export function createStore(dataPath) {
             writeAdmin({
                 username: String(username || current.username || 'admin').trim() || 'admin',
                 passwordHash,
+                ...adminLangField(current),
             });
             return { ok: true };
+        },
+        /** The site owner's admin language ('nb' or 'en'), kept next to the owner's login. */
+        setAdminLang(lang) {
+            const current = readAdmin();
+            const value = normalizeUserLang(lang);
+            if (!current || !value)
+                return { ok: false, error: current ? 'Unsupported language' : 'Admin not found' };
+            writeAdmin({ ...current, lang: value });
+            return { ok: true, lang: value };
         },
         async verifyAdmin(username, password) {
             const admin = readAdmin();
@@ -215,6 +233,8 @@ export function createStore(dataPath) {
                 users[i].avatarUrl = String(patch.avatarUrl || '').trim();
             if (patch.rank !== undefined)
                 users[i].rank = normalizeRank(patch.rank);
+            if (patch.lang !== undefined && normalizeUserLang(patch.lang))
+                users[i].lang = normalizeUserLang(patch.lang);
             if (patch.password)
                 users[i].passwordHash = await this.hashPassword(patch.password);
             writeUsers(users);

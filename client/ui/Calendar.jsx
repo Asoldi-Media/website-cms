@@ -3,6 +3,7 @@
  * 768 px. Used by bookings (WS6.57) and menu ordering slots (WS6.56). Events are buttons.
  */
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { t } from '../i18n/index.js';
 import { cx, toneClasses } from './cx.js';
 import { Button, IconButton } from './Button.jsx';
 import { agenda, calendarColumns, daysInView, isoDay, layoutDay, shiftDate, timeSlots } from './calendar-model.js';
@@ -43,16 +44,16 @@ export function Calendar({ view = 'week', date, events = [], resources = [], sta
   };
   const eventLabel = (e) => `${e.title}, ${fmt(new Date(e.start), TIME_FMT, locale)}–${fmt(new Date(e.end), TIME_FMT, locale)}${e.resourceLabel ? `, ${e.resourceLabel}` : ''}`;
   return (
-    <section aria-label="Kalender" className={cx('rounded-cms border border-subtle bg-surface shadow-cms', className)}>
+    <section aria-label={t('ui.calendar')} className={cx('rounded-cms border border-subtle bg-surface shadow-cms', className)}>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-subtle px-3 py-2">
         <div className="flex items-center gap-1">
-          <IconButton label={view === 'week' ? 'Forrige uke' : 'Forrige dag'} icon={ChevronLeft} size="sm" variant="secondary" onClick={() => onDateChange?.(shiftDate(view, date, -1))} />
-          <Button size="sm" variant="secondary" onClick={() => onDateChange?.(new Date())}>I dag</Button>
-          <IconButton label={view === 'week' ? 'Neste uke' : 'Neste dag'} icon={ChevronRight} size="sm" variant="secondary" onClick={() => onDateChange?.(shiftDate(view, date, 1))} />
+          <IconButton label={view === 'week' ? t('ui.prevWeek') : t('ui.prevDay')} icon={ChevronLeft} size="sm" variant="secondary" onClick={() => onDateChange?.(shiftDate(view, date, -1))} />
+          <Button size="sm" variant="secondary" onClick={() => onDateChange?.(new Date())}>{t('ui.today')}</Button>
+          <IconButton label={view === 'week' ? t('ui.nextWeek') : t('ui.nextDay')} icon={ChevronRight} size="sm" variant="secondary" onClick={() => onDateChange?.(shiftDate(view, date, 1))} />
           <h2 className="ml-2 text-sm font-semibold text-fg" aria-live="polite">{title}</h2>
         </div>
-        <div role="group" aria-label="Visning" className="flex gap-1">
-          {[['day', 'Dag'], ['week', 'Uke']].map(([id, text]) => (
+        <div role="group" aria-label={t('ui.view')} className="flex gap-1">
+          {[['day', t('ui.day')], ['week', t('ui.week')]].map(([id, text]) => (
             <Button key={id} size="sm" variant={view === id ? 'primary' : 'secondary'} aria-pressed={view === id} onClick={() => onViewChange?.(id)}>{text}</Button>
           ))}
         </div>
@@ -79,7 +80,7 @@ export function Calendar({ view = 'week', date, events = [], resources = [], sta
                   key={s}
                   type="button"
                   tabIndex={onSlotClick ? 0 : -1}
-                  aria-label={`Ledig ${fmt(c.day, DAY_FMT, locale)} ${s}${c.label ? `, ${c.label}` : ''}`}
+                  aria-label={t('ui.freeSlot', { day: fmt(c.day, DAY_FMT, locale), time: s, resource: c.label ? `, ${c.label}` : '' })}
                   onClick={() => onSlotClick?.({ start: slotStart(c.day, i), resourceId: c.resourceId })}
                   className={cx('cms-focus block h-10 w-full border-b border-subtle', onSlotClick ? 'hover:bg-surface-2' : 'cursor-default')}
                   disabled={!onSlotClick}
@@ -119,7 +120,7 @@ export function Calendar({ view = 'week', date, events = [], resources = [], sta
                   </li>
                 ))}
               </ul>
-            ) : <p className="mt-1 text-sm text-muted">Ingen avtaler</p>}
+            ) : <p className="mt-1 text-sm text-muted">{t('ui.noEvents')}</p>}
           </li>
         ))}
       </ol>
