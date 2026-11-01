@@ -27,7 +27,7 @@ const readJson = (rel) => JSON.parse(readFileSync(new URL(rel, import.meta.url),
 const MATRIX = readJson('./fixtures/feature-matrix.json');
 const FROZEN = readJson('./fixtures/feature-keys.v1.json');
 
-// WS8 delivery vocabulary (packages/suite/core/delivery/vocab.js), copied by hand: the only ids a bundle may use.
+// Delivery vocabulary (packages/suite/core/delivery/vocab.js), copied by hand: the only ids a bundle may use.
 const WS8_SERVICE_IDS = ['site', 'changes', 'seo', 'social', 'email', 'blog', 'ecom', 'dashboard', 'multilingual', 'unlimited', 'catalog', 'booking', 'backlinks'];
 const WS8_ONE_TIME_ADDON_IDS = ['pos', 'thirdpartyhost'];
 const WS8_TIER_SERVICES = {
@@ -95,7 +95,7 @@ test('owner decisions: blog on every tier, auto posts and the link network from 
   assert.ok(tiers[1].effective.has('blog.autoPosts') && tiers[2].effective.has('blog.autoPosts'));
   assert.ok(!tiers[0].entitled.has('seo.linkNetwork'));
   assert.ok(tiers[1].effective.has('seo.linkNetwork') && tiers[2].effective.has('seo.linkNetwork'), 'backlink network on by default from tier 2');
-  // Only the seo service may entitle automatic posts (WS8 SERVICE_EXCLUSIVE_FEATURES).
+  // Only the seo service may entitle automatic posts (delivery SERVICE_EXCLUSIVE_FEATURES).
   for (const [id, bundle] of BUNDLES) {
     if (id !== 'seo') assert.ok(!bundle.keys.has('blog.autoPosts'), `${id} must not entitle blog.autoPosts`);
   }
@@ -109,7 +109,7 @@ test('owner decisions: blog on every tier, auto posts and the link network from 
   assert.ok(customSeo.effective.has('blog.autoPosts') && !customSeo.entitled.has('seo.linkNetwork'));
 });
 
-test('(c) registry invariants: parents, owners, WS8 ids, tier services, budget', () => {
+test('(c) registry invariants: parents, owners, delivery ids, tier services, budget', () => {
   assert.deepEqual(validateRegistry(FEATURE_TREE), []);
   const keys = new Set(FEATURE_NODES.map((n) => n.key));
   for (const node of FEATURE_NODES) {
@@ -285,7 +285,7 @@ test('a hub that collapses a parent\'s children into the parent does not switch 
   const tier1 = servicesFor({ sitePlan: { tierId: 'tier-1-standard' } });
   const full = [...resolveFeatures({ services: tier1.services, tierId: tier1.tierId }).entitled];
   assert.ok(full.includes('blog.posts'));
-  // An older WS8 vocabulary mapped blog.posts to blog before sending the list.
+  // An older delivery vocabulary mapped blog.posts to blog before sending the list.
   const collapsed = full.filter((k) => !k.startsWith('blog.'));
   const resolved = resolveFeatures({ services: tier1.services, tierId: tier1.tierId, hubEntitled: collapsed, hubRegistryVersion: '2.3.0' });
   assert.ok(resolved.effective.has('blog.posts'), 'client-written posts stay on (owner decision Q19)');

@@ -2,12 +2,9 @@
   "about": "Tracked files that still carry internal planning words, with the number of findings each may have. test/secret-scan.test.js fails when a file that is not listed gets one or a count grows; a lower count passes. Lower the list with: node scripts/security/secret-scan.mjs --tracked --ratchet --shrink. Never add a file or raise a count.",
   "kind": "plan",
   "files": {
-    "client/ui/Calendar.jsx": 2,
-    "client/ui/dirty.js": 1,
-    "docs/feature-entitlements.md": 124,
-    "server/backup.js": 2,
+    "server/backup.js": 1,
     "server/feature-tree.json": 85,
     "server/features.js": 10,
-    "test/features.test.js": 9
+    "test/features.test.js": 5
   }
 }

@@ -36,7 +36,7 @@ const INCOMPLETE_GRACE_MS = 60 * 60 * 1000;
 /**
  * The personal-data registry entry for backups (§3.10 data inventory). Backups hold copies of
  * every JSON store, so an erase is not applied inside them: it takes effect when the set
- * expires (at most BACKUP_MAX_AGE_DAYS). privacy/registry.js (WS6.35) registers this as is.
+ * expires (at most BACKUP_MAX_AGE_DAYS). privacy/registry.js (customer records) registers this as is.
  */
 export const BACKUP_PERSONAL_DATA_STORE = Object.freeze({
     id: 'backups',

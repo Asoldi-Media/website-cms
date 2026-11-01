@@ -1,6 +1,6 @@
 /**
  * Calendar: day and week views with resource columns (staff, tables), and a list layout below
- * 768 px. Used by bookings (WS6.57) and menu ordering slots (WS6.56). Events are buttons.
+ * 768 px. Used by bookings (bookings calendar) and menu ordering slots. Events are buttons.
  */
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { t } from '../i18n/index.js';

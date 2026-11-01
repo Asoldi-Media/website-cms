@@ -1,6 +1,6 @@
 /**
  * Unsaved-changes tracking for SaveBar: isDirty, useDirty, and the leave guards that the
- * hash router (app/router.js, WS6.14) and the browser's beforeunload consult.
+ * hash router (app/router.js, admin shell) and the browser's beforeunload consult.
  */
 import { useEffect, useMemo, useRef } from 'react';
 
