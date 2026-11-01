@@ -1,6 +1,6 @@
 /** Shop section of the product editor: kind, MVA, shipping, variants, sale price and stock. */
 import { useState } from 'react';
-import { Btn, Check, Field, inputClass, useLoad, useShopApi } from './shop-ui.jsx';
+import { Btn, Check, Field, inputClass, useLoad, useShopApi } from '../shared/shop-ui.jsx';
 
 export const COMMERCE_KEYS = ['kind', 'taxClass', 'requiresShipping', 'sku', 'barcode', 'brand', 'weightGrams', 'salePrice', 'saleFrom', 'saleTo', 'backorders', 'lowStockAt', 'maxPerOrder', 'options', 'variants', 'digitalFiles', 'downloadLimit', 'downloadDays', 'booking', 'subscription', 'giftcard', 'reviewsEnabled'];
 

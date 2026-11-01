@@ -1,6 +1,6 @@
 /** Shared product fields used by the full editor and quick edit. */
 import { useRef, useState } from 'react';
-import { MediaPicker } from './MediaPanel.jsx';
+import { MediaPicker } from '../shared/MediaPanel.jsx';
 import { CommerceFields, commerceFromProduct, defaultCommerce } from './ShopCommerceFields.jsx';
 export const PRODUCT_TYPES = [
     { id: 'normal', label: 'Normal' },

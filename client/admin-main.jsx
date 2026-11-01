@@ -1,7 +1,6 @@
-/** Vite entry. Mounts ClientCMS for the prebuilt /admin SPA; #/__ui opens the design-system gallery for support sessions. */
+/** Vite entry. Mounts the admin shell for the prebuilt /admin SPA; #/__ui opens the design-system gallery for support sessions. */
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { HelmetProvider } from 'react-helmet-async';
 import { ClientCMS } from './ClientCMS.jsx';
 import { api, getToken } from './api.js';
 import './ui/tokens.css';
@@ -47,6 +46,4 @@ function Root() {
 const root = document.getElementById('root');
 if (!root)
     throw new Error('Admin root #root is missing');
-createRoot(root).render(<HelmetProvider>
-    <Root />
-  </HelmetProvider>);
+createRoot(root).render(<Root />);

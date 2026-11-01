@@ -1,6 +1,6 @@
 /** Admin blog tab. Author is the signed-in user; posts are draft, scheduled, or published. */
 import { useCallback, useEffect, useState } from 'react';
-import { MediaPicker } from './MediaPanel.jsx';
+import { MediaPicker } from '../shared/MediaPanel.jsx';
 const API = '/api/cms';
 function publicBody(post) {
     return (post?.blocks || [])

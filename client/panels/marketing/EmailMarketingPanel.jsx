@@ -1,13 +1,16 @@
 /** Admin email tab: templates, lists, and which website forms feed each list. */
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { EmailVisualEditor } from './EmailVisualEditor.jsx';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+// GrapesJS is large: it loads only when the templates view opens.
+const EmailVisualEditor = lazy(() => import('./email-editor/EmailVisualEditor.jsx').then((m) => ({ default: m.EmailVisualEditor })));
 const API = '/api/cms';
 function acceptLabel(value) {
     return value === true ? 'true' : '';
 }
-/** Email templates, lists, and the forms that feed them. */
-export function EmailMarketingPanel({ authHeaders, loading, setLoading }) {
-    const [view, setView] = useState('templates');
+/** Email templates, lists, and the forms that feed them. The shell passes view and onView (from the route); without them the panel keeps its own view. */
+export function EmailMarketingPanel({ authHeaders, loading, setLoading, view: routeView, onView }) {
+    const [localView, setLocalView] = useState('templates');
+    const view = routeView || localView;
+    const setView = onView || setLocalView;
     const [lists, setLists] = useState([]);
     const [leads, setLeads] = useState([]);
     const [selectedList, setSelectedList] = useState('');
@@ -216,7 +219,9 @@ export function EmailMarketingPanel({ authHeaders, loading, setLoading }) {
             <input value={templateName} onChange={(e) => setTemplateName(e.target.value)} placeholder="Navn" className="w-full px-3 py-2 rounded-lg bg-[#1a1a1a] border border-white/20 text-white text-sm"/>
             <input value={templateSubject} onChange={(e) => setTemplateSubject(e.target.value)} placeholder="Emne" className="w-full px-3 py-2 rounded-lg bg-[#1a1a1a] border border-white/20 text-white text-sm"/>
             <input value={templatePreheader} onChange={(e) => setTemplatePreheader(e.target.value)} placeholder="Preheader" className="w-full px-3 py-2 rounded-lg bg-[#1a1a1a] border border-white/20 text-white text-sm"/>
-            <EmailVisualEditor html={templateHtml} htmlKey={templateHtmlKey} grapesProject={selectedTemplate?.grapesProject} mergeFields={mergeFields} onHtmlChange={setTemplateHtml} onProjectChange={setTemplateProject}/>
+            <Suspense fallback={<p className="text-sm text-gray-400">Laster e-posteditor…</p>}>
+              <EmailVisualEditor html={templateHtml} htmlKey={templateHtmlKey} grapesProject={selectedTemplate?.grapesProject} mergeFields={mergeFields} onHtmlChange={setTemplateHtml} onProjectChange={setTemplateProject}/>
+            </Suspense>
             <div className="flex flex-wrap gap-2">
               <button type="button" onClick={() => void saveTemplate()} disabled={loading} className="px-4 py-2 rounded-lg bg-[#FF5B00] text-white text-sm disabled:opacity-50">Lagre mal</button>
               <button type="button" onClick={previewTemplate} className="px-4 py-2 rounded-lg bg-white/10 text-white text-sm">Forhåndsvis</button>

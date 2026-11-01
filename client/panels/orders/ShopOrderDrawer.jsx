@@ -1,6 +1,6 @@
 /** Order detail drawer: lines, payment, shipping with tracking, refunds and documents. */
 import { useState } from 'react';
-import { Badge, Btn, Check, Field, inputClass, kr, useAction, useShopApi, when } from './shop-ui.jsx';
+import { Badge, Btn, Check, Field, inputClass, kr, useAction, useShopApi, when } from '../shared/shop-ui.jsx';
 
 const CARRIERS = ['', 'Posten', 'Bring', 'PostNord', 'Helthjem', 'DHL', 'UPS', 'FedEx', 'GLS', 'Annet'];
 const PAY_TONE = { paid: 'green', partially_refunded: 'yellow', refunded: 'red', pending: 'yellow', unpaid: 'gray' };

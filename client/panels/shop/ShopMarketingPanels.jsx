@@ -1,6 +1,6 @@
 /** Shop admin pages for discounts and gift cards. */
 import { useState } from 'react';
-import { Badge, Btn, Card, Check, ErrorLine, Field, OwnerNote, inputClass, kr, useAction, useLoad, useShopApi, when } from './shop-ui.jsx';
+import { Badge, Btn, Card, Check, ErrorLine, Field, OwnerNote, inputClass, kr, useAction, useLoad, useShopApi, when } from '../shared/shop-ui.jsx';
 
 const TYPES = [
   { id: 'percent', label: 'Prosent av' },

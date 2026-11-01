@@ -1,7 +1,7 @@
 /** Visual editor. Patches are drafted here and published onto the public HTML. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Monitor, Smartphone, Tablet, Undo2, Redo2, Globe } from 'lucide-react';
-import { MediaPicker } from './MediaPanel.jsx';
+import { MediaPicker } from '../shared/MediaPanel.jsx';
 import { SiteEditorInspector } from './SiteEditorInspector.jsx';
 const API = '/api/cms';
 const DEVICES = [

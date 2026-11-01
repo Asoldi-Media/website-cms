@@ -1,6 +1,6 @@
 /** Shop admin pages: overview, bookings, customers, subscriptions, reviews, abandoned checkouts. */
 import { useMemo, useState } from 'react';
-import { Badge, Btn, Card, Check, ErrorLine, Field, inputClass, kr, useAction, useLoad, useShopApi, when } from './shop-ui.jsx';
+import { Badge, Btn, Card, Check, ErrorLine, Field, inputClass, kr, useAction, useLoad, useShopApi, when } from '../shared/shop-ui.jsx';
 
 const isoDay = (d) => d.toISOString().slice(0, 10);
 const PROVIDER_LABEL = { stripe: 'Kort (Stripe)', paypal: 'PayPal', giftcard: 'Gavekort', reserve: 'Betal på stedet' };

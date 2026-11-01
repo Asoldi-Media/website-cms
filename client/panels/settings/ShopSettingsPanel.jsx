@@ -1,6 +1,6 @@
 /** Shop settings and private files for digital products. */
 import { useEffect, useRef, useState } from 'react';
-import { Btn, Card, Check, ErrorLine, Field, OwnerNote, inputClass, useAction, useLoad, useShopApi, when } from './shop-ui.jsx';
+import { Btn, Card, Check, ErrorLine, Field, OwnerNote, inputClass, useAction, useLoad, useShopApi, when } from '../shared/shop-ui.jsx';
 
 const DAYS = [['mon', 'Man'], ['tue', 'Tir'], ['wed', 'Ons'], ['thu', 'Tor'], ['fri', 'Fre'], ['sat', 'Lør'], ['sun', 'Søn']];
 const METHOD_TYPES = [['flat', 'Fast pris'], ['free', 'Gratis'], ['weight', 'Etter vekt'], ['pickup', 'Henting']];
