@@ -166,12 +166,15 @@ test('no server module writes a file in place outside the reviewed exceptions', 
   walk(dir);
   // Reviewed exceptions: atomic-write.js is the writer; secret.js creates its files once with an
   // exclusive temp file and a link or rename; test-posts.js writes seed SVG images; the analytics
-  // event log is append-only JSON lines, not a JSON store.
+  // event log, the event outbox and the feature block log are append-only JSON lines, not JSON stores
+  // (a reader skips a torn last line).
   const allowed = {
     'atomic-write.js': FS_WRITERS,
     'secret.js': ['writeFileSync'],
     'test-posts.js': ['writeFileSync'],
     'analytics-events.js': ['appendFileSync'],
+    'events.js': ['appendFileSync'],
+    'feature-routes.js': ['appendFileSync'],
   };
   const offenders = [];
   for (const url of files) {

@@ -1,0 +1,173 @@
+/**
+ * A lock file shared by the processes that serve one site ({pid, host, token, at} as JSON).
+ *
+ * tryAcquire() never waits: it takes a free or stale lock and returns false while another holder
+ * is live. A lock is stale when its `at` is older than `staleMs` on the lock clock, when it cannot
+ * be read for a few seconds (a process died while writing it), or when its process is gone on
+ * this host. A holder keeps it fresh with refresh() and gives it back with release(); both act
+ * only while the file is still this holder's (compared by token), never on a lock another
+ * process took over meanwhile.
+ */
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'fs';
+import { randomBytes } from 'crypto';
+import { hostname } from 'os';
+import { dirname } from 'path';
+import { writeFileAtomic } from './atomic-write.js';
+
+const UNREADABLE_GRACE_MS = 5000;
+
+/** true, false, or null when it cannot be told. */
+export function processAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 0)
+        return null;
+    try {
+        process.kill(pid, 0);
+        return true;
+    }
+    catch (error) {
+        if (error?.code === 'ESRCH')
+            return false;
+        if (error?.code === 'EPERM')
+            return true;
+        return null;
+    }
+}
+
+function removeIfSame(path, seenText) {
+    const grave = `${path}.stale-${process.pid}-${randomBytes(4).toString('hex')}`;
+    try {
+        renameSync(path, grave);
+    }
+    catch {
+        return;
+    }
+    let moved = null;
+    try {
+        moved = readFileSync(grave, 'utf8');
+    }
+    catch { /* unreadable */ }
+    if (moved !== null && seenText !== null && moved !== seenText) {
+        // Another process took the slot between our read and the rename: put its lock back.
+        try {
+            linkSync(grave, path);
+        }
+        catch { /* the slot is taken again */ }
+    }
+    rmSync(grave, { force: true, recursive: true });
+}
+
+/**
+ * Lock file at `path`. Options: staleMs (default 2 min), clock (lock times), pid and host (the
+ * holder's identity; tests simulate two processes with them), alive(pid) (is that process running).
+ */
+export function createFileLock(path, { staleMs = 2 * 60 * 1000, clock = () => Date.now(), pid = process.pid, host = hostname(), alive = processAlive } = {}) {
+    const token = randomBytes(9).toString('hex');
+    let held = null;
+
+    function body() {
+        return JSON.stringify({ pid, host, token, at: new Date(clock()).toISOString() });
+    }
+
+    function isStale(info, path) {
+        if (!info || typeof info !== 'object') {
+            try {
+                return Date.now() - statSync(path).mtimeMs > UNREADABLE_GRACE_MS;
+            }
+            catch {
+                return true;
+            }
+        }
+        const at = Date.parse(info.at);
+        if (!Number.isFinite(at) || clock() - at > staleMs)
+            return true;
+        const sameHost = !info.host || info.host === host;
+        return sameHost && info.pid !== pid && alive(info.pid) === false;
+    }
+
+    function tryAcquire() {
+        mkdirSync(dirname(path), { recursive: true });
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            const mine = body();
+            try {
+                const fd = openSync(path, 'wx');
+                try {
+                    writeSync(fd, mine);
+                }
+                finally {
+                    closeSync(fd);
+                }
+                held = mine;
+                return true;
+            }
+            catch (error) {
+                if (error?.code !== 'EEXIST')
+                    throw error;
+            }
+            let text;
+            try {
+                text = readFileSync(path, 'utf8');
+            }
+            catch (error) {
+                if (error?.code === 'ENOENT')
+                    continue;
+                return false;
+            }
+            let info = null;
+            try {
+                info = JSON.parse(text);
+            }
+            catch { /* unreadable */ }
+            if (info?.token === token) {
+                held = text;
+                refresh();
+                return true;
+            }
+            if (!isStale(info, path))
+                return false;
+            removeIfSame(path, text);
+        }
+        return false;
+    }
+
+    function stillOurs() {
+        try {
+            return JSON.parse(readFileSync(path, 'utf8'))?.token === token;
+        }
+        catch {
+            return false;
+        }
+    }
+
+    /** Write a new time into the lock while it is still ours. */
+    function refresh() {
+        if (!held || !stillOurs())
+            return false;
+        held = body();
+        writeFileAtomic(path, held, { fsync: false });
+        return true;
+    }
+
+    function release() {
+        if (!held)
+            return;
+        let text = null;
+        try {
+            text = readFileSync(path, 'utf8');
+        }
+        catch { /* gone */ }
+        if (text !== null && (() => { try { return JSON.parse(text)?.token === token; } catch { return false; } })())
+            removeIfSame(path, text);
+        held = null;
+    }
+
+    function holder() {
+        try {
+            return JSON.parse(readFileSync(path, 'utf8'));
+        }
+        catch {
+            return null;
+        }
+    }
+
+    return { tryAcquire, refresh, release, holder, token, get held() { return Boolean(held); } };
+}
