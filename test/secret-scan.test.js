@@ -4,12 +4,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as lib from '../scripts/security/secret-scan-lib.mjs';
-import { loadAllowlist, main as scanMain, ratchetReport } from '../scripts/security/secret-scan.mjs';
+import { loadAllowlist, loadProfileConfig, main as scanMain, ratchetReport } from '../scripts/security/secret-scan.mjs';
 import { HOOKS } from '../scripts/security/install-git-hooks.mjs';
 
 const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -63,6 +63,7 @@ async function runScan(argv, { cwd, env, stdinText } = {}) {
 }
 
 test('tracked files: no secret or blocked path, and planning words and client data only go down', () => {
+  assert.equal(loadProfileConfig(repoRoot).profile.name, 'public', 'this repo is public: scripts/security/scan-profile.json keeps the public profile');
   const report = ratchetReport(repoRoot);
   assert.deepEqual(report.hard.map(lib.formatFinding), [], 'a secret or a blocked path is tracked');
   assert.deepEqual(Object.keys(report.lists).sort(), ['pii', 'plan']);
@@ -190,6 +191,27 @@ test('pre-push refuses a planning word in a pushed merge message and a failing n
   const clean = run('git', ['push', '-q', 'origin', 'main']);
   assert.equal(clean.status, 0, `${clean.stdout}${clean.stderr}`);
   assert.equal(git(remote, ['rev-parse', 'main']).trim(), git(dir, ['rev-parse', 'HEAD']).trim());
+
+  // A release tag at a pushed commit adds no commits: only its message is new.
+  assert.equal(run('git', ['tag', '-a', 'v9.9.9', '-m', 'Release 9.9.9']).status, 0);
+  const tagged = run('git', ['push', '-q', 'origin', 'v9.9.9']);
+  assert.equal(tagged.status, 0, `${tagged.stdout}${tagged.stderr}`);
+  assert.equal(run('git', ['tag', '-a', 'v9.9.10', '-m', `Release 9.9.10 for the ${taskId} train`]).status, 0);
+  const dirtyTag = run('git', ['push', '-q', 'origin', 'v9.9.10']);
+  assert.notEqual(dirtyTag.status, 0, 'pre-push must refuse a planning word in a tag message');
+  assert.match(`${dirtyTag.stdout}${dirtyTag.stderr}`, /tag-message:1 {2}plan-id/);
+
+  // A planning word one pushed commit adds and a later one rewords is still published: refused.
+  writeFileSync(path.join(dir, 'c.js'), 'export const c = 1;\n');
+  run('git', ['add', 'c.js']);
+  assert.equal(run('git', ['commit', '-q', '--no-verify', '-m', 'Add c']).status, 0);
+  writeFileSync(path.join(dir, 'c.js'), `export const c = 1; // ${taskId}\n`);
+  assert.equal(run('git', ['commit', '-q', '--no-verify', '-am', 'Note c']).status, 0);
+  writeFileSync(path.join(dir, 'c.js'), 'export const c = 1; // release trains\n');
+  assert.equal(run('git', ['commit', '-q', '--no-verify', '-am', 'Reword the note on c']).status, 0);
+  const reworded = run('git', ['push', '-q', 'origin', 'main']);
+  assert.notEqual(reworded.status, 0, 'every pushed commit is checked for planning words');
+  assert.match(`${reworded.stdout}${reworded.stderr}`, /:c\.js:1 {2}plan-id/);
 });
 
 test('--workspace and --redact work on a folder without git and print no values', async () => {
@@ -202,9 +224,12 @@ test('--workspace and --redact work on a folder without git and print no values'
   const dry = await runScan(['--redact', dir], { cwd, env: NO_ENV(cwd) });
   assert.equal(dry.code, 1);
   assert.equal(readFileSync(path.join(dir, 'notes.txt'), 'utf8'), `key ${FAKE_ANTHROPIC}\n`);
-  const applied = await runScan(['--redact', dir, '--apply'], { cwd, env: NO_ENV(cwd) });
+  const backups = tempDir('cms-scan-backups-');
+  const applied = await runScan(['--redact', dir, '--apply'], { cwd, env: { ...NO_ENV(cwd), ASOLDI_REDACT_BACKUPS: backups } });
   assert.equal(applied.code, 0);
   assert.equal(readFileSync(path.join(dir, 'notes.txt'), 'utf8'), 'key <redacted:anthropic-key>\n');
-  assert.equal(readFileSync(path.join(dir, 'notes.txt.bak-redact'), 'utf8'), `key ${FAKE_ANTHROPIC}\n`);
+  assert.equal(existsSync(path.join(dir, 'notes.txt.bak-redact')), false, 'the original is kept outside the folder');
+  const [folder] = readdirSync(backups);
+  assert.equal(readFileSync(path.join(backups, folder, 'notes.txt.bak-redact'), 'utf8'), `key ${FAKE_ANTHROPIC}\n`);
   for (const out of [scan.out, dry.out, applied.out]) assert.equal(out.includes(FAKE_ANTHROPIC), false);
 });
