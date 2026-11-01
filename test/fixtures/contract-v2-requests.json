@@ -1,546 +1,636 @@
 {
-  "$comment": "Contract v2 registry: one row per name added after contract v1, with the release that ships it (since) and the area that asked for it (requester). Rows whose release is out are in the live arrays of server/capabilities.js; later rows are reserved and must not be live yet. Append rows; never edit or remove one. See docs/cms-contract.md.",
+  "$comment": "Contract v2 registry: one row per name added after contract v1, with the release that ships it (since), the area that asked for it (requester) and the area whose runtime handles it (implementedBy). Rows whose release is out are in the live arrays of server/capabilities.js; later rows are reserved and must not be live yet. Append rows; never edit or remove one after its release. See docs/cms-contract.md.",
   "rows": [
     {
       "name": "product-category",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "service-detail",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "portfolio",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "project",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "team",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "team-member",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "cart",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "checkout",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "order-confirmation",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "account",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "booking",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "quote",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "search",
       "kind": "pageKind",
       "since": "2.3.0",
       "requester": "site-intelligence",
+      "implementedBy": "binding",
       "note": "A classification value only; the search route key stays reserved."
     },
     {
       "name": "thank-you",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "404",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "utility",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "landing",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "blog-category",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "blog-tag",
       "kind": "pageKind",
       "since": "2.3.0",
-      "requester": "site-intelligence"
+      "requester": "site-intelligence",
+      "implementedBy": "binding"
     },
     {
       "name": "product.buy",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "product.related",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "listing.item.cta",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "listing.item.comparePrice",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "listing.item.soldOut",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "listing.group",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "listing.group.name",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "listing.filter",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "cart.count",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "cart.link",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "cart.total",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "cart.crossSell",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "page.title",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-form",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-destination",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-success",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-synthetic",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-action",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-state",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-region",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-command",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-product",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-variant",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-qty",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-then",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-item",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-listing",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-listing-extra",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-missing",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-page-kind",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-shell-route",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-ssr",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-product-id",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "data-cms-injected",
       "kind": "attribute",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "cart.add",
       "kind": "command",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "cart.open",
       "kind": "command",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "checkout.start",
       "kind": "command",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "account.open",
       "kind": "command",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "booking.open",
       "kind": "command",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "main",
       "kind": "region",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "normal",
       "kind": "whenValue",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "tiers",
       "kind": "whenValue",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "menu",
       "kind": "whenValue",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "all",
       "kind": "whenValue",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "sell",
       "kind": "whenValue",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "display",
       "kind": "whenValue",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "closed",
       "kind": "whenValue",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "accounts",
       "kind": "whenValue",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "bookings",
       "kind": "whenValue",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "productIndex",
       "kind": "routeKey",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "product",
       "kind": "routeKey",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "productCategory",
       "kind": "routeKey",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "blogIndex",
       "kind": "routeKey",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "blogPost",
       "kind": "routeKey",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "cart",
       "kind": "routeKey",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "checkout",
       "kind": "routeKey",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "orderConfirmation",
       "kind": "routeKey",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "account",
       "kind": "routeKey",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "booking",
       "kind": "routeKey",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "notFound",
       "kind": "routeKey",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "bind",
       "kind": "funnelMode",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "synthesize",
       "kind": "funnelMode",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "keep",
       "kind": "funnelMode",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "sell",
       "kind": "shopMode",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "display",
       "kind": "shopMode",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "closed",
       "kind": "shopMode",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "none",
       "kind": "shopMode",
       "since": "2.3.0",
-      "requester": "binding"
+      "requester": "binding",
+      "implementedBy": "binding"
     },
     {
       "name": "post.excerpt",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "content"
+      "requester": "content",
+      "implementedBy": "binding"
     },
     {
       "name": "post.featuredImage",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "content"
+      "requester": "content",
+      "implementedBy": "binding"
     },
     {
       "name": "listing.item.category",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "commerce"
+      "requester": "commerce",
+      "implementedBy": "binding"
     },
     {
       "name": "shop.product",
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "GET",
       "path": "/api/cms/shop/product/:id"
     },
@@ -549,6 +639,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "GET",
       "path": "/api/cms/shop/slots"
     },
@@ -557,6 +648,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "POST",
       "path": "/api/cms/cart/add"
     },
@@ -565,6 +657,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "POST",
       "path": "/api/cms/cart/update"
     },
@@ -573,6 +666,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "POST",
       "path": "/api/cms/cart/remove"
     },
@@ -581,6 +675,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "POST",
       "path": "/api/cms/cart/code"
     },
@@ -589,6 +684,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "POST",
       "path": "/api/cms/cart/code/remove"
     },
@@ -597,6 +693,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "POST",
       "path": "/api/cms/cart/giftcard"
     },
@@ -605,6 +702,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "POST",
       "path": "/api/cms/cart/giftcard/remove"
     },
@@ -613,6 +711,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "POST",
       "path": "/api/cms/cart/options"
     },
@@ -621,6 +720,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "GET",
       "path": "/api/cms/cart"
     },
@@ -629,6 +729,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "GET",
       "path": "/api/cms/cart.json"
     },
@@ -637,6 +738,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "GET",
       "path": "/api/cms/checkout/return"
     },
@@ -645,6 +747,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "GET",
       "path": "/api/cms/checkout/cancel"
     },
@@ -653,6 +756,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "POST",
       "path": "/api/cms/checkout/notify"
     },
@@ -661,6 +765,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "GET",
       "path": "/api/cms/account"
     },
@@ -669,6 +774,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "POST",
       "path": "/api/cms/account/login"
     },
@@ -677,6 +783,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "GET",
       "path": "/api/cms/account/verify"
     },
@@ -685,6 +792,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "POST",
       "path": "/api/cms/account/verify"
     },
@@ -693,6 +801,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "POST",
       "path": "/api/cms/account/logout"
     },
@@ -701,6 +810,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "GET",
       "path": "/api/cms/account/orders/:number"
     },
@@ -709,6 +819,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "GET",
       "path": "/api/cms/account/bookings/:id.ics"
     },
@@ -717,6 +828,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "POST",
       "path": "/api/cms/account/bookings/:id/cancel"
     },
@@ -725,6 +837,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "POST",
       "path": "/api/cms/account/subscriptions/:id/cancel"
     },
@@ -733,6 +846,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "GET",
       "path": "/api/cms/downloads/:token"
     },
@@ -741,6 +855,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "GET",
       "path": "/api/cms/angreskjema"
     },
@@ -749,6 +864,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "POST",
       "path": "/api/cms/angreskjema"
     },
@@ -757,6 +873,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "storefront",
       "method": "POST",
       "path": "/api/cms/reviews"
     },
@@ -765,6 +882,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "binding",
       "method": "GET",
       "path": "/api/cms/health"
     },
@@ -773,6 +891,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "storefront",
+      "implementedBy": "binding",
       "method": "GET",
       "path": "/api/cms/commerce-runtime.js"
     },
@@ -781,6 +900,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "platform",
+      "implementedBy": "platform",
       "method": "GET",
       "path": "/api/cms/features/public"
     },
@@ -789,6 +909,7 @@
       "kind": "adminEndpoint",
       "since": "2.3.0",
       "requester": "platform",
+      "implementedBy": "platform",
       "method": "GET",
       "path": "/api/cms/features"
     },
@@ -797,6 +918,7 @@
       "kind": "adminEndpoint",
       "since": "2.3.0",
       "requester": "platform",
+      "implementedBy": "platform",
       "method": "PUT",
       "path": "/api/cms/features"
     },
@@ -805,19 +927,22 @@
       "kind": "schemaKey",
       "since": "2.3.0",
       "requester": "email",
+      "implementedBy": "email",
       "note": "Recorded after the fact: shipped in the 2.3 train before this registry existed."
     },
     {
       "name": "legal.privacyNotice",
       "kind": "slot",
       "since": "2.3.0",
-      "requester": "email"
+      "requester": "email",
+      "implementedBy": "email"
     },
     {
       "name": "cart.recover",
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "email",
+      "implementedBy": "email",
       "method": "GET",
       "path": "/api/cms/cart/recover"
     },
@@ -826,6 +951,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "email",
+      "implementedBy": "email",
       "method": "GET",
       "path": "/api/cms/email/c/:token"
     },
@@ -834,6 +960,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "email",
+      "implementedBy": "email",
       "method": "GET",
       "path": "/api/cms/email/confirm"
     },
@@ -842,6 +969,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "email",
+      "implementedBy": "email",
       "method": "POST",
       "path": "/api/cms/email/confirm"
     },
@@ -850,6 +978,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "email",
+      "implementedBy": "email",
       "method": "POST",
       "path": "/api/cms/email/tick"
     },
@@ -858,6 +987,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "email",
+      "implementedBy": "email",
       "method": "POST",
       "path": "/api/cms/email/hub-event"
     },
@@ -865,37 +995,43 @@
       "name": "seo.contentHead",
       "kind": "seoFeeler",
       "since": "2.3.0",
-      "requester": "seo"
+      "requester": "seo",
+      "implementedBy": "seo"
     },
     {
       "name": "seo.sitemap",
       "kind": "seoFeeler",
       "since": "2.3.0",
-      "requester": "seo"
+      "requester": "seo",
+      "implementedBy": "seo"
     },
     {
       "name": "seo.robots",
       "kind": "seoFeeler",
       "since": "2.3.0",
-      "requester": "seo"
+      "requester": "seo",
+      "implementedBy": "seo"
     },
     {
       "name": "seo.hostGuard",
       "kind": "seoFeeler",
       "since": "2.3.0",
-      "requester": "seo"
+      "requester": "seo",
+      "implementedBy": "seo"
     },
     {
       "name": "seo.redirects",
       "kind": "seoFeeler",
       "since": "2.3.0",
-      "requester": "seo"
+      "requester": "seo",
+      "implementedBy": "seo"
     },
     {
       "name": "seo.sitemap",
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "seo",
+      "implementedBy": "seo",
       "method": "GET",
       "path": "/sitemap.xml"
     },
@@ -904,6 +1040,7 @@
       "kind": "publicEndpoint",
       "since": "2.3.0",
       "requester": "seo",
+      "implementedBy": "seo",
       "method": "GET",
       "path": "/robots.txt"
     },
@@ -911,85 +1048,99 @@
       "name": "product.images",
       "kind": "slot",
       "since": "2.4.0",
-      "requester": "commerce"
+      "requester": "commerce",
+      "implementedBy": "commerce"
     },
     {
       "name": "product.gallery.item",
       "kind": "slot",
       "since": "2.4.0",
-      "requester": "commerce"
+      "requester": "commerce",
+      "implementedBy": "commerce"
     },
     {
       "name": "product.custom",
       "kind": "slot",
       "since": "2.4.0",
-      "requester": "commerce"
+      "requester": "commerce",
+      "implementedBy": "commerce"
     },
     {
       "name": "product.rating",
       "kind": "slot",
       "since": "2.4.0",
-      "requester": "commerce"
+      "requester": "commerce",
+      "implementedBy": "commerce"
     },
     {
       "name": "product.upsell",
       "kind": "slot",
       "since": "2.4.0",
-      "requester": "commerce"
+      "requester": "commerce",
+      "implementedBy": "commerce"
     },
     {
       "name": "product.availability",
       "kind": "slot",
       "since": "2.4.0",
-      "requester": "commerce"
+      "requester": "commerce",
+      "implementedBy": "commerce"
     },
     {
       "name": "product.waitlist",
       "kind": "slot",
       "since": "2.4.0",
-      "requester": "commerce"
+      "requester": "commerce",
+      "implementedBy": "commerce"
     },
     {
       "name": "listing.category",
       "kind": "slot",
       "since": "2.4.0",
-      "requester": "commerce"
+      "requester": "commerce",
+      "implementedBy": "commerce"
     },
     {
       "name": "listing.item.badge",
       "kind": "slot",
       "since": "2.4.0",
-      "requester": "commerce"
+      "requester": "commerce",
+      "implementedBy": "commerce"
     },
     {
       "name": "listing.item.rating",
       "kind": "slot",
       "since": "2.4.0",
-      "requester": "commerce"
+      "requester": "commerce",
+      "implementedBy": "commerce"
     },
     {
       "name": "post.categories",
       "kind": "slot",
       "since": "2.4.0",
-      "requester": "content"
+      "requester": "content",
+      "implementedBy": "content"
     },
     {
       "name": "post.tags",
       "kind": "slot",
       "since": "2.4.0",
-      "requester": "content"
+      "requester": "content",
+      "implementedBy": "content"
     },
     {
       "name": "post.readingTime",
       "kind": "slot",
       "since": "2.4.0",
-      "requester": "content"
+      "requester": "content",
+      "implementedBy": "content"
     },
     {
       "name": "search",
       "kind": "routeKey",
       "since": "2.4.0",
       "requester": "binding",
+      "implementedBy": "binding",
       "note": "Added together with its search page renderer."
     },
     {
@@ -997,25 +1148,29 @@
       "kind": "routeKey",
       "since": "2.4.0",
       "requester": "content",
+      "implementedBy": "content",
       "note": "Added together with its category archive renderer."
     },
     {
       "name": "data-cms-field",
       "kind": "attribute",
       "since": "2.4.0",
-      "requester": "commerce"
+      "requester": "commerce",
+      "implementedBy": "commerce"
     },
     {
       "name": "data-cms-content-type",
       "kind": "attribute",
       "since": "2.4.0",
-      "requester": "content"
+      "requester": "content",
+      "implementedBy": "content"
     },
     {
       "name": "waitlist",
       "kind": "publicEndpoint",
       "since": "2.4.0",
       "requester": "commerce",
+      "implementedBy": "commerce",
       "method": "POST",
       "path": "/api/cms/waitlist"
     },
@@ -1024,6 +1179,7 @@
       "kind": "publicEndpoint",
       "since": "2.4.0",
       "requester": "seo",
+      "implementedBy": "seo",
       "method": "GET",
       "path": "/api/cms/feeds/google-products.xml"
     },
@@ -1031,37 +1187,76 @@
       "name": "seo.productFeed",
       "kind": "seoFeeler",
       "since": "2.4.0",
-      "requester": "seo"
+      "requester": "seo",
+      "implementedBy": "seo"
     },
     {
       "name": "consent.open",
       "kind": "slot",
       "since": "2.5.0",
-      "requester": "platform"
+      "requester": "platform",
+      "implementedBy": "platform"
     },
     {
       "name": "social.link",
       "kind": "slot",
       "since": "2.5.0",
-      "requester": "platform"
+      "requester": "platform",
+      "implementedBy": "platform"
     },
     {
       "name": "form.wizard",
       "kind": "slot",
       "since": "2.5.0",
-      "requester": "platform"
+      "requester": "platform",
+      "implementedBy": "platform"
     },
     {
       "name": "data-cms-social",
       "kind": "attribute",
       "since": "2.5.0",
-      "requester": "platform"
+      "requester": "platform",
+      "implementedBy": "platform"
     },
     {
       "name": "data-cms-wizard",
       "kind": "attribute",
       "since": "2.5.0",
-      "requester": "platform"
+      "requester": "platform",
+      "implementedBy": "platform"
+    },
+    {
+      "name": "reviews.*",
+      "kind": "slot",
+      "since": "2.4.0",
+      "requester": "commerce",
+      "implementedBy": "commerce",
+      "note": "A family name: the release that ships it lists each name as its own row first."
+    },
+    {
+      "name": "content.*",
+      "kind": "slot",
+      "since": "2.4.0",
+      "requester": "content",
+      "implementedBy": "content",
+      "note": "A family name: the release that ships it lists each name as its own row first."
+    },
+    {
+      "name": "blog.autoQueue",
+      "kind": "seoFeeler",
+      "since": "2.4.0",
+      "requester": "seo",
+      "implementedBy": "content"
+    },
+    {
+      "name": "discount.redirect",
+      "kind": "publicEndpoint",
+      "since": "2.4.0",
+      "requester": "commerce",
+      "implementedBy": "commerce",
+      "method": "GET",
+      "path": "/api/cms/discount/:code",
+      "note": "Moves to an earlier release only together with its route."
     }
   ]
 }

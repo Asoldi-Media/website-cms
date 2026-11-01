@@ -135,6 +135,11 @@ test('registry rows are well formed and unique', () => {
     assert.match(row.name, /^\S+$/, `${label}: name`);
     assert.ok(compareCmsVersions(row.since, '0.0.0') !== null, `${label}: since is not a version`);
     assert.match(row.requester, /^[a-z][a-z-]*$/, `${label}: requester is an area name`);
+    assert.match(row.implementedBy || '', /^[a-z][a-z-]*$/, `${label}: implementedBy is an area name`);
+    if (row.name.endsWith('.*')) {
+      assert.ok(row.note, `${label}: a family name says how it becomes names`);
+      assert.equal(compareCmsVersions(row.since, contractTarget()), 1, `${label}: a family name is reserved only; its release lists each name`);
+    }
     const key = `${row.kind}:${row.name}`;
     assert.ok(!seen.has(key), `${label}: duplicate row`);
     seen.add(key);
@@ -207,7 +212,13 @@ test('the registry carries the names other areas asked for', () => {
   assert.ok(has('slot', 'listing.item.category', 'commerce'));
   for (const name of ['seo.contentHead', 'seo.sitemap', 'seo.robots', 'seo.hostGuard', 'seo.redirects']) assert.ok(has('seoFeeler', name, 'seo'), name);
   assert.ok(has('publicEndpoint', 'seo.sitemap', 'seo') && has('publicEndpoint', 'seo.robots', 'seo'));
-  assert.equal(REGISTRY.filter((r) => r.kind === 'pageKind' && r.requester === 'site-intelligence').length, 19);});
+  assert.equal(REGISTRY.filter((r) => r.kind === 'pageKind' && r.requester === 'site-intelligence').length, 19);
+  // Reserved for a later release.
+  assert.ok(has('seoFeeler', 'blog.autoQueue', 'seo'));
+  assert.ok(has('slot', 'reviews.*', 'commerce') && has('slot', 'content.*', 'content'));
+  const discount = REGISTRY.find((r) => r.kind === 'publicEndpoint' && r.name === 'discount.redirect');
+  assert.deepEqual([discount?.method, discount?.path], ['GET', '/api/cms/discount/:code']);
+});
 
 test('negative control: the search route key is reserved for a later release and is not live', () => {
   const row = REGISTRY.find((r) => r.kind === 'routeKey' && r.name === 'search');
