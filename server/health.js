@@ -6,7 +6,7 @@
 import { createHash } from 'crypto';
 import { accessSync, constants, existsSync, readFileSync } from 'fs';
 import { resolve, sep } from 'path';
-import { CONTRACT_VERSION } from './capabilities.js';
+import { CONTRACT_VERSION, SEED_VERSION } from './capabilities.js';
 import { resolveSiteSeedFile, seedFileHash } from './site-seed.js';
 
 /** The only top-level keys the health body may carry. */
@@ -15,6 +15,7 @@ export const HEALTH_KEYS = Object.freeze([
     'packageVersion',
     'packageBuild',
     'contractVersion',
+    'seedVersion',
     'siteKeyFingerprint',
     'seed',
     'shell',
@@ -160,6 +161,7 @@ export function createHealth({ packageVersion = '0.0.0', packageBuild = 'dev', s
             packageVersion,
             packageBuild,
             contractVersion: CONTRACT_VERSION,
+            seedVersion: SEED_VERSION,
             siteKeyFingerprint: siteKeyFingerprint(siteKey),
             seed: {
                 version: Number(current.version) || 1,

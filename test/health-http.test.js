@@ -87,6 +87,7 @@ test('health answers with the explicit key list, no-store, the fingerprint and t
     assert.deepEqual(Object.keys(body), [...HEALTH_KEYS]);
     assert.equal(body.ok, true);
     assert.equal(body.contractVersion, 2);
+    assert.equal(body.seedVersion, 2, "the highest cms.site.json version this CMS reads");
     assert.match(body.packageVersion, /^\d+\.\d+\.\d+/);
     assert.equal(body.siteKeyFingerprint, createHash('sha256').update(SITE_KEY).digest('hex').slice(0, 12));
     assert.equal(body.seed.hash, seedFileHash(Buffer.from(site.text)), 'hash of the file bytes, CRLF read as LF');

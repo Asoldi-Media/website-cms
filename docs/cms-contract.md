@@ -110,7 +110,7 @@ the site creator hashes the bytes it publishes the same way.
 `'truthy'` lets it fall through to the file and then the default.
 
 `GET /api/cms/health` is public and sent with `Cache-Control: no-store`. Its body has only these keys: `ok`,
-`packageVersion`, `packageBuild`, `contractVersion`, `siteKeyFingerprint` (the first 12 hex characters of
+`packageVersion`, `packageBuild`, `contractVersion`, `seedVersion` (the highest seed version it reads), `siteKeyFingerprint` (the first 12 hex characters of
 sha256 of the site key), `seed` (`version`, `hash`, `generatedAt`, `publishTarget`), `shell`, `routes`, `hub`
 (`reachable`, `source`, `checkedAt`; the address itself is never shown), `shop` (`mode`, `testMode`, `testOrders`,
 `providersReady`), `ssr`, `data` and `uptimeSec`. The hub check is a plain `GET <hub>/api/health` without the site key,
