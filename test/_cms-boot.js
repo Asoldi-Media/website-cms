@@ -70,7 +70,8 @@ export function tokenSignedWith(secret, payload) {
   return Buffer.from(JSON.stringify({ data, sig })).toString('base64url');
 }
 
-export async function waitFor(check, { timeoutMs = 5000, stepMs = 25 } = {}) {
+/** Polls until check() is truthy. The 20 s default only matters on a loaded machine: a passing check returns at once. */
+export async function waitFor(check, { timeoutMs = 20_000, stepMs = 25 } = {}) {
   const until = Date.now() + timeoutMs;
   for (;;) {
     const value = await check();

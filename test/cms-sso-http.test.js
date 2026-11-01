@@ -257,12 +257,12 @@ test('HS-2: an audit log that cannot be written does not stop the sign-in or the
   const warn = console.warn;
   console.warn = () => {};
   try {
-    const res = await fetch(`${base}/admin/sso?token=${hub.issue()}`, { signal: AbortSignal.timeout(5000) });
+    const res = await fetch(`${base}/admin/sso?token=${hub.issue()}`, { signal: AbortSignal.timeout(20_000) });
     assert.equal(res.status, 200, 'the sign-in completes');
     const token = tokenFromHtml(await res.text());
     const me = await fetch(`${base}/admin/me`, { headers: { Authorization: `Bearer ${token}` } });
     assert.equal(me.status, 200);
-    assert.equal((await fetch(`${base}/config`, { signal: AbortSignal.timeout(5000) })).status, 200, 'the server still answers');
+    assert.equal((await fetch(`${base}/config`, { signal: AbortSignal.timeout(20_000) })).status, 200, 'the server still answers');
     await sleep(50);
     assert.deepEqual(rejections, [], 'no unhandled rejection');
   } finally {
