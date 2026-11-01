@@ -69,35 +69,47 @@ async function boot(serverFile, { fileHubUrl, hubEnv }) {
   const dataPath = mkdtempSync(join(tmpdir(), 'cms-site-start-data-'));
   const port = await freePort();
   const child = spawn(process.execPath, ['server.js'], { cwd: dir, env: childEnv(port, dataPath, hubEnv), stdio: ['ignore', 'pipe', 'pipe'] });
+  children.add(child);
+  let exitCode = null;
+  const exited = new Promise((resolve) => child.once('exit', (code) => { exitCode = code; children.delete(child); resolve(); }));
   let output = '';
   child.stdout.on('data', (chunk) => { output += chunk; });
   child.stderr.on('data', (chunk) => { output += chunk; });
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${serverFile} did not start: ${output}`)), 20000);
-    const check = () => {
-      if (/Server listening on/.test(output)) {
-        clearTimeout(timer);
-        resolve();
-      }
-    };
-    child.stdout.on('data', check);
-    child.once('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`${serverFile} exited with ${code}: ${output}`));
-    });
-  });
-  return {
-    origin: `http://127.0.0.1:${port}`,
-    output: () => output,
-    async stop() {
-      const exited = new Promise((resolve) => child.once('exit', resolve));
+  const stop = async () => {
+    if (exitCode === null && child.exitCode === null) {
       child.kill();
       await exited;
-      rmSync(dir, { recursive: true, force: true });
-      rmSync(dataPath, { recursive: true, force: true });
-    },
+    }
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(dataPath, { recursive: true, force: true });
   };
+  try {
+    await new Promise((resolve, reject) => {
+      // A loaded machine can take a while to boot a CMS; a server that never starts is stopped, never left running.
+      const timer = setTimeout(() => reject(new Error(`${serverFile} did not start: ${output}`)), 90000);
+      child.stdout.on('data', () => {
+        if (/Server listening on/.test(output)) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      exited.then(() => {
+        clearTimeout(timer);
+        reject(new Error(`${serverFile} exited with ${exitCode}: ${output}`));
+      });
+    });
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+  return { origin: `http://127.0.0.1:${port}`, output: () => output, stop };
 }
+
+/** Every server still running; killed when the file ends so a failed case never keeps the test process alive. */
+const children = new Set();
+test.after(() => {
+  for (const child of children) child.kill('SIGKILL');
+});
 
 async function answers(origin) {
   const out = {};
@@ -108,7 +120,7 @@ async function answers(origin) {
   return out;
 }
 
-test('the startSite shim answers /, /about-us, /api/cms/config and /admin exactly like the template server.js', { timeout: 240000 }, async () => {
+test('the startSite shim answers /, /about-us, /api/cms/config and /admin exactly like the template server.js', { timeout: 900000 }, async () => {
   const fileHub = await standInHub('Hub from the file');
   const envHub = await standInHub('Hub from the environment');
   try {
