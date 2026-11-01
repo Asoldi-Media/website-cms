@@ -1,8 +1,8 @@
 #!/bin/sh
 # A push publishes the code. Refuse it when any pushed commit (its lines, or the lines written while
-# resolving a merge) adds a secret or client data, when the message of any pushed commit (merge
-# commits included: the --commits check over the pushed range) carries one or a planning word, when
-# the pushed result adds a planning word, or when npm test fails. git passes the refs on stdin.
+# resolving a merge), the message of any pushed commit (merge commits included: the --commits check
+# over the pushed range) or a pushed annotated tag message adds a secret, client data or a planning
+# word, or when npm test fails. git passes the refs on stdin.
 # Installed with: npm run hooks:install
 node scripts/security/secret-scan.mjs --pre-push
 status=$?

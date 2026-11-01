@@ -285,6 +285,8 @@ export const BLOCKED_PATH_RULES = [
   { id: 'client-export', re: /\.(?:eml|mbox|msg|pst)$/i },
   { id: 'daily-log', re: /^docs\/daily-logs\//i },
   { id: 'plan-file', re: /(?:^|\/)plans\/publish-ready[^/]*\//i },
+  // The words the planning-word cleanup puts in place of task ids: kept outside the public repos.
+  { id: 'plan-words', re: /(?:^|\/)plan-words\.json$/i },
   { id: 'scratch-file', re: /(?:^|\/)tmp-[^/]+\.(?:mjs|js|json|html|py|txt)$|^tmp\//i },
   // The original a --redact --apply run keeps next to each file it changed: it holds the values.
   { id: 'redact-backup', re: /\.bak-redact$/i },
