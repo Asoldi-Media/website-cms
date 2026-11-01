@@ -23,7 +23,7 @@ async function browserGoes(hash) {
   await listeners.hashchange();
 }
 
-const { currentRoute, matchPath, navigate, parseHash, setLeaveAsk, toHash } = await import('../client/app/router.js');
+const { currentRoute, matchPath, navigate, parseHash, setLeaveAsk, subscribeRoute, toHash } = await import('../client/app/router.js');
 const { registerLeaveGuard } = await import('../client/ui/dirty.js');
 
 test('parseHash: path, query and decoded segments', () => {
@@ -100,4 +100,29 @@ test('unsaved work: leaving asks first, and a "stay" puts the address back', asy
   setLeaveAsk(null);
   await browserGoes('#/home');
   assert.equal(currentRoute().path, '/home', 'nothing unsaved: no question');
+});
+
+test('a host app that moved to /admin#/... without a hashchange: the first listener re-reads the address', async () => {
+  await browserGoes('#/home');
+  // React Router's <Link> uses pushState: the address changes and no hashchange fires.
+  location.hash = '#/settings/payments';
+  assert.equal(currentRoute().path, '/home', 'nothing has read the address yet');
+  let heard = 0;
+  const stop = subscribeRoute(() => {
+    heard += 1;
+  });
+  assert.equal(currentRoute().path, '/settings/payments', 'the shell mounting reads the address');
+  assert.equal(heard, 1, 'and its listener hears the change');
+  // While the shell listens, another listener does not re-read: a hash change still goes through
+  // hashchange and the leave guard.
+  location.hash = '#/orders';
+  const stopSecond = subscribeRoute(() => {});
+  assert.equal(currentRoute().path, '/settings/payments');
+  stopSecond();
+  stop();
+  // Unmounted and mounted again (the host navigated away and back): the address counts again.
+  const stopAgain = subscribeRoute(() => {});
+  assert.equal(currentRoute().path, '/orders');
+  stopAgain();
+  await browserGoes('#/home');
 });

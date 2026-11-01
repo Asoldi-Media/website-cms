@@ -37,15 +37,10 @@ export function toHash(path, query = {}) {
 }
 
 let snapshot = parseHash(win ? win.location.hash : '');
-function commit(hash) {
-  snapshot = parseHash(hash);
-  for (const fn of [...listeners]) fn();
-}
+const commit = (hash) => { snapshot = parseHash(hash); for (const fn of [...listeners]) fn(); };
 
 /** The question asked before leaving unsaved work (the shell installs its ConfirmDialog). */
-export function setLeaveAsk(fn) {
-  ask = typeof fn === 'function' ? fn : async () => true;
-}
+export const setLeaveAsk = (fn) => { ask = typeof fn === 'function' ? fn : async () => true; };
 
 // Back, forward, links and typed URLs all arrive here; unsaved work can keep the user on the page.
 win?.addEventListener('hashchange', async () => {
@@ -69,10 +64,15 @@ export function navigate(to, { replace = false } = {}) {
 /** The current route outside React. */
 export const currentRoute = () => snapshot;
 
-/** The current route ({ path, query, hash }); the component re-renders when it changes. */
-export function useRoute() {
-  return useSyncExternalStore((fn) => (listeners.add(fn), () => listeners.delete(fn)), () => snapshot, () => snapshot);
+/** Listen for route changes. The first listener (the shell mounting) re-reads the address: a host app's pushState fires no hashchange. */
+export function subscribeRoute(fn) {
+  listeners.add(fn);
+  if (listeners.size === 1 && win && parseHash(win.location.hash).hash !== snapshot.hash) commit(win.location.hash);
+  return () => listeners.delete(fn);
 }
+
+/** The current route ({ path, query, hash }); the component re-renders when it changes. */
+export const useRoute = () => useSyncExternalStore(subscribeRoute, currentRoute, currentRoute);
 
 /** <Link to="/orders/1">: a plain anchor, so middle-click and open-in-new-tab work. */
 export function Link({ to, ...rest }) {
