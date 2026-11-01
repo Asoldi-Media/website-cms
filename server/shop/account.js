@@ -229,7 +229,8 @@ ${order.fulfillment.shipments.map((sh) => `<p>Sendt ${esc(new Date(sh.at).toLoca
     const email = clean(b.email, 160).toLowerCase();
     if (!(rating >= 1 && rating <= 5) || !clean(b.name, 80) || !clean(b.text, 2000) || !EMAIL_RE.test(email)) return reply(400, 'Mangler opplysninger', 'Fyll inn vurdering, navn, e-post og tekst.');
     const verified = store.getAllOrders().some((o) => o.customerEmail.toLowerCase() === email && ['paid', 'partially_refunded'].includes(o.paymentStatus) && o.lines.some((l) => l.productId === product.id));
-    db.upsert('reviews', { id: newId('rv_'), productId: product.id, productName: product.name, rating, name: clean(b.name, 80), email, text: clean(b.text, 2000), verified, status: 'pending', reply: '', createdAt: new Date().toISOString() });
+    const review = db.upsert('reviews', { id: newId('rv_'), productId: product.id, productName: product.name, rating, name: clean(b.name, 80), email, text: clean(b.text, 2000), verified, status: 'pending', reply: '', createdAt: new Date().toISOString() });
+    shop.events?.emit('review.created', { reviewId: review.id, productId: product.id, rating, verified, email });
     return reply(201, 'Takk for omtalen!', 'Omtalen publiseres når butikken har godkjent den.');
   });
 }

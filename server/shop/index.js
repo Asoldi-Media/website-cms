@@ -14,6 +14,7 @@ import { createHubClient } from './hub-client.js';
 import { priceCart } from './pricing.js';
 import { orderDocument, sellerBlock } from './documents.js';
 import { normalizeGiftcardCode } from './giftcards.js';
+import { NO_EVENTS } from '../events.js';
 
 const PENDING_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 const MAX_CHECKOUTS = 3000;
@@ -23,10 +24,13 @@ export function hashToken(token) {
   return createHash('sha256').update(String(token)).digest('hex');
 }
 
-/** Shop engine shared by the storefront, account and admin routes. */
-export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = null, adminSecret, getSiteName = async () => '', notifyOwner = async () => {} }) {
+/**
+ * Shop engine shared by the storefront, account and admin routes. `events` (the site's event bus)
+ * receives the order, checkout, customer, booking, stock and subscription events.
+ */
+export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = null, adminSecret, getSiteName = async () => '', notifyOwner = async () => {}, events: bus = NO_EVENTS }) {
   const db = createShopDb(dataPath);
-  const stock = createStock({ db, store });
+  const stock = createStock({ db, store, events: bus });
   const bookings = createBookings({ db, getSettings: () => db.getSettings(), heldSlots: (exceptRef) => stock.heldSlots(exceptRef) });
   const giftcards = createGiftcards({ db });
   const hub = createHubClient({ hubUrl, siteKey, credential: hubCredential });
@@ -76,8 +80,10 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
     const rows = readCheckouts();
     const i = rows.findIndex((row) => row.ref === ref);
     if (i === -1) return null;
+    const from = rows[i].status;
     rows[i] = { ...rows[i], ...patch, updatedAt: new Date().toISOString() };
     writeCheckouts(rows);
+    if (patch.status && patch.status !== from) bus.emit('checkout.status_changed', { ref, provider: rows[i].provider, status: patch.status, from: from || null });
     return rows[i];
   }
 
@@ -159,12 +165,14 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
     return entry;
   }
 
+  /** Add the order to its customer (made on the first order). Returns { row, created }, or null without an email. */
   function upsertCustomer(order) {
     const email = String(order.customerEmail || '').toLowerCase();
-    if (!email) return;
+    if (!email) return null;
     const rows = db.list('customers');
     const now = new Date().toISOString();
     let row = rows.find((c) => c.email === email);
+    const created = !row;
     if (!row) {
       row = { id: newId('cus_'), email, name: '', phone: '', orderIds: [], totalSpentMinor: 0, firstOrderAt: now, lastOrderAt: now, address: null, tags: [], note: '' };
       rows.push(row);
@@ -176,6 +184,17 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
     row.totalSpentMinor = (row.totalSpentMinor || 0) + (order.totalMinor || 0);
     row.lastOrderAt = now;
     db.save('customers', rows);
+    if (created) bus.emit('customer.created', { customerId: row.id, email });
+    return { row, created };
+  }
+
+  /** order.created, and order.paid once the money is in, with the customer's order count. */
+  function emitOrder(order, customer, extra = {}) {
+    const base = { orderId: order.id, number: order.number, provider: order.paymentProvider, totalMinor: order.totalMinor, currency: order.currency, test: Boolean(order.test), customerEmail: order.customerEmail || '', ...extra };
+    bus.emit('order.created', base);
+    if (order.paymentStatus !== 'paid') return;
+    const orderIds = customer?.row?.orderIds || [];
+    bus.emit('order.paid', { ...base, checkoutRef: order.checkoutRef || '', customerOrderIndex: orderIds.indexOf(order.id) + 1 || null, orderCount: orderIds.length || null });
   }
 
   function recordCodeUse(codes, email) {
@@ -286,6 +305,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
         createdAt: new Date().toISOString(),
       };
       db.upsert('bookings', row);
+      bus.emit('booking.created', { bookingId: row.id, productId: row.productId, start: row.start, end: row.end, orderId: order.id, status: row.status, source: 'online' });
       bookingIds.push(row.id);
       bookingByLine.set(line.key, { id: row.id, staffName: row.staffName });
     }
@@ -341,8 +361,9 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
       if (l.booking) return { ...l, booking: { ...l.booking, bookingId: bookingByLine.get(l.key)?.id || '', staffName: bookingByLine.get(l.key)?.staffName || '' } };
       return l;
     }) }).order;
-    upsertCustomer(order);
+    const customer = upsertCustomer(order);
     patchCheckout(checkout.ref, { status: 'paid', orderId: order.id, paidAt: new Date().toISOString() });
+    emitOrder(order, customer);
 
     const kind = checkout.provider === 'reserve' || lines.every((l) => l.booking) ? 'booking' : 'order';
     await sendDocument(order, kind, { extra: { downloads: downloadLinks, bookings: bookingIds.map((id) => db.find('bookings', (b) => b.id === id)) } });
@@ -464,7 +485,9 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
     if (!created.ok) throw new Error(created.error);
     sub.renewals.push({ invoiceId, orderId: created.order.id, orderNumber: number, at: new Date().toISOString(), amountMinor: invoice.amountMinor });
     db.save('subscriptions', subs);
-    upsertCustomer(created.order);
+    const customer = upsertCustomer(created.order);
+    emitOrder(created.order, customer, { subscriptionId: sub.id });
+    bus.emit('subscription.renewed', { subscriptionId: sub.id, orderId: created.order.id, invoiceId });
     await sendDocument(created.order, 'renewal', { extra: { provider: 'stripe-invoice', providerId: invoiceId } });
     return { ok: true, orderId: created.order.id };
   }
@@ -474,8 +497,10 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
     const subs = db.list('subscriptions');
     const sub = subs.find((s) => s.stripeSubscriptionId === subscriptionId);
     if (!sub) return { ok: false, message: 'Unknown subscription.' };
+    const was = sub.status;
     Object.assign(sub, { status: remote.status, currentPeriodEnd: remote.currentPeriodEnd || sub.currentPeriodEnd, cancelAtPeriodEnd: Boolean(remote.cancelAtPeriodEnd) });
     db.save('subscriptions', subs);
+    if (sub.status === 'canceled' && was !== 'canceled') bus.emit('subscription.cancelled', { subscriptionId: sub.id, atPeriodEnd: false, status: sub.status, by: 'provider' });
     return { ok: true, status: sub.status };
   }
 
@@ -487,6 +512,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
     const remote = await hub.call('POST', `/api/hub/shop/stripe/subscription/${encodeURIComponent(sub.stripeSubscriptionId)}/cancel`, { atPeriodEnd });
     Object.assign(sub, { status: remote.status, cancelAtPeriodEnd: Boolean(remote.cancelAtPeriodEnd), currentPeriodEnd: remote.currentPeriodEnd || sub.currentPeriodEnd, cancelledBy: by, cancelledAt: new Date().toISOString() });
     db.save('subscriptions', subs);
+    bus.emit('subscription.cancelled', { subscriptionId: sub.id, atPeriodEnd: Boolean(atPeriodEnd), status: sub.status, by: by ? 'admin' : '' });
     return { ok: true, subscription: sub };
   }
 
@@ -548,6 +574,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
     adminSecret,
     getSiteName,
     notifyOwner,
+    events: bus,
     rememberOrigin,
     origin,
     readCheckouts,

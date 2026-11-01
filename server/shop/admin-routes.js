@@ -14,6 +14,7 @@ import { exportProducts, importProducts } from './csv.js';
 import { ordersCsv, parseRange, salesReport, vatReport } from './reports.js';
 import { toMinor } from './money.js';
 import { productVariants, variantStockQty } from './product.js';
+import { emitStockChanges } from './stock.js';
 import { isSignInFileName } from '../secret.js';
 
 function clean(value, max = 200) {
@@ -26,9 +27,13 @@ function send(res, err) {
 
 const PRIVATE_EXT = new Set(['.pdf', '.zip', '.epub', '.mp3', '.wav', '.mp4', '.m4a', '.png', '.jpg', '.jpeg', '.txt', '.csv', '.docx', '.xlsx', '.pptx', '.psd', '.ai', '.svg', '.mobi']);
 
-/** Shop admin API under /shop/*. Money-moving and settings routes need the owner. */
-export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privateDir }) {
+/**
+ * Shop admin API under /shop/*. Money-moving and settings routes need the owner.
+ * `onSettingsSaved(before, after, patch, req)` is told after each shop settings save.
+ */
+export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privateDir, onSettingsSaved = null }) {
   const { store, db, giftcards } = shop;
+  const bus = shop.events || { emit: () => null };
   const actor = (req) => req.actor?.username || req.actor?.name || 'admin';
   const upload = multer({
     storage: multer.diskStorage({
@@ -66,7 +71,13 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
 
   router.get('/shop/admin/settings', adminAuth, (_req, res) => res.json(db.getSettings()));
   router.put('/shop/admin/settings', ownerAuth, (req, res) => {
+    const before = db.getSettings();
     const saved = db.saveSettings(req.body || {});
+    try {
+      onSettingsSaved?.(before, saved, req.body || {}, req);
+    } catch (err) {
+      console.warn(`[cms] Shop settings save hook failed: ${err?.message || err}`);
+    }
     db.audit({ action: 'settings', by: actor(req), sections: Object.keys(req.body || {}) });
     res.json(saved);
   });
@@ -148,13 +159,16 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
     const settings = db.getSettings();
     const staff = settings.bookings.staff.find((s) => s.id === booking.staffId);
     const row = { id: newId('bk_'), ref: '', orderId: '', orderNumber: '', productId: product.id, productName: product.name, staffId: booking.staffId, staffName: staff?.name || '', start: booking.start, end: booking.end, quantity: Math.max(1, Number(req.body?.quantity) || 1), status: 'confirmed', paid: Boolean(req.body?.paid), amountMinor: 0, customerName: clean(req.body?.customerName, 120), customerEmail: clean(req.body?.customerEmail, 160).toLowerCase(), customerPhone: clean(req.body?.customerPhone, 40), note: clean(req.body?.note, 500), source: 'admin', test: settings.orders.testMode, createdAt: new Date().toISOString() };
-    res.status(201).json(db.upsert('bookings', row));
+    const saved = db.upsert('bookings', row);
+    bus.emit('booking.created', { bookingId: saved.id, productId: saved.productId, start: saved.start, end: saved.end, orderId: '', status: saved.status, source: 'admin' });
+    res.status(201).json(saved);
   });
   router.put('/shop/admin/bookings/:id', adminAuth, (req, res) => {
     const rows = db.list('bookings');
     const row = rows.find((b) => b.id === req.params.id);
     if (!row) return res.status(404).json({ message: 'Fant ikke timen.' });
     const body = req.body || {};
+    const wasCancelled = row.status === 'cancelled';
     if (['confirmed', 'pending', 'cancelled', 'completed', 'no_show'].includes(body.status)) row.status = body.status;
     if (body.start && Number.isFinite(Date.parse(body.start))) {
       const product = store.getProductById(row.productId);
@@ -171,6 +185,7 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
     if (body.note !== undefined) row.note = clean(body.note, 500);
     if (typeof body.paid === 'boolean') row.paid = body.paid;
     db.save('bookings', rows);
+    if (row.status === 'cancelled' && !wasCancelled) bus.emit('booking.cancelled', { bookingId: row.id, productId: row.productId, start: row.start, end: row.end, orderId: row.orderId || '', reason: 'admin' });
     res.json(row);
   });
 
@@ -238,8 +253,8 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
       const { importId, category, ...input } = row;
       input.categoryId = category ? cats.find((c) => c.name.toLowerCase() === category.toLowerCase())?.id || '' : '';
       const match = store.getAllProducts().find((p) => (row.sku && p.sku === row.sku) || (importId && p.id === importId));
-      if (match) store.updateProduct(match.id, input);
-      else store.createProduct(input);
+      const result = match ? store.updateProduct(match.id, input) : store.createProduct(input);
+      if (result?.ok) emitStockChanges(bus, match || null, result.product, db.getSettings().checkout.lowStockAt);
     }
     db.audit({ action: 'csv-import', by: actor(req), format: parsed.format, created, updated });
     res.json({ format: parsed.format, created, updated, newCategories: [...newCategories], errors: parsed.errors });
@@ -302,7 +317,9 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
     if (!order) return res.status(404).json({ message: 'Fant ikke ordren.' });
     if (['paid', 'partially_refunded'].includes(order.paymentStatus)) return res.status(409).json({ message: 'Ordren er betalt. Refunder den i stedet.' });
     for (const id of order.bookingIds) ops.cancelBookingRow(id, 'ordre kansellert');
-    res.json(store.updateOrder(order.id, { status: 'cancelled', events: [...order.events, { at: new Date().toISOString(), type: 'cancelled', text: 'Ordren er kansellert.', by: actor(req) }] }).order);
+    const cancelled = store.updateOrder(order.id, { status: 'cancelled', events: [...order.events, { at: new Date().toISOString(), type: 'cancelled', text: 'Ordren er kansellert.', by: actor(req) }] }).order;
+    if (order.status !== 'cancelled') bus.emit('order.cancelled', { orderId: order.id, number: order.number, by: 'admin' });
+    res.json(cancelled);
   });
   router.get('/shop/admin/audit', ownerAuth, (_req, res) => res.json(db.list('audit').slice(-200).reverse()));
 }

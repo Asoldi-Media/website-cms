@@ -2,10 +2,43 @@
  * Stock holds: a checkout reserves its quantities (and booking slots) for holdMinutes.
  * Stock is decremented only when the payment is confirmed.
  */
-import { findVariant, variantStockQty } from './product.js';
+import { findVariant, productVariants, variantStockQty } from './product.js';
+import { NO_EVENTS } from '../events.js';
+
+/** Tracked stock per variant of a product: Map(variantId -> number). Untracked variants are left out. */
+export function stockLevels(product) {
+  const out = new Map();
+  if (!product) return out;
+  for (const variant of productVariants(product)) {
+    const qty = variantStockQty(product, variant);
+    if (typeof qty === 'number') out.set(variant.id || 'default', qty);
+  }
+  return out;
+}
+
+/**
+ * stock.changed for every variant whose tracked quantity differs between two versions of a
+ * product, and stock.low when one crosses its low-stock line (the product's, else lowStockDefault).
+ */
+export function emitStockChanges(events, before, after, lowStockDefault = 3) {
+  const product = after || before;
+  if (!product) return;
+  const prev = stockLevels(before);
+  const next = stockLevels(after);
+  const threshold = typeof product.lowStockAt === 'number' ? product.lowStockAt : lowStockDefault;
+  for (const variantId of new Set([...prev.keys(), ...next.keys()])) {
+    const prevQty = prev.has(variantId) ? prev.get(variantId) : null;
+    const qty = next.has(variantId) ? next.get(variantId) : null;
+    if (prevQty === qty) continue;
+    events.emit('stock.changed', { productId: product.id, variantId, prevQty, qty });
+    if (typeof qty === 'number' && qty <= threshold && (prevQty === null || prevQty > threshold)) {
+      events.emit('stock.low', { productId: product.id, variantId, qty, lowStockAt: threshold });
+    }
+  }
+}
 
 /** Stock availability, checkout holds and release, decrement on payment, restock on refund. */
-export function createStock({ db, store }) {
+export function createStock({ db, store, events = NO_EVENTS }) {
   function activeHolds(now = Date.now()) {
     const holds = db.list('holds');
     const live = holds.filter((h) => Date.parse(h.expiresAt) > now);
@@ -56,17 +89,19 @@ export function createStock({ db, store }) {
     if (next.length !== holds.length) db.save('holds', next);
   }
 
-  function adjust(productId, variantId, delta) {
+  function adjust(productId, variantId, delta, lowStockDefault = db.getSettings().checkout.lowStockAt) {
     const product = store.getProductById(productId);
     if (!product) return null;
     if (variantId && variantId !== 'default' && product.variants?.length) {
       const variants = product.variants.map((v) => (v.id === variantId && typeof v.stockQty === 'number' ? { ...v, stockQty: Math.max(0, v.stockQty + delta) } : v));
       const updated = store.updateProduct(product.id, { variants }).product;
+      emitStockChanges(events, product, updated, lowStockDefault);
       return { product: updated, qty: variants.find((v) => v.id === variantId)?.stockQty };
     }
     if (typeof product.stockQty !== 'number') return { product, qty: '' };
     const qty = Math.max(0, product.stockQty + delta);
     const updated = store.updateProduct(product.id, { stockQty: qty, soldOut: false }).product;
+    emitStockChanges(events, product, updated, lowStockDefault);
     return { product: updated, qty };
   }
 
@@ -75,7 +110,7 @@ export function createStock({ db, store }) {
     const low = [];
     for (const line of lines) {
       if (line.booking || line.kind === 'giftcard') continue;
-      const result = adjust(line.productId, line.variantId, -line.quantity);
+      const result = adjust(line.productId, line.variantId, -line.quantity, lowStockDefault);
       if (!result || typeof result.qty !== 'number') continue;
       const threshold = typeof result.product.lowStockAt === 'number' ? result.product.lowStockAt : lowStockDefault;
       if (result.qty <= threshold) low.push({ productId: line.productId, variantId: line.variantId, name: line.name, variantLabel: line.variantLabel, qty: result.qty });

@@ -80,6 +80,7 @@ export function computeRefund(order, { lines = [], shipping = false, amountMinor
 /** Order operations: ship, refund with credit note, resend documents, withdrawal and booking cancellation. */
 export function createOps(shop) {
   const { store, db, stock, giftcards, hub } = shop;
+  const bus = shop.events || { emit: () => null };
 
   async function ship(orderId, { lines = null, carrier = '', trackingNumber = '', trackingUrl = '', notify = true, by = '' } = {}) {
     const order = store.getOrderById(orderId);
@@ -105,6 +106,7 @@ export function createOps(shop) {
       status: allDone ? 'shipped' : order.status === 'new' ? 'packed' : order.status,
       events: [...order.events, { at: shipment.at, type: 'shipped', text: `Sendt${carrier ? ` med ${carrier}` : ''}${trackingNumber ? ` (${trackingNumber})` : ''}.`, by }],
     }).order;
+    bus.emit('order.fulfilled', { orderId, number: order.number, shipmentId: shipment.id, fulfilled: allDone, carrier: shipment.carrier });
     if (notify && updated.customerEmail) await shop.sendDocument(updated, 'shipped', { shipment });
     return store.getOrderById(orderId);
   }
@@ -169,6 +171,8 @@ export function createOps(shop) {
       status: full && order.fulfillment.status === 'unfulfilled' ? 'cancelled' : order.status,
       events: [...order.events, { at: entry.at, type: 'refund', text: `Refundert ${formatMoney(calc.amountMinor, order.currency)} (${creditNoteNumber})${reason ? `: ${reason}` : ''}.`, by }],
     }).order;
+    bus.emit('order.refunded', { orderId, number: order.number, refundId: entry.id, amountMinor: calc.amountMinor, currency: order.currency, full });
+    if (updated.status === 'cancelled' && order.status !== 'cancelled') bus.emit('order.cancelled', { orderId, number: order.number, by: 'refund' });
     if (updated.customerEmail) await shop.sendDocument(updated, 'credit-note', { refund: entry });
     return { order: store.getOrderById(orderId), refund: entry };
   }
@@ -181,6 +185,7 @@ export function createOps(shop) {
     row.cancelledAt = new Date().toISOString();
     row.cancelReason = reason;
     db.save('bookings', rows);
+    bus.emit('booking.cancelled', { bookingId: row.id, productId: row.productId, start: row.start, end: row.end, orderId: row.orderId || '', reason });
     return row;
   }
 
