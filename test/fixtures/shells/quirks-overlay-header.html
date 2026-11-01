@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="nb">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fixture: transparent overlay header</title>
+  <meta name="description" content="Synthetic fixture: header absolutely positioned over a full-height hero">
+  <link rel="canonical" href="https://shop.example.invalid/">
+  <meta property="og:title" content="Fixture">
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"Fixture AS"}</script>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; color: #1d1d1f; background: #fafafa; }
+    .site-header { position: absolute; top: 0; left: 0; right: 0; z-index: 10; display: flex; justify-content: space-between; align-items: center; padding: 24px 40px; color: #fff; background: transparent; }
+    .site-header a { color: inherit; }
+    .hero { min-height: 100vh; display: grid; place-items: center; background: linear-gradient(#0b3954, #087e8b); color: #fff; text-align: center; }
+    .btn { display: inline-block; padding: 14px 28px; border-radius: 999px; background: #ff6f59; color: #fff; text-decoration: none; font-weight: 600; }
+    .drawer { position: fixed; inset: 0 0 0 auto; width: 360px; transform: translateX(100%); background: #fff; }
+    .search-overlay { position: fixed; inset: 0; display: none; background: rgba(0,0,0,.7); }
+    .cookie { position: fixed; bottom: 0; left: 0; right: 0; padding: 16px; background: #222; color: #fff; }
+    .site-footer { padding: 48px 40px; background: #111; color: #ddd; }
+  </style>
+</head>
+<body class="home">
+  <header data-fx-id="fx-header" class="site-header" role="banner">
+    <a class="brand" href="/">FIXTURE</a>
+    <nav data-fx-id="fx-nav" aria-label="Hovedmeny">
+      <a href="/">Hjem</a>
+      <a href="/butikk">Butikk</a>
+      <a href="/om-oss">Om oss</a>
+      <a href="/kontakt">Kontakt</a>
+    </nav>
+    <button class="search-toggle" type="button" aria-label="Søk">Søk</button>
+    <a data-fx-id="fx-cart-1" class="cart-toggle" href="/handlekurv" aria-label="Handlekurv"><span class="count">2</span></a>
+  </header>
+  <aside class="drawer" aria-label="Handlekurv" hidden>
+    <h2>Handlekurven din</h2>
+    <ul><li>Produkt A <span>299 kr</span></li><li>Produkt B <span>149 kr</span></li></ul>
+    <a data-fx-id="fx-neg-1" href="/kasse" class="btn">Til kassen</a>
+  </aside>
+  <div class="search-overlay" role="dialog" aria-label="Søk"><form action="/sok"><input name="q" aria-label="Søk"></form></div>
+  <main>
+    <section class="hero">
+      <div>
+        <h1>Varer som varer</h1>
+        <p>Hero under en gjennomsiktig header.</p>
+        <a data-fx-id="fx-cta" class="btn" href="/butikk">Se butikken</a>
+      </div>
+    </section>
+    <section class="products">
+      <h2>Utvalgte produkter</h2>
+      <div data-fx-id="fx-g1" class="grid">
+        <article data-fx-id="fx-g1-1" class="card"><img src="/assets/p1.jpg" alt="Produkt A"><h3><a href="/produkt/a">Produkt A</a></h3><p class="price">kr 299,-</p><button data-fx-id="fx-atc-1" type="button">Legg i handlekurv</button></article>
+        <article data-fx-id="fx-g1-2" class="card"><img src="/assets/p2.jpg" alt="Produkt B"><h3><a href="/produkt/b">Produkt B</a></h3><p class="price">kr 149,-</p><button data-fx-id="fx-atc-2" type="button">Legg i handlekurv</button></article>
+        <article data-fx-id="fx-g1-3" class="card"><img src="/assets/p3.jpg" alt="Produkt C"><h3><a href="/produkt/c">Produkt C</a></h3><p class="price">kr 89,-</p><button data-fx-id="fx-atc-3" type="button">Legg i handlekurv</button></article>
+      </div>
+    </section>
+  </main>
+  <div class="cookie" role="region" aria-label="Informasjonskapsler">Vi bruker informasjonskapsler. <button type="button">Godta</button> <button type="button">Avslå</button></div>
+  <footer data-fx-id="fx-footer" class="site-footer" role="contentinfo">
+    <p>Fixture AS · Testveien 1, 0001 Oslo · post@fixture.test</p>
+    <nav aria-label="Bunnmeny"><a href="/personvern">Personvern</a> <a href="/vilkar">Salgsbetingelser</a></nav>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<!--[if lt IE 9]><html class="ie8" lang="nb"><![endif]-->
+<!--[if gte IE 9]><!--><html lang=nb class=no-js><!--<![endif]-->
+<HEAD>
+<meta charset=utf-8>
+<title>Fixture: malformed markup shell</title>
+<meta name=description content="Synthetic fixture with deliberately malformed HTML">
+<link rel=stylesheet href=/assets/site.css>
+<script>
+  // Strings that look like markup must not end the script.
+  var tpl = "</div><p>not a tag</p>";
+  var closer = '</section>';
+  if (1 < 2 && "a" > "b") { document.documentElement.className = "js"; }
+</script>
+<style>.x > .y { color: #123456 } /* </style-like> */</style>
+</HEAD>
+<body class=page data-route=/kontakt>
+<div class=announcement>Fri frakt over 500 kr</div>
+<header data-fx-id="fx-header" class=site-header id=top>
+  <a href=/ class=logo><img src=/assets/logo.png alt=Firma width=120 height=40></a>
+  <nav data-fx-id="fx-nav" aria-label=Hoved>
+    <ul>
+      <li><a href=/>Hjem
+      <li><a href=/om-oss>Om oss</a>
+      <li><a href=/tjenester>Tjenester
+      <li><a href=/kontakt aria-current=page>Kontakt</a>
+    </ul>
+  </nav>
+  <a data-fx-id="fx-cart-1" href=/handlekurv class=cart-link aria-label=Handlekurv><svg width=16 height=16><path d="M0 0h1v1H0z"/></svg><span class=count>0</span></a>
+</header>
+<div class=page-title>
+  <h1>Kontakt oss
+  <p>Vi svarer innen en arbeidsdag.
+</div>
+<main id=content>
+  <section class=hero>
+    <h2>Si hei</h2>
+    <p>Unclosed paragraph one
+    <p>Unclosed paragraph two with <b>bold <i>nested</b> overlap</i>
+    <a data-fx-id="fx-cta" href=/kontakt#skjema class="btn primary">Send melding</a>
+  </section>
+  <table class=hours>
+    <tr><td>Man–fre<td>09:00–17:00
+    <tr><td>Lør<td>Stengt
+  </table>
+  <div/>
+  <form action=/api/cms/forms/kontakt/submit method=post>
+    <label>Navn <input name=name required></label>
+    <label>E-post <input type=email name=email required></label>
+    <textarea name=message>Skriv her </div> ikke en tag</textarea>
+    <button type=submit>Send</button>
+  </form>
+</main>
+<footer data-fx-id="fx-footer" class=site-footer>
+  <p>&copy; 2026 Firma AS &middot; Org.nr 912 345 678
+  <ul class=links><li><a href=/personvern>Personvern</a><li><a href=/vilkar>Vilkår</a></ul>
+</footer>
+<script src=/assets/site.js defer></script>
+<script>
+  document.write("<scr" + "ipt>/* nested */</scr" + "ipt>");
+  var html = "<footer>fake footer</footer>";
+</script>
+</body>
+</html>

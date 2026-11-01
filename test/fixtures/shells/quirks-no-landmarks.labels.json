@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "id": "quirks-no-landmarks",
+  "source": {
+    "template": "synthetic",
+    "templateSetId": null,
+    "family": "hand-made",
+    "route": "/",
+    "pageType": "home",
+    "file": "shells/quirks-no-landmarks.html",
+    "anonymizer": null,
+    "sourceSha256": null
+  },
+  "pageKind": "home",
+  "shell": true,
+  "quirks": [
+    "no-header-footer-nav-elements",
+    "no-h1",
+    "english",
+    "announcement-bar",
+    "featured-plan-card"
+  ],
+  "labels": {
+    "header": "fx-header",
+    "nav": "fx-nav",
+    "footer": "fx-footer",
+    "primaryCta": "fx-cta",
+    "cartLinks": [],
+    "addToCart": [],
+    "priceGroups": [
+      {
+        "id": "fx-g1",
+        "mode": "pinned",
+        "items": [
+          "fx-g1-1",
+          "fx-g1-2",
+          "fx-g1-3"
+        ],
+        "featured": "fx-g1-2"
+      }
+    ],
+    "negatives": []
+  },
+  "draft": {
+    "method": "hand-written"
+  },
+  "review": {
+    "method": "construction",
+    "reviewedBy": "fixture author (labels written with the markup)",
+    "reviewedAt": "2026-10-23T10:30:00Z",
+    "basis": [
+      "labels authored with the page",
+      "deterministic-predicates"
+    ],
+    "changes": 0,
+    "notes": "Chrome detection without landmarks (falls back to structure or the AI arbiter). The middle plan is featured, so the group is pinned."
+  }
+}

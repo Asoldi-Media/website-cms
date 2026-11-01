@@ -1,0 +1,103 @@
+{
+  "$comment": "Synthetic cms.site.json version 1 seeds. normalized.json holds what normalizeSiteSeed returned for each one before seed version 2 existed; a version 1 seed must keep normalizing to exactly those bytes.",
+  "seeds": [
+    { "name": "empty-object", "seed": {} },
+    { "name": "not-an-object", "seed": "cms.site.json" },
+    {
+      "name": "minimal",
+      "seed": {
+        "version": 1,
+        "generatedAt": "2026-01-02T03:04:05.000Z",
+        "site": { "name": "Example Bakery", "language": "nb", "domain": "bakery.example" },
+        "sourceStep": "2",
+        "lists": [],
+        "forms": [],
+        "pages": [{ "route": "/", "title": "Home", "kind": "home", "inNav": true, "slots": { "sections": [], "text": [], "media": [], "cmsSlots": [], "hasMarkers": false } }]
+      }
+    },
+    {
+      "name": "full-shop",
+      "seed": {
+        "version": 1,
+        "generatedAt": "2026-02-03T04:05:06.000Z",
+        "site": { "name": "  Example   Shop ", "language": "en", "domain": "shop.example", "locale": "en-GB", "currency": "NOK" },
+        "sourceStep": "4",
+        "lists": [
+          { "id": "l1", "name": "Newsletter", "slug": "newsletter", "description": "Monthly news" },
+          { "id": "l2", "name": "Product updates!" },
+          { "name": "" },
+          null
+        ],
+        "forms": [
+          {
+            "id": "contact-1",
+            "label": "Contact",
+            "purpose": "contact",
+            "destination": { "type": "inbox" },
+            "fieldMap": { "navn": "name", "epost": "email", "melding": "message", "random": "not-a-key", "personvern": "termsAccept" },
+            "notify": true,
+            "successMessage": "Thanks!",
+            "fields": [
+              { "key": "navn", "name": "navn", "type": "text", "label": "Name", "required": true },
+              { "key": "epost", "type": "email", "label": "E-mail" },
+              { "name": "no-key" }
+            ],
+            "pages": ["/kontakt", "/kontakt", " /about "],
+            "reviewed": true,
+            "consentEvidence": { "label": "I accept the terms", "termsLabel": "Terms", "formHeading": "Write to us", "buttonText": "Send", "route": "/kontakt", "source": "html", "extra": "dropped" }
+          },
+          {
+            "id": "newsletter-1",
+            "purpose": "newsletter",
+            "destination": { "type": "list", "listId": "l1" },
+            "fieldMap": { "email": "email", "consent": "marketingAccept" }
+          },
+          { "id": "webhook-1", "purpose": "other", "destination": { "type": "webhook" } },
+          { "id": "", "purpose": "contact" }
+        ],
+        "pages": [
+          { "route": "/", "title": "Home", "navLabel": "Home", "kind": "home", "inNav": true, "slots": { "sections": [{ "key": "hero-1", "section": "hero" }], "text": [{ "key": "hero-1/title/1" }], "media": [{ "key": "hero-1/img/1" }], "cmsSlots": [], "hasMarkers": true } },
+          { "route": "/products", "title": "Products", "kind": "product-index", "slots": { "cmsSlots": [{ "slot": "listing.item" }, { "slot": "listing.item.name" }] } },
+          { "route": "/products/sample", "title": "Sample", "kind": "product-page", "inNav": true, "slots": { "cmsSlots": [{ "slot": "product.name" }, "product.price"] } },
+          { "route": "/blog/first", "title": "First post", "kind": "blog-post" },
+          { "route": "/cart", "title": "Cart", "kind": "cart", "isTemplate": true },
+          { "route": "/404", "title": "Not found", "kind": "404", "inNav": false },
+          { "route": "/landing", "title": "Landing", "kind": "landing" },
+          { "route": "/legal", "title": "Terms", "kind": "legal", "inNav": false },
+          { "route": "", "title": "No route" },
+          { "route": "/odd", "kind": "made-up-kind", "slots": null }
+        ],
+        "catalog": {
+          "catalogType": "meny",
+          "categories": [{ "id": "c1", "name": "Bread" }],
+          "products": [{ "id": "p1", "name": "Rye", "price": 49, "categoryId": "c1" }]
+        },
+        "content": { "cmsSlotAttr": "data-cms-slot", "injectOrder": ["forms-runtime", "asoldi-hydrator", "content-runtime"], "asoldiHydratorSkipsCmsSlots": true },
+        "seo": { "redirects": [{ "from": "/old", "to": "/", "status": 301, "source": "slug" }] },
+        "keptFromLive": ["forms"],
+        "routes": { "cart": "/cart" },
+        "shell": { "file": "_cms/shell.html" },
+        "madeUpKey": { "anything": true }
+      }
+    },
+    {
+      "name": "empty-catalog-and-custom-content",
+      "seed": {
+        "version": "1",
+        "site": { "name": "Example Salon" },
+        "catalog": { "catalogType": "tiers", "products": [] },
+        "content": { "cmsSlotAttr": "", "injectOrder": ["content-runtime", " forms-runtime "], "asoldiHydratorSkipsCmsSlots": false },
+        "pages": [{ "route": "/book", "kind": "booking", "inNav": false }]
+      }
+    },
+    {
+      "name": "version-missing-with-v2-looking-keys",
+      "seed": {
+        "contract": { "version": 2, "minCms": "2.3.0" },
+        "site": { "name": "Example Studio", "language": "nb" },
+        "funnel": { "cart": { "mode": "synthesize" } },
+        "pages": [{ "route": "/", "kind": "home", "pageType": "home", "binding": { "mode": "static" } }]
+      }
+    }
+  ]
+}

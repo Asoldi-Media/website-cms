@@ -128,13 +128,14 @@ function prefixOf(before, after, label) {
   return after.slice(before.length);
 }
 
-test('capabilities against 2.2.1: the lead schema gains termsAccept at the end and nothing else changes', () => {
+test('capabilities against 2.2.1: the lead schema gains termsAccept at the end and everything else only grows', () => {
   const now = cmsCapabilities();
   delete now.packageVersion;
   assert.deepEqual(prefixOf(CAPABILITIES_221.leadSchema, now.leadSchema, 'leadSchema'), [{ key: 'termsAccept', label: 'Terms/privacy accepted' }]);
   assert.deepEqual(prefixOf(CAPABILITIES_221.schemaKeys, now.schemaKeys, 'schemaKeys'), ['termsAccept']);
   assert.deepEqual(now.inboxSchema, CAPABILITIES_221.inboxSchema, 'inbox forms never take consent keys');
-  assert.equal(now.contractVersion, CAPABILITIES_221.contractVersion);
+  // Contract v2 (2.3.0) is the one number that moves; test/contract-v2.test.js checks it against the frozen v1 exports.
+  assert.equal(now.contractVersion, CAPABILITIES_221.contractVersion + 1);
   // Everything else stays append-only (later 2.3 additions are allowed, edits are not).
   const appendOnly = (before, after, at) => {
     if (Array.isArray(before)) prefixOf(before, after, at);

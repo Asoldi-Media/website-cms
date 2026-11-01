@@ -39,6 +39,9 @@ import { contentRuntimeScript } from './content-runtime.js';
 import { extractSlotMapFromHtml } from './slot-map.js';
 import { contentCoverage, resolvePublicHtml } from './html-tracker.js';
 import { cmsCapabilities } from './capabilities.js';
+import { healthShopMode, mountHealth } from './health.js';
+import { inferHubSource } from './hub-source.js';
+import { loadedSiteSeedHash } from './site-seed.js';
 import { clearInitialAdminFile, initialAdminCredentials, isUsableAdminPassword, readInitialAdminFile, resolveCmsSecrets, writeInitialAdminFile, DEFAULT_ADMIN_PASSWORDS } from './secret.js';
 import { createTokenSigner, LOCAL_TOKEN_MS, LOGIN_TOKEN_MS } from './admin-token.js';
 import { createLoginLimiter, clientAddressMode, clientIp, guardLogin, readLoginBody, MAX_PASSWORD_LENGTH } from './login-limiter.js';
@@ -128,10 +131,11 @@ const HEARTBEAT_DEDUPE_MS = 5 * 60 * 1000;
  * CMS router. Pass hubUrl, siteKey, and optional dataPath, siteSeed, siteSeedPath, publicPath, adminSecret (else env or the private
  * data folder) and hubEnroll (false: do not enroll the site credential on its own; the proof route still answers). `migrations`
  * replaces the migration registry (tests only). `localMode` (the dev server) lets {dataPath}/cms/dev-hub-config.json
- * stand in for a hub when there is no hub address (CMS_LOCAL_OPEN=1 does the same). `clock`, `bootDelayMs` (when the
- * scheduler first runs, default 10 s) and `hubTimeoutMs` (how long a site-config fetch may take, default 10 s) are for tests.
+ * stand in for a hub when there is no hub address (CMS_LOCAL_OPEN=1 does the same). `hubSource` ('env', 'file' or
+ * 'default') says where hubUrl came from, for the health check. `clock`, `bootDelayMs` (when the scheduler first runs,
+ * default 10 s) and `hubTimeoutMs` (how long a site-config fetch may take, default 10 s) are for tests.
  */
-export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: siteSeedInput, siteSeedPath, publicPath, adminSecret: adminSecretOption, migrations: migrationsOption = MIGRATIONS, hubEnroll = true, localMode: localModeOption = false, clock: clockOption = null, bootDelayMs = SCHEDULER_BOOT_DELAY_MS, hubTimeoutMs, } = {}) {
+export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: siteSeedInput, siteSeedPath, publicPath, adminSecret: adminSecretOption, migrations: migrationsOption = MIGRATIONS, hubEnroll = true, hubSource = '', localMode: localModeOption = false, clock: clockOption = null, bootDelayMs = SCHEDULER_BOOT_DELAY_MS, hubTimeoutMs, } = {}) {
     const resolvedDataPath = resolveCmsDataPath({ dataPath, siteKey });
     const secrets = resolveCmsSecrets({ dataPath: resolvedDataPath, env: process.env, explicit: adminSecretOption });
     if (secrets.warning)
@@ -207,6 +211,12 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     /** The settings-spec copy in the site seed (its setup block), for the fallback config and the applier. */
     const seedSetup = createSeedSetupSource({ siteSeed: siteSeedInput, siteSeedPath, normalizedSeed: siteSeed });
     const configFallback = () => fallbackConfig(seedSetup.current());
+    /** The fallback config's shop flag (seed flags, else the defaults, plus CMS_DEV_ECOMMERCE) without its side effects. */
+    function unlinkedShopFlag() {
+        const setup = seedSetup.current();
+        const legacy = setup && typeof setup.legacyFeatures === 'object' && setup.legacyFeatures ? { ...DEFAULT_FEATURES, ...setup.legacyFeatures } : DEFAULT_FEATURES;
+        return normalizeFeatures(legacy).ecommerce || process.env.CMS_DEV_ECOMMERCE === '1';
+    }
     /** The hub's site-config: 60 s in memory, the last good answer on disk (hub-config.js). */
     const hubConfig = createHubConfig({
         hubUrl,
@@ -1137,6 +1147,28 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     });
     router.get('/capabilities', adminAuth, (_req, res) => {
         res.json(cmsCapabilities());
+    });
+    // Public deploy check: versions, seed hash, key fingerprint and shop state, never a secret (server/health.js).
+    mountHealth(router, {
+        packageVersion: PACKAGE_VERSION,
+        packageBuild: PACKAGE_BUILD,
+        siteKey,
+        hubUrl,
+        // A server.js that mounts the CMS itself does not say where the address came from: read it from env and file.
+        hubSource: hubSource || inferHubSource({ hubUrl }),
+        seed: () => siteSeed,
+        // The hash of the bytes this seed was loaded from at start, never of a file changed on disk since.
+        seedHash: loadedSiteSeedHash(siteSeed),
+        // With a hub link only a hub answer counts (the cached one or the saved one, never a fallback), and health never
+        // asks the hub for it. Without one the local config is the config, or the fallback config's shop flag, read
+        // without fallbackConfig()'s switch side effects.
+        shopMode: () => healthShopMode({
+            seed: siteSeed,
+            hubConfig: hubConfig.linked ? hubConfig.current() : hubConfig.current() || { features: { ecommerce: unlinkedShopFlag() } },
+        }),
+        publicPath: resolvedPublicPath,
+        dataPath: resolvedDataPath,
+        shop,
     });
     router.get('/forms', adminAuth, (_req, res) => {
         res.json(publicSiteSeed().forms);
