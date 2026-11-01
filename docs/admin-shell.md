@@ -4,8 +4,9 @@ The client admin (`/admin`, and the package export `@damianhch/client-cms/Client
 
 ```
 client/
-  ClientCMS.jsx        the package export: renders app/AdminApp.jsx
+  ClientCMS.jsx        the package export: renders app/AdminApp.jsx and brings admin-dist/client-cms.css
   admin-main.jsx       Vite entry for admin-dist (also opens the #/__ui gallery for support sessions)
+  app/scope.js         the class (cms-admin-scope) the export puts on <html> while the admin is mounted
   app/AdminApp.jsx     sign-in, session check (GET /api/cms/admin/me), language, toasts
   app/Shell.jsx        sidebar (top bar + drawer below 1024 px), user menu, the routed panel
   app/router.js        hash router (#/orders/123?tab=refunds): parse, match, navigate, Link, useRoute, leave guard
@@ -17,7 +18,7 @@ client/
   ui/                  the design system (docs/design-system.md)
 ```
 
-The admin opens on `#/home`. Deep links work after a reload and with the browser's back button: `#/orders`, `#/orders/:id`, `#/orders/abandoned`, `#/products`, `#/products/new`, `#/products/:id`, `#/customers/:id`, `#/bookings?view=week&date=2026-11-10`, `#/blog`, `#/blog/:id`, `#/reviews`, `#/marketing/discounts`, `#/marketing/giftcards`, `#/marketing/subscriptions`, `#/marketing/email`, `#/marketing/email/templates`, `#/site?route=/om-oss`, `#/site/pages`, `#/site/media`, `#/site/forms`, `#/analytics` and `#/settings/:section`. A path the user may not open, or an unknown one, goes to the first route they may open. Detail routes (`#/orders/:id`, `#/products/:id`, ...) open the area's list until its panel is rebuilt.
+The admin opens on `#/home`. Deep links work after a reload and with the browser's back button: `#/orders`, `#/orders/:id`, `#/orders/abandoned`, `#/products`, `#/products/new`, `#/products/:id`, `#/customers/:id`, `#/bookings?view=week&date=2026-11-10`, `#/blog`, `#/blog/:id`, `#/reviews`, `#/marketing/discounts`, `#/marketing/giftcards`, `#/marketing/subscriptions`, `#/marketing/email`, `#/marketing/email/templates`, `#/site?route=/om-oss`, `#/site/pages`, `#/site/media`, `#/site/forms`, `#/analytics`, `#/settings/:section`, `#/collections/:id`, `#/content/:type/:id` and `#/requests/new?ref=<element>`. A path the user may not open, or an unknown one, goes to the first route they may open. Detail routes (`#/orders/:id`, `#/products/:id`, `#/collections/:id`, ...) open the area's list until its panel is rebuilt. Content types and change requests (`pending: true` in the route table) keep their address and show "Ikke aktivert" with "Kommer i en senere versjon" until their screens land.
 
 Stripe and PayPal onboarding return to `/admin?payments=stripe|paypal`; the shell drops the query and opens `#/settings/payments`.
 
@@ -26,7 +27,7 @@ Stripe and PayPal onboarding return to `/admin?payments=stripe|paypal`; the shel
 Each route in `app/routes.js` names a sidebar group, an i18n label, the feature key (or keys, any one of which opens it), the `tab` that `server/ranks.js` `canAccessTab` checks, `owner: true` for owner-only routes, and the lazily loaded screen (`load` + `screen`). A route is:
 
 - **shown** when the rank may open it and its feature is effective;
-- **"Ikke aktivert"** (`EmptyState` with a `LockBadge` saying why: switched off, not in the plan, or managed by Asoldi) when the rank may open it but the feature is off;
+- **"Ikke aktivert"** (`EmptyState` with a `LockBadge` saying why: switched off, not in the plan, or managed by Asoldi) when the rank may open it but the feature is off. When the site switched the feature off itself (a shop module on the hub flags, or a tree node in state `off`) and the user may open Funksjoner, a link leads there (`access.js` `switchOnPath`);
 - **never shown or rendered** when the rank may not open it. Writers see the blog and the media library only; members see nothing; owner-only routes (test mode) are hidden from staff.
 
 Features come from `GET /api/cms/features` (`{ rev, effective: { key: true }, values, nodes: [{ key, parent, labelNb, labelEn, state, lockText? }] }`). A CMS without that endpoint (404), or an answer of another shape, falls back to `featureTree` in `GET /api/cms/config` when present, else to the hub's legacy flags there (`ecommerce`, `blog`, `emailMarketing`, `analytics`, `general`, `users`) plus the shop modules from `GET /api/cms/shop/admin/settings`, so every site keeps the menu it had. A `403 feature_off` from any API call reloads the features.
@@ -35,7 +36,11 @@ To add a route: add the row to `app/routes.js`, export the screen from the area'
 
 ## Loading
 
-`vite.config.js` puts everything the entry imports statically into the `shell` chunk and each `client/panels/<area>/` into its own `panel-<area>` chunk, loaded when one of its routes opens. GrapesJS and the email template editor are the `email-editor` chunk, loaded only on `#/marketing/email/templates`. The first load (entry and shell) must stay at or below 300 KB of JavaScript; the browser smoke checks it.
+`vite.config.js` puts everything the entry imports statically into the `shell` chunk and each `client/panels/<area>/` into its own `panel-<area>` chunk, loaded when one of its routes opens. GrapesJS and the email template editor are the `email-editor` chunk, loaded only on `#/marketing/email/templates`. Both email routes render one screen (`EmailScreen`, with `view` from the route table), so moving between the lists and the templates keeps the panel and its unsaved template work. The first load (entry and shell) must stay at or below 300 KB of JavaScript; the browser smoke checks it.
+
+## React hosts
+
+The export `@damianhch/client-cms/ClientCMS` imports `admin-dist/client-cms.css`, which `npm run build:admin` writes (`scripts/client-cms-css.mjs`): the admin's Tailwind classes, compiled from `tailwind.config.js` over `client/`, with every rule under `:where(.cms-admin-scope)`, plus the design tokens. `ClientCMS` puts `cms-admin-scope` on `<html>` before the first paint and removes it when the last admin unmounts, so the host's other pages never match an admin rule, also when the host bundles the admin with them. `:where()` adds no specificity, so inside the admin the rules weigh what they weigh in `admin-dist`. The prebuilt `/admin` SPA keeps its own unscoped stylesheet. `test/admin-dist.test.js` checks that every theme class the shell and `client/ui` use is in the file, so rebuild `admin-dist` after changing them.
 
 ## Panels moved unchanged
 
@@ -51,7 +56,7 @@ const { t, fmt, lang } = useT();
 t('nav.orders');                          // "Ordrer"
 t('home.greeting', { name });             // "Hei, Kari."
 t('staff.count', { count: 3 });           // plural entry { "one": …, "other": … } -> "3 innlogginger"
-fmt.money(12950, 'NOK');                  // minor units -> "kr 129,50" / "NOK 129.50"
+fmt.money(12950, 'NOK');                  // minor units -> "129,50 kr" / "NOK 129.50"
 fmt.date(iso); fmt.dateTime(iso);         // Europe/Oslo, 24-hour clock
 fmt.relative(iso); fmt.number(1234.5);
 ```
@@ -62,7 +67,7 @@ The language is the user's saved choice (`PUT /api/cms/admin/me { lang: 'nb' | '
 
 - `npm test`: the router, routes and access rules, i18n and formatters, the text check, the `/admin/me` language, the dev hub config, and that `./ClientCMS` renders the shell.
 - `npm run test:ui-lint` (`scripts/i18n-check.mjs`): parses `client/` with the Babel parser and fails on visible JSX text, `label`/`placeholder`/`title`/`aria-label` literals and rendered strings that do not come from `t()`, on `toLocale*String()` without a locale, on `t()` keys missing from `nb.json`, and on `en.json` missing a key or plural form. Brand names in `client/i18n/allowlist.json` may stand alone. Panels moved unchanged are listed with their current counts in `scripts/i18n-check.pending.json`; a count may only go down (`--shrink-pending` lowers it), and every other file must be clean.
-- `npm run build:admin && npm run test:admin-shell -- --modules <dir with node_modules/playwright>`: the browser smoke (`scripts/admin-shell-smoke.mjs`). It starts `dev-server.mjs` with a temporary data folder and the synthetic shop preset `test/fixtures/dev-hub/shop.json`, signs in through local-open and checks every route at 1440 and 390 px (no console or page error, no horizontal scroll, no raw enum or feature key on screen, a screenshot each in `test-results/admin/`), deep links after a reload and the back button, the first-load size and where the email editor loads, the Asoldi sign-in landing against a stand-in hub on 127.0.0.1, a used sign-in link, the Stripe/PayPal return, the menu (from GET /api/cms/features, or the old tabs when it answers 404) and which routes show "Ikke aktivert", a writer's routes and the language switch. Requests to other hosts are listed as notes. `--preset test/fixtures/dev-hub/site.json` runs the same checks on a site without the shop.
+- `npm run build:admin && npm run test:admin-shell -- --modules <dir with node_modules/playwright>`: the browser smoke (`scripts/admin-shell-smoke.mjs`). It starts `dev-server.mjs` with a temporary data folder and the synthetic shop preset `test/fixtures/dev-hub/shop.json`, signs in through local-open and checks every route at 1440 and 390 px (no console or page error, no horizontal scroll, no raw enum or feature key on screen, a screenshot each in `test-results/admin/`), deep links after a reload and the back button, the first-load size and where the email editor loads, the Asoldi sign-in landing against a stand-in hub on 127.0.0.1, a used sign-in link, the Stripe/PayPal return, the menu (from GET /api/cms/features, or the old tabs when it answers 404) and which routes show "Ikke aktivert", a writer's routes, the language switch, a switched-off shop module's link to Funksjoner, and the export's stylesheet in a host page (it styles nothing until the scope class is on `<html>`). Requests to other hosts are listed as notes. `--preset test/fixtures/dev-hub/site.json` runs the same checks on a site without the shop.
 
 On the operator PC the smoke runs in throwaway containers on an internal Docker network with its own headless Chromium, like the gallery check in `docs/design-system.md`: copy the repository (with the server's run-time packages: `express`, `bcryptjs`, `multer` and what they need) into a `node:22-bookworm` container, mount Playwright read-only, start `chromedp/headless-shell` on the same network and run
 

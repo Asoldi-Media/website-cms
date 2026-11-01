@@ -11,7 +11,10 @@
  *    and a used sign-in link does not;
  *  - the Stripe/PayPal return (/admin?payments=stripe) opens #/settings/payments;
  *  - without GET /api/cms/features the legacy menu shows; a writer never reaches owner-only
- *    routes; the language switch works and is remembered.
+ *    routes; the language switch works and is remembered;
+ *  - a shop module switched off shows "Ikke aktivert" with a link to Funksjoner;
+ *  - the ./ClientCMS export's stylesheet (admin-dist/client-cms.css) styles a host page only while
+ *    the admin scope is on <html>.
  *
  *   node scripts/admin-shell-smoke.mjs [--modules <dir with node_modules/playwright>] [--cdp <url>]
  *        [--public-host <name|ip|auto>] [--port 4610] [--out test-results/admin] [--preset <json>]
@@ -152,10 +155,11 @@ async function startSignInCms(hubUrl, dataPath, host) {
   return { close: () => new Promise((r) => server.close(r)) };
 }
 
-/** Concrete paths for every route (detail routes get sample ids). */
+/** Concrete paths for every route (detail routes get sample ids, content routes a sample type). */
 async function routePaths() {
   const { ROUTES } = await import('../client/app/routes.js');
-  return ROUTES.filter((r) => !r.redirect).map((r) => ({ id: r.id, label: r.label, route: r, path: r.path.replace(':id', r.id.startsWith('blog') ? '1' : 'sample-1').replace('/*', '') }));
+  const concrete = (r) => r.path.replace(':type', 'projects').replace(':id', r.id.startsWith('blog') ? '1' : 'sample-1').replace('/*', '');
+  return ROUTES.filter((r) => !r.redirect).map((r) => ({ id: r.id, label: r.label, route: r, path: concrete(r) }));
 }
 
 /**
@@ -180,8 +184,12 @@ async function expectedAccess(origin, token) {
     flagsOn: ['users', 'general', 'ecommerce', 'blog', 'emailMarketing', 'analytics'].every((k) => flags[k] === true),
     nav: navFor('admin'),
     navFor,
+    shop: features.effective.has('shop'),
     firstFor: (rank) => access.firstPath({ rank, effective: features.effective }),
-    isOff: (route) => access.routeAccess(route, ctx) === 'off',
+    // "Ikke aktivert": the feature is off, or the route is registered ahead of its screen.
+    isOff: (route) => access.screenLock({ kind: 'screen', route, access: access.routeAccess(route, ctx) }, features) !== null,
+    // Where "Ikke aktivert" links (Funksjoner), or null.
+    switchOn: (route) => access.switchOnPath(route, access.screenLock({ kind: 'screen', route, access: access.routeAccess(route, ctx) }, features), features, ctx),
   };
 }
 
@@ -328,6 +336,8 @@ async function main() {
         const offShown = (await p.locator(`main h2:has-text("${NB['locked.title']}")`).count()) > 0;
         if (offShown !== expected.isOff(r.route)) fail(`${where}: "${NB['locked.title']}" ${offShown ? 'shown' : 'missing'}`);
         if (offShown && !(await p.locator('main span:has(svg) >> nth=0').count())) fail(`${where}: no lock badge`);
+        const switchLink = offShown ? (await p.locator('main a[href="#/settings/features"]').count()) > 0 : false;
+        if (offShown && switchLink !== Boolean(expected.switchOn(r.route))) fail(`${where}: the link to ${NB['settings.features']} is ${switchLink ? 'shown' : 'missing'}`);
         if (await p.locator(`text=${NB['error.screenTitle']}`).count()) fail(`${where}: the panel failed to render`);
         const overflow = await p.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
         if (overflow.scroll > overflow.client) fail(`${where}: horizontal scroll ${overflow.scroll} > ${overflow.client}`);
@@ -369,6 +379,8 @@ async function main() {
       ['/marketing/email/templates', null], ['/blog?tab=pending', null], ['/products/new', NB['nav.products']],
       ['/customers/sample-1', NB['nav.customers']], ['/reviews?tab=pending', NB['nav.reviews']], ['/bookings?view=week&date=2026-11-10', NB['nav.bookings']],
       ['/site?route=/', null],
+      // Registered ahead of their screens: the product list for a collection, "Ikke aktivert" for the others.
+      ['/collections/sample-1', NB['nav.products']], ['/content/projects/sample-1', NB['nav.content']], ['/requests/new?ref=home-hero', NB['nav.requests']],
     ];
     for (const [link, title] of deepLinks) {
       const { p: tab } = await open(desk, link);
@@ -388,6 +400,55 @@ async function main() {
       check(good, `deep link #${link} survives reload and back ("${first || 'editor'}")`, `deep link #${link}: reload ${afterReload} "${reloadedTitle}", back ${back} "${backTitle}", title "${first}"`);
       await tab.close();
     }
+
+    // A module the site switched off itself shows "Ikke aktivert" with a link to Funksjoner (the hub
+    // flags with the shop on; with the feature tree the switch belongs to the features page).
+    if (!expected.tree && expected.shop) {
+      const ownerHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem('adminToken'))}` };
+      const settingsUrl = `http://127.0.0.1:${PORT}/api/cms/shop/admin/settings`;
+      const before = await (await fetch(settingsUrl, { headers: ownerHeaders })).json();
+      const put = (modules) => fetch(settingsUrl, { method: 'PUT', headers: ownerHeaders, body: JSON.stringify({ modules }) });
+      const switched = await put({ ...before.modules, discounts: false });
+      const { p: offPage } = await open(desk, '/marketing/discounts');
+      const lockShown = await offPage.locator(`main h2:has-text("${NB['locked.title']}")`).count();
+      const linkShown = await offPage.locator(`main a[href="#/settings/features"]:has-text("${NB['locked.openFeatures']}")`).count();
+      if (linkShown) await offPage.click('main a[href="#/settings/features"]');
+      await offPage.waitForFunction(() => location.hash === '#/settings/features', null, { timeout: 10000 }).catch(() => {});
+      const landed = new URL(offPage.url()).hash;
+      check(switched.ok && lockShown === 1 && linkShown === 1 && landed === '#/settings/features', `a switched-off module (Rabatter) shows "${NB['locked.title']}" with a link that opens ${NB['settings.features']}`, `switched-off module: status ${switched.status}, lock ${lockShown}, link ${linkShown}, landed on ${landed}`);
+      await offPage.close();
+      await put(before.modules);
+    }
+
+    // The ./ClientCMS export's stylesheet in a host page: its rules apply only while the admin scope
+    // class is on <html>, and the host's own (here layered, like Tailwind 4) rules are untouched otherwise.
+    const exportCss = await (await fetch(`http://127.0.0.1:${PORT}/admin/client-cms.css`)).text();
+    const hostPage = await desk.newPage();
+    await hostPage.setContent(`<!doctype html><html lang="nb"><head><style>@layer utilities { .hidden { display: none } @media (min-width: 768px) { .md\\:flex { display: flex } } .bg-accent { background-color: rgb(1, 2, 3) } }</style><style>${exportCss}</style></head>`
+      + '<body><nav id="host-nav" class="hidden md:flex">Host</nav><p id="host-accent" class="bg-accent">Host</p><div id="card" class="bg-surface border border-subtle rounded-cms">Admin</div><div id="overlay" class="bg-overlay">Admin</div></body></html>');
+    const look = () => hostPage.evaluate(() => {
+      const s = (el) => getComputedStyle(typeof el === 'string' ? document.getElementById(el) : el);
+      return {
+        nav: s('host-nav').display,
+        accent: s('host-accent').backgroundColor,
+        card: s('card').backgroundColor,
+        border: `${s('card').borderTopStyle} ${s('card').borderTopWidth} ${s('card').borderTopColor}`,
+        radius: s('card').borderTopLeftRadius,
+        overlay: s('overlay').backgroundColor,
+        bodyMargin: s(document.body).marginTop,
+      };
+    });
+    const hostOnly = await look();
+    await hostPage.evaluate((cls) => document.documentElement.classList.add(cls), 'cms-admin-scope');
+    const mounted = await look();
+    await hostPage.evaluate((cls) => document.documentElement.classList.remove(cls), 'cms-admin-scope');
+    const unmounted = await look();
+    check(hostOnly.nav === 'flex' && hostOnly.accent === 'rgb(1, 2, 3)' && hostOnly.card === 'rgba(0, 0, 0, 0)' && hostOnly.overlay === 'rgba(0, 0, 0, 0)' && hostOnly.bodyMargin === '8px',
+      'export stylesheet: without the admin the host page keeps its own look', `export stylesheet without the admin: ${JSON.stringify(hostOnly)}`);
+    check(mounted.card === 'rgb(255, 255, 255)' && mounted.border === 'solid 1px rgb(227, 227, 227)' && mounted.radius === '10px' && mounted.overlay === 'rgba(26, 26, 26, 0.45)' && mounted.bodyMargin === '0px',
+      'export stylesheet: with the admin mounted the surface, border, radius and overlay come from the admin theme', `export stylesheet with the admin: ${JSON.stringify(mounted)}`);
+    check(JSON.stringify(unmounted) === JSON.stringify(hostOnly), 'export stylesheet: unmounting the admin gives the host its look back', `after unmount: ${JSON.stringify(unmounted)}`);
+    await hostPage.close();
 
     // (e) Stripe/PayPal onboarding return.
     await page.goto(`${base}/admin?payments=stripe`);
