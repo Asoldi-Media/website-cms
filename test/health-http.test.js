@@ -17,9 +17,15 @@ import { listen } from './_cms-boot.js';
 const SITE_KEY = 'health-site-key-0123456789abcdef';
 const ADMIN_HASH = '$2a$10$abcdefghijklmnopqrstuuabcdefghijklmnopqrstuvwxyz01234';
 
-/** Stand-in hub: its config carries a pending admin, which must never reach the health body. */
+/**
+ * Stand-in hub: its config carries a pending admin, which must never reach the health body. The site config
+ * answers only after release(), so a test decides when the CMS first has a hub answer (the scheduler's catch-up
+ * on the first request asks for it at once).
+ */
 async function standInHub({ features = { ecommerce: true } } = {}) {
-  const state = { health: 0, sawKey: [] };
+  const state = { health: 0, sawKey: [], siteConfig: 0 };
+  let release;
+  const released = new Promise((resolve) => { release = resolve; });
   const app = express();
   app.use((req, _res, next) => {
     if (req.get('x-site-key') || req.query.site_key) state.sawKey.push(req.path);
@@ -29,11 +35,26 @@ async function standInHub({ features = { ecommerce: true } } = {}) {
     state.health += 1;
     res.json({ ok: true });
   });
-  app.get('/api/hub/site-config', (_req, res) => res.json({ name: 'Example', features, pendingAdmin: { username: 'owner', passwordHash: ADMIN_HASH } }));
+  app.get('/api/hub/site-config', async (_req, res) => {
+    state.siteConfig += 1;
+    await released;
+    res.json({ name: 'Example', features, pendingAdmin: { username: 'owner', passwordHash: ADMIN_HASH } });
+  });
   app.use((_req, res) => res.status(404).json({ ok: false }));
   const server = await listen(app);
-  return { state, url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((r) => server.close(r)) };
+  return {
+    state,
+    release,
+    url: `http://127.0.0.1:${server.address().port}`,
+    close: () => {
+      release();
+      return new Promise((r) => server.close(r));
+    },
+  };
 }
+
+/** Hub paths a CMS sends the site key to on its own: the shop status, and the scheduler's config fetch and heartbeat. */
+const KEYED_HUB_PATHS = ['/api/hub/shop/status', '/api/hub/site-config', '/api/hub/heartbeat'];
 
 const SEED_V2 = {
   version: 2,
@@ -58,13 +79,16 @@ async function bootSite({ hubUrl, seed = SEED_V2, crlf = false, hubSource = 'fil
   writeFileSync(seedPath, crlf ? text.replace(/\n/g, '\r\n') : text);
   const app = express();
   app.use(express.json());
-  app.use('/api/cms', createCmsRoutes({ dataPath: join(root, 'data'), hubUrl, siteKey: SITE_KEY, adminSecret: 'health-test-secret', siteSeedPath: seedPath, publicPath, hubEnroll: false, hubSource }));
+  // A held site config (standInHub) must not time out while a test looks at health before releasing it.
+  const router = createCmsRoutes({ dataPath: join(root, 'data'), hubUrl, siteKey: SITE_KEY, adminSecret: 'health-test-secret', siteSeedPath: seedPath, publicPath, hubEnroll: false, hubSource, hubTimeoutMs: 60_000 });
+  app.use('/api/cms', router);
   const server = await listen(app);
   const base = `http://127.0.0.1:${server.address().port}/api/cms`;
   return {
     base,
     text,
     close: async () => {
+      router.cms.scheduler.stop();
       await new Promise((r) => server.close(r));
       rmSync(root, { recursive: true, force: true });
     },
@@ -121,8 +145,10 @@ test('health answers with the explicit key list, no-store, the fingerprint and t
     for (const secret of [SITE_KEY, ADMIN_HASH, hub.url, '127.0.0.1']) assert.ok(!raw.includes(secret), `the body names ${secret}`);
     assert.equal(hub.state.health, 1);
     assert.ok(!hub.state.sawKey.includes('/api/health'), 'the reachability check never sends the site key');
-    assert.ok(hub.state.sawKey.every((path) => path === '/api/hub/shop/status'), 'only the shop status call the shop already makes carries the key');
-    // Once the CMS has read its hub config (here through /config), a shop site reports sell.
+    assert.deepEqual(hub.state.sawKey.filter((path) => !KEYED_HUB_PATHS.includes(path)), [], 'only the calls the CMS already makes carry the key');
+    assert.ok(hub.state.siteConfig <= 1, 'health never asks for the site config (only the scheduler\'s first catch-up does)');
+    // Once the CMS has read its hub config (here the held answer, then /config), a shop site reports sell.
+    hub.release();
     assert.equal((await fetch(`${site.base}/config`)).status, 200);
     const after = await (await fetch(`${site.base}/health`)).json();
     assert.equal(after.shop.mode, 'sell');
@@ -140,6 +166,7 @@ test('shop mode: the seed section first, then the hub config the CMS read, else 
     const plain = await bootSite({ hubUrl: hub.url });
     try {
       assert.equal((await healthAfterHubCheck(plain.base)).body.shop.mode, '');
+      hub.release();
       await fetch(`${plain.base}/config`);
       assert.equal((await (await fetch(`${plain.base}/health`)).json()).shop.mode, 'none', 'a site without a shop never reports sell');
     } finally {
