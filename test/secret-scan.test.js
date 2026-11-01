@@ -162,7 +162,10 @@ test('installed hooks refuse a staged task id, a staged fake key and a commit me
   assert.match(`${message.stdout}${message.stderr}`, /commit-message:1 {2}plan-id/);
   assert.equal(run('git', ['commit', '-q', '-m', 'Gate the release train']).status, 0);
 
-  // An allowlist that lets everything through is refused too, and so is the client data it would hide.
+  // Once an allowlist is committed, one that lets everything through is refused, and so is the client data it would hide.
+  writeFileSync(path.join(dir, '.secret-scan-allowlist.json'), JSON.stringify({ entries: [] }));
+  run('git', ['add', '.secret-scan-allowlist.json']);
+  assert.equal(run('git', ['commit', '-q', '-m', 'Add the allowlist']).status, 0);
   writeFileSync(path.join(dir, '.secret-scan-allowlist.json'), JSON.stringify({ entries: [{ path: '**', rule: '*', reason: 'everything' }] }));
   writeFileSync(path.join(dir, 'contact.js'), "export const c = 'ola.nordmann@kunde-firma.no';\n");
   run('git', ['add', '.secret-scan-allowlist.json', 'contact.js']);
