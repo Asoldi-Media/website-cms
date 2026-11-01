@@ -21,11 +21,22 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
   stale, also after a restart. A failed hub is asked again at most once a minute.
 - The built-in fallback (the legacy flags, or the site seed's `setup.legacyFeatures`) is used
   only when no good answer was ever saved.
+- The saved file carries a tag of the hub origin and site key (a hash; the key is never written).
+  A file written for another site key or hub address is ignored with a warning, so a reused or
+  copied data folder never serves another site's features.
+- **A site the hub no longer knows:** a reachable hub that answers 404 for the site keeps the
+  saved answer in use for 7 days from the first 404 (the start is kept in the saved file, so a
+  restart does not reset it). After that the saved answer is deleted and the built-in fallback
+  applies, as it did on any failed answer before the cache. A good answer ends the 404 period.
+  Timeouts, 5xx answers and an unreachable hub never drop the saved answer. A site the hub still
+  serves (for example during a notice period) keeps getting 200 answers and is not affected.
 - **Local source:** `{dataPath}/cms/dev-hub-config.json` stands in for the hub only when there is
   no hub address and the CMS runs in local mode (`CMS_LOCAL_OPEN=1` or `dev-server.mjs`). On any
   other start the file is ignored and a warning names it, so a stray file on a server grants nothing.
 - Each good answer runs the change hooks before it is served: the client admin password
   (`pendingAdmin`) and the settings spec (`pendingSettings`).
+- `answered(config)` is true only for the answer of the last fetch when that fetch succeeded less
+  than 60 seconds ago. The heartbeat's `adminApplied` uses it (see Heartbeat).
 
 ## Event bus (`server/events.js`, catalogue `server/event-types.js`)
 
@@ -39,12 +50,23 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
   nested holds, so an inner release never frees it for another process.
 - The daily compaction keeps 14 days, never drops an event at or after the lowest cursor, and
   caps the outbox at 50,000 lines. It waits for a running dispatch of its process (and skips
-  while one runs).
+  while one runs). Only the cursors of subscribers registered in this version, or that ran in the
+  last 14 days, hold events back; an older row of a subscriber no longer registered is removed
+  from the cursor file, so it cannot keep the outbox at its cap.
+- Appends and the rewrites (compaction, erasure) share a short lock, `state/events.jsonl.append.lock`
+  (an append waits at most 250 ms for it, then appends anyway). A rewrite decides what to keep
+  without the lock, then takes it to add the lines appended meanwhile and swap the file, so no
+  line another process appends is lost. An append after a torn last line (a process killed while
+  appending) starts on a new line. The feature block log works the same way.
 - The catalogue is append-only: 27 types, 20 emitted in 2.3.0 (orders, checkouts, customers,
   forms and leads, reviews, bookings, stock, subscriptions, `features.changed`,
   `settings.applied`); the rest are reserved for later work and marked `since: null`.
-- The outbox holds e-mail addresses (checkouts, leads, customers). It stays in the private state
-  folder and expires with the compaction.
+- The outbox holds e-mail addresses (checkouts, including addresses typed into the cart without
+  reminder consent, customers, leads and reviews). It stays in the private state folder, outside
+  the backups, and expires with the compaction (14 days; longer only while a registered
+  subscriber has not taken an event). `eraseEmail(email)` blanks an address in every event at
+  once (ids and order stay, so cursors keep their place). `EVENTS_PERSONAL_DATA_STORE` in
+  `server/events.js` describes the store for the personal-data register, next to the backups entry.
 
 ## Scheduler (`server/scheduler.js`)
 
@@ -130,7 +152,12 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
 - A section is written only when the owner has not changed it in the admin, or when `force`
   names it; otherwise it is left alone and reported as a conflict. Saving shop settings in the
   admin stamps the sections that changed. One edit map in `state/settings-spec.json`
-  (`{ appliedRev, appliedSource, editedAt, conflicts, rejected, history }`).
+  (`{ appliedRev, appliedSource, editedAt, conflicts, rejected, deferred, history }`).
+- **Sites from before 2.3.0:** the migration `2.3.0-settings-owner-edits` (also run at every
+  start before any spec, which changes nothing once done) stamps each shop settings section whose
+  stored value differs from the defaults, since before 2.3.0 only the owner wrote the shop
+  settings. The first spec then reports those sections as conflicts instead of overwriting them.
+  It does nothing once a spec has applied a revision on the site, and keeps existing stamps.
 - Processes that serve the same site share `state/settings-spec.lock`: applying a spec, a stamp,
   and the shop settings save together with its stamp run one at a time, so a spec never lands
   between an owner's save and its stamp. When the lock stays busy for 3 seconds the work goes on
@@ -138,9 +165,15 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
 - Sections: `shop.seller`, `shop.tax`, `shop.shipping`, `shop.checkout`, `shop.orders` and
   `shop.bookings` go to the shop settings; `general`, `shop.mode`, `shop.menuOrdering`,
   `reviews`, `social`, `integrations`, `legal`, `compliance` and `wizards` to
-  `cms/site-settings.json` until they get stores of their own; `email` to the email settings.
-  `customFields`, `contentTypes`, `content.seed` and `blog` wait for their stores (reported as
-  skipped). An invalid section is left out with its error paths; the rest of the revision applies.
+  `cms/site-settings.json` until they get stores of their own (reported as `stored`, not
+  `applied`); `email` to the email settings. `customFields`, `contentTypes`, `content.seed` and
+  `blog` have no store yet (reported as skipped). An invalid section is left out with its error
+  paths; the rest of the revision applies.
+- **Deferred sections:** a stored or skipped section is also kept in `deferred` with its value,
+  revision and force flag, because the applied revision moves on and the hub does not send it
+  again. At start, after the handlers are registered, `applyDeferred()` applies each kept section
+  that now has a real store, with the same edit-map rules (an owner edit is a conflict unless the
+  revision forced the section). A newer revision that names a section replaces or clears its row.
 - The `email` section (`server/email/settings.js`) is merged part by part into
   `cms/email/settings.json`. A part the owner edited (`email.<part>` in the edit map) is skipped
   unless the spec forces `email`; the section's `features` set the owner's email toggles unless
@@ -153,9 +186,20 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
 ## Heartbeat
 
 Sent at boot, every 15 minutes and on config loads (an identical one within 5 minutes is skipped).
-A scheduled beat reads the cached config, which is older than 60 seconds by then, so it also
-starts one site-config fetch: about 8 hub calls an hour per running site.
+A scheduled beat first fetches the site config (the 60 second cache has expired by then anyway):
+about 8 hub calls an hour per running site.
+`adminApplied` is true only when the config the beat reports is the answer of a fetch that just
+succeeded and carried the client admin password the CMS applied. A cached answer, or the saved
+one after a failed fetch, never claims it, so a password the superadmin sets within the cache
+time stays pending on the hub until the CMS has fetched and applied it.
 Besides the version, admin and migration fields it carries `effective` (comma-joined sorted keys),
 `effectiveHash` (`sha256:` of that text), `featuresRev`, `clientFeaturesRev`, `featureBlocksDaily`
-(`[{ date, count, top: [{ key, route, count }] }]`, at most 14 days), `settingsRevApplied` and
-`settingsConflicts`.
+(`[{ date, count, top: [{ key, route, count }] }]`, at most 14 days), `settingsRevApplied`,
+`settingsConflicts` and `settingsDeferred` (the sections kept for a later version).
+
+## Running the tests
+
+`npm test` runs every test file in parallel. On a busy machine (CI, an integration run next to
+other suites) use `node --test --test-concurrency=3 test/*.test.js`: the multi-process and boot
+tests give up after 20 seconds, and fewer parallel files keep them well inside that. Set
+`CMS_HUB_SOURCE_DIR` to a hub checkout to run the settings schema parity test.
