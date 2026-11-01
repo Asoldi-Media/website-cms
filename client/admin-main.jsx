@@ -1,7 +1,11 @@
-/** Vite entry. Mounts the admin shell for the prebuilt /admin SPA; #/__ui opens the design-system gallery for support sessions. */
+/**
+ * Vite entry. Mounts the admin shell for the prebuilt /admin SPA; #/__ui opens the design-system
+ * gallery for support sessions. It mounts AdminApp itself, with the unscoped admin.css: the page is
+ * the admin. React hosts use the ClientCMS export instead, which brings the scoped stylesheet.
+ */
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ClientCMS } from './ClientCMS.jsx';
+import { AdminApp } from './app/AdminApp.jsx';
 import { api, getToken } from './api.js';
 import './ui/tokens.css';
 import './admin.css';
@@ -30,7 +34,7 @@ function GalleryGate() {
     api.get('/admin/me', { quiet: true }).then((me) => setAllowed(me?.support === true)).catch(() => setAllowed(false));
   }, []);
   if (allowed === null) return null;
-  if (!allowed) return <ClientCMS />;
+  if (!allowed) return <AdminApp />;
   return (
     <Suspense fallback={null}>
       <UiGallery />
@@ -40,7 +44,7 @@ function GalleryGate() {
 
 function Root() {
   const hash = useHash();
-  return hash.startsWith(GALLERY_HASH) ? <GalleryGate /> : <ClientCMS />;
+  return hash.startsWith(GALLERY_HASH) ? <GalleryGate /> : <AdminApp />;
 }
 
 const root = document.getElementById('root');

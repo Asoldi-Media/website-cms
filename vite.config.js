@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import path from 'node:path';
 import { existsSync, renameSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { buildClientCmsCss } from './scripts/client-cms-css.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
@@ -38,6 +39,14 @@ export default defineConfig({
   base: '/admin/',
   plugins: [
     react(),
+    {
+      // The stylesheet of the package export './ClientCMS' (React hosts): scripts/client-cms-css.mjs.
+      name: 'client-cms-css',
+      apply: 'build',
+      async generateBundle() {
+        this.emitFile({ type: 'asset', fileName: 'client-cms.css', source: await buildClientCmsCss({ root }) });
+      },
+    },
     {
       name: 'rename-admin-index',
       closeBundle() {

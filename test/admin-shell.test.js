@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { importJsx } from './_jsx.js';
 import { GROUPS, ROUTES } from '../client/app/routes.js';
 import { effectiveFromLegacy, featuresFromLegacy, featuresFromResponse, findRoute, firstPath, lockReason, navGroups, resolvePath, routeAccess, screenLock, settingsSections, switchOnPath } from '../client/app/access.js';
+import { ADMIN_SCOPE, enterAdminScope } from '../client/app/scope.js';
 import { authErrorKey, paymentsReturnUrl } from '../client/app/session.js';
 
 const LEGACY_SHOP = { users: true, general: true, ecommerce: true, blog: true, emailMarketing: true, analytics: true, socialSync: true };
@@ -269,3 +271,79 @@ test('an importer of ./ClientCMS renders the admin shell', async () => {
   assert.doesNotMatch(html, /Social|Dashboard \(soon\)|Coming soon/i);
 });
 
+/** The CSS a host bundler collects when it follows `entry`'s imports (packages stay external, as in a host). */
+async function cssOfBundle(entry) {
+  const { build } = await import('esbuild');
+  const result = await build({
+    stdin: { contents: entry, resolveDir: fileURLToPath(new URL('..', import.meta.url)), loader: 'jsx', sourcefile: 'host-entry.jsx' },
+    bundle: true,
+    write: false,
+    outdir: 'host-out',
+    format: 'esm',
+    platform: 'browser',
+    packages: 'external',
+    jsx: 'automatic',
+    loader: { '.js': 'jsx' },
+    logLevel: 'silent',
+  });
+  return result.outputFiles.filter((file) => file.path.endsWith('.css')).map((file) => file.text).join('\n');
+}
+
+/** selector -> { property: value } for every rule outside @keyframes (later rules win, as in the browser). */
+async function rulesOf(css) {
+  const { default: postcss } = await import('postcss');
+  const rules = new Map();
+  postcss.parse(css).walkRules((rule) => {
+    if (rule.parent?.type === 'atrule' && /keyframes$/i.test(rule.parent.name)) return;
+    for (const selector of rule.selectors) {
+      const decls = rules.get(selector) || {};
+      rule.walkDecls((decl) => {
+        decls[decl.prop] = decl.value;
+      });
+      rules.set(selector, decls);
+    }
+  });
+  return rules;
+}
+
+test('an importer of ./ClientCMS also gets the admin stylesheet, scoped to the admin', async () => {
+  const rules = await rulesOf(await cssOfBundle("export { ClientCMS } from './client/ClientCMS.jsx';"));
+  const scoped = (cls) => rules.get(`:where(.${ADMIN_SCOPE}) .${cls}`) || {};
+  // The theme classes the shell, sign-in card, drawer and dialogs use, and the variables behind them.
+  assert.equal(scoped('bg-surface')['background-color'], 'var(--cms-surface)');
+  assert.equal(scoped('bg-overlay')['background-color'], 'var(--cms-overlay)');
+  assert.equal(scoped('bg-canvas')['background-color'], 'var(--cms-bg)');
+  assert.equal(scoped('rounded-cms')['border-radius'], 'var(--cms-radius)');
+  assert.equal(scoped('font-cms')['font-family'], 'var(--cms-font)');
+  assert.equal(scoped('border-subtle')['border-color'], 'var(--cms-border)');
+  assert.equal(rules.get(':root')['--cms-surface'], '#ffffff');
+  // Tailwind's base styles come along, also scoped: borders are solid inside the admin.
+  assert.equal(rules.get(`:where(.${ADMIN_SCOPE}) *`)['border-style'], 'solid');
+  // Nothing in it styles the host's own pages: every rule is the admin's (scoped, the tokens, the
+  // .cms-legacy panels, the email editor), none a bare utility or element.
+  for (const selector of rules.keys()) {
+    const own = selector.startsWith(`:where(.${ADMIN_SCOPE})`) || selector === ':root' || /^\.(cms-|email-gjs)/.test(selector);
+    assert.ok(own, `the host page would match ${selector}`);
+  }
+  // Negative control: AdminApp on its own (what the export renders) brings none of the theme rules.
+  const bare = await rulesOf(await cssOfBundle("export { AdminApp } from './client/app/AdminApp.jsx';"));
+  for (const selector of bare.keys()) assert.doesNotMatch(selector, /\.(bg-surface|bg-overlay|bg-canvas)$/, selector);
+});
+
+test('the admin scope is on <html> while an admin is mounted, and only then', () => {
+  const classes = new Set(['host-theme']);
+  const root = { classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) } };
+  const first = enterAdminScope(root);
+  assert.ok(classes.has(ADMIN_SCOPE));
+  const second = enterAdminScope(root);
+  first();
+  first();
+  assert.ok(classes.has(ADMIN_SCOPE), 'a second admin is still mounted');
+  second();
+  assert.ok(!classes.has(ADMIN_SCOPE), 'gone with the last admin');
+  assert.ok(classes.has('host-theme'), 'the host keeps its own classes');
+  assert.equal(typeof enterAdminScope(null), 'function', 'no document (server render): nothing to do');
+  const source = readFileSync(new URL('../client/ClientCMS.jsx', import.meta.url), 'utf8');
+  assert.match(source, /enterAdminScope\(\)/);
+  assert.match(source, /import '\.\.\/admin-dist\/client-cms\.css';/);
+});
