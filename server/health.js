@@ -84,12 +84,16 @@ function createSeedFileHash(siteSeedPath) {
         return cached.hash;
     };
 }
-/** `promise`, or `fallback` when it has not settled within `ms` (the timer never keeps the process alive). */
-function within(promise, ms, fallback) {
+/**
+ * `promise`, or `fallback` when it has not settled within `ms`. A background cap (`keepAlive` false) never keeps
+ * the process alive; a wait a request is answered after does, so the answer always comes.
+ */
+function within(promise, ms, fallback, { keepAlive = false } = {}) {
     let timer = null;
     const late = new Promise((resolveLate) => {
         timer = setTimeout(() => resolveLate(fallback), ms);
-        timer.unref?.();
+        if (!keepAlive)
+            timer.unref?.();
     });
     return Promise.race([Promise.resolve(promise), late]).finally(() => clearTimeout(timer));
 }
@@ -195,7 +199,7 @@ export function createHealth({ packageVersion = '0.0.0', packageBuild = 'dev', s
         const left = firstWaitMs - (Date.now() - inFlightSince);
         if (left <= 0)
             return Promise.resolve(notChecked);
-        return within(pending, left, notChecked).then((state) => state || hubState);
+        return within(pending, left, notChecked, { keepAlive: true }).then((state) => state || hubState);
     }
     function shopInfo(hub) {
         let testMode = false;

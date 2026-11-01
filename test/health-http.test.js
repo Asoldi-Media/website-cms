@@ -79,11 +79,19 @@ test('health answers with the explicit key list, no-store, the fingerprint and t
   const hub = await standInHub();
   const site = await bootSite({ hubUrl: hub.url, crlf: true });
   try {
-    const res = await fetch(`${site.base}/health`);
+    // The first answer may come before the first hub check is done (checkedAt null); ask until it is.
+    let res;
+    let raw;
+    let body;
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      res = await fetch(`${site.base}/health`);
+      raw = await res.text();
+      body = JSON.parse(raw);
+      if (body.hub.checkedAt) break;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('cache-control'), 'no-store');
-    const raw = await res.text();
-    const body = JSON.parse(raw);
     assert.deepEqual(Object.keys(body), [...HEALTH_KEYS]);
     assert.equal(body.ok, true);
     assert.equal(body.contractVersion, 2);
