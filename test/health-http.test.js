@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import createCmsRoutes from '../server/routes.js';
+import { isPublicAnalyticsEnabled, setPublicAnalyticsEnabled } from '../server/analytics-flag.js';
 import { HEALTH_KEYS, createHealth, healthShopMode, noteSsrError, siteKeyFingerprint, ssrHealth } from '../server/health.js';
 import { DEFAULT_HUB_URL, inferHubSource } from '../server/hub-source.js';
 import { loadedSiteSeedHash, loadSiteSeed, seedFileHash } from '../server/site-seed.js';
@@ -159,9 +160,13 @@ test('shop mode: the seed section first, then the hub config the CMS read, else 
   }
   // A site with no hub link: the config the CMS runs on is the fallback, so its features decide.
   const unlinked = await bootSite({ hubUrl: '' });
+  const trackerBefore = isPublicAnalyticsEnabled();
   try {
+    setPublicAnalyticsEnabled(!trackerBefore);
     assert.equal((await (await fetch(`${unlinked.base}/health`)).json()).shop.mode, process.env.CMS_DEV_ECOMMERCE === '1' ? 'sell' : 'none');
+    assert.equal(isPublicAnalyticsEnabled(), !trackerBefore, 'a health request never flips the public analytics switch');
   } finally {
+    setPublicAnalyticsEnabled(trackerBefore);
     await unlinked.close();
   }
 });

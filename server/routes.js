@@ -965,8 +965,12 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         seed: () => siteSeed,
         // The hash of the bytes this seed was loaded from at start, never of a file changed on disk since.
         seedHash: loadedSiteSeedHash(siteSeed),
-        // Without a hub link the fallback config is the config; with one, only a real hub answer counts.
-        shopMode: () => healthShopMode({ seed: siteSeed, hubConfig: siteKey && hubUrl ? lastHubAnswer : fallbackConfig() }),
+        // Without a hub link the fallback config is the config (its shop flag, read without fallbackConfig()'s switch
+        // side effects); with one, only a real hub answer counts.
+        shopMode: () => healthShopMode({
+            seed: siteSeed,
+            hubConfig: siteKey && hubUrl ? lastHubAnswer : { features: { ecommerce: DEFAULT_FEATURES.ecommerce === true || process.env.CMS_DEV_ECOMMERCE === '1' } },
+        }),
         publicPath: resolvedPublicPath,
         dataPath: resolvedDataPath,
         shop,
