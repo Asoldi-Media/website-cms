@@ -12,6 +12,9 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
 - The hub's `GET /api/hub/site-config` answer is kept in memory for 60 seconds. After that the
   cached answer is still served while one fetch runs in the background; concurrent callers share
   one fetch. `GET /api/cms/config` (the admin's first call) always waits for a fresh answer.
+- **Cold start:** after a restart the first call serves the last good answer at once (marked
+  stale) and fetches in the background, so a slow hub never holds up the first requests. Only a
+  site with no saved answer waits for its first one (up to the 10 s timeout), as before the cache.
 - **Last known good:** every valid answer (status 200, a JSON object) is written atomically to
   `state/hub-config.json`, without the one-shot fields `pendingAdmin`, `pendingSettings` and
   `clientAdmin`. When the hub fails or times out (10 s), the last good answer is served and marked
@@ -32,9 +35,11 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
   least once and in order. Their cursors are in `state/events-cursors.json` and move only after
   the handler resolves. A failing event is retried after 1, 5 and 30 minutes and 2 hours, then
   parked (kept in the cursor file with its error) so the rest flows. Handlers must be idempotent
-  by `evt.id`. One process dispatches at a time (`state/events-dispatch.lock`).
+  by `evt.id`. One process dispatches at a time (`state/events-dispatch.lock`); the lock counts
+  nested holds, so an inner release never frees it for another process.
 - The daily compaction keeps 14 days, never drops an event at or after the lowest cursor, and
-  caps the outbox at 50,000 lines.
+  caps the outbox at 50,000 lines. It waits for a running dispatch of its process (and skips
+  while one runs).
 - The catalogue is append-only: 27 types, 20 emitted in 2.3.0 (orders, checkouts, customers,
   forms and leads, reviews, bookings, stock, subscriptions, `features.changed`,
   `settings.applied`); the rest are reserved for later work and marked `since: null`.
@@ -55,12 +60,16 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
 - The boot run waits 10 seconds after start (a request before that runs the catch-up at once),
   so the first hub calls go out once the server listens: the hub checks a new site credential by
   calling the site back.
+- A job may pass `when()`: while it returns false the job is not due and nothing is written.
+- `stop()` clears the minute timer and a boot run that has not started yet.
 - Jobs in 2.3.0: `heartbeat` (every 15 minutes and at boot), `backups.prune` (daily),
-  `events.dispatch` (every minute), `events.compact` (03:30 Oslo), `settings.seed` (the seed's
-  setup block, every 5 minutes) and `blog.autoPosts` (every 6 hours, only with
-  `LOCAL_BLOG_ENABLED` and only while `blog.autoPosts` is effective).
+  `events.dispatch` (every minute, only while a durable subscriber exists), `events.compact`
+  (03:30 Oslo), `features.blocks.prune` (03:40 Oslo), `settings.seed` (the seed's setup block,
+  every 5 minutes) and `blog.autoPosts` (every 6 hours, only with `LOCAL_BLOG_ENABLED` and only
+  while `blog.autoPosts` is effective; otherwise one log line per start names the key).
 - Tests move the clock with `POST /api/cms/_test/tick { now }`. The route exists only when
-  `NODE_ENV=test` and answers only a local Host.
+  `NODE_ENV=test` and answers only a direct loopback connection (the socket address, no
+  `X-Forwarded-For`) with a local Host.
 
 ## Features (`server/feature-store.js`)
 
@@ -73,7 +82,10 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
   - a shop module switch the owner set (`shop.modules`) carries over: on stays on, off stays off
     unless the site has data for it;
   - a site that existed before gets `email.automations.welcome`, `email.automations.winback` and
-    `email.notifications.checkoutStarted` written off, so no new email starts on a live site;
+    `email.notifications.checkoutStarted` written off, so no new email starts on a live site. Any
+    JSON store in `cms/` or `cms/shop/` counts as data, except `features.json`,
+    `dev-hub-config.json` (the local stand-in for the hub) and `site-settings.json` (written by
+    the settings spec);
   - a brand-new site writes nothing and follows the registry defaults.
 - `GET /api/cms/features` (any signed-in rank):
   `{ rev, clientRev, featuresRev, plan, services, enforcement, effective: { key: true }, effectiveList,
@@ -93,14 +105,22 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
   allowed: `core` (configuration, features, sign-in, users, legal forms, runtimes that serve
   what exists) and `retained` (payment returns and notices, refunds, order reads, documents,
   reports, downloads and personal-data reads and deletes). `test/feature-route-coverage.test.js`
-  fails on a route without a row.
+  fails on a route without a row. The first-party visit tracker (`GET /analytics/collect.js`,
+  `POST /analytics/collect`) is `core`: it runs on every site and its visits go to Asoldi
+  whatever the plan; the owner's analytics pages and settings need `analytics`.
 - The mode comes from the hub's `featureEnforcement`: `off`, `log` (the default) or `on`.
   - `log`: the request is served exactly as before and the would-block is counted in
-    `state/feature-blocks.jsonl` (at most 500 lines a day) and per day (Oslo date) for the
-    heartbeat's `featureBlocksDaily`.
+    `state/feature-blocks.jsonl` and per day (Oslo date) for the heartbeat's
+    `featureBlocksDaily`. The line file takes about 500 lines a day: the count is read from the
+    file once a day per process and again every 50 own lines, so it holds across restarts and
+    processes. The daily `features.blocks.prune` job keeps the last 14 days.
   - `on`: admin calls get 403 `{ code: 'feature_off', key }`, browser pages and form posts 404
     "Ikke tilgjengelig", other public calls 404 `{ code: 'feature_off' }`.
-- `requireFeature(key)` is the same check as route middleware; jobs use `check(key)`.
+- Requests never wait for the hub: they are decided on the config at hand (memory, else the
+  saved answer). With none yet (a first start before any hub answer) the default mode applies:
+  the request is served and checked in the background once the config arrives.
+- `requireFeature(key)` is the same check as route middleware; jobs use `check(key)`, which may
+  wait for the config.
 
 ## Settings spec (`server/settings-spec.js`, schema `server/settings-spec-schema.js`)
 
@@ -111,6 +131,10 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
   names it; otherwise it is left alone and reported as a conflict. Saving shop settings in the
   admin stamps the sections that changed. One edit map in `state/settings-spec.json`
   (`{ appliedRev, appliedSource, editedAt, conflicts, rejected, history }`).
+- Processes that serve the same site share `state/settings-spec.lock`: applying a spec, a stamp,
+  and the shop settings save together with its stamp run one at a time, so a spec never lands
+  between an owner's save and its stamp. When the lock stays busy for 3 seconds the work goes on
+  without it and the edit map is merged with the file just before each write.
 - Sections: `shop.seller`, `shop.tax`, `shop.shipping`, `shop.checkout`, `shop.orders` and
   `shop.bookings` go to the shop settings; `general`, `shop.mode`, `shop.menuOrdering`,
   `reviews`, `social`, `integrations`, `legal`, `compliance` and `wizards` to
@@ -129,6 +153,8 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
 ## Heartbeat
 
 Sent at boot, every 15 minutes and on config loads (an identical one within 5 minutes is skipped).
+A scheduled beat reads the cached config, which is older than 60 seconds by then, so it also
+starts one site-config fetch: about 8 hub calls an hour per running site.
 Besides the version, admin and migration fields it carries `effective` (comma-joined sorted keys),
 `effectiveHash` (`sha256:` of that text), `featuresRev`, `clientFeaturesRev`, `featureBlocksDaily`
 (`[{ date, count, top: [{ key, route, count }] }]`, at most 14 days), `settingsRevApplied` and

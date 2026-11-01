@@ -640,7 +640,7 @@ export const MIGRATIONS = Object.freeze([
     {
         id: '2.3.0-remove-stale-temp-files',
         train: '2.3.0',
-        description: 'Remove temp files that a process killed during a write left next to the JSON stores (atomic writes, WS6.2).',
+        description: 'Remove temp files that a process killed during a write left next to the JSON stores (atomic writes).',
         run(ctx) {
             const dirs = [ctx.cmsDir, join(ctx.cmsDir, 'shop')];
             let changed = 0;
