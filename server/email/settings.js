@@ -1,0 +1,224 @@
+/**
+ * Email settings of this site ({dataPath}/cms/email/settings.json) and the `email` section of the
+ * settings spec.
+ *
+ * Asoldi's spec writer sends an `email` section (sender, identity, recovery steps, welcome,
+ * win-back, review requests, campaigns, owner notifications, evidence and email feature toggles).
+ * applyEmailSpec merges it part by part into the stored settings. A part the owner changed in the
+ * admin (its edit time `email.<part>` in the settings-spec edit map) is left alone unless the spec
+ * forces the email section; skipped parts come back as conflicts. The edit times are not stored in
+ * this file: `meta.editedAt` is read through from the one edit map of the settings spec.
+ */
+import { existsSync, readFileSync } from 'fs';
+import { join } from 'path';
+import { writeJsonAtomic } from '../atomic-write.js';
+
+export const EMAIL_SETTINGS_VERSION = 1;
+/** Parts of the email section that are applied (and edited) one by one. */
+export const EMAIL_SPEC_PARTS = Object.freeze(['sender', 'identity', 'recovery', 'welcome', 'winback', 'reviewRequest', 'campaigns', 'ownerNotifications', 'evidence', 'features']);
+const MIN_DELAY = 30;
+const MAX_DELAY = 43_200;
+
+/** {dataPath}/cms/email/settings.json */
+export function emailSettingsPath(dataPath) {
+    return join(String(dataPath || ''), 'cms', 'email', 'settings.json');
+}
+
+function isPlainObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function text(value, max = 200) {
+    return String(value ?? '').trim().slice(0, max);
+}
+
+function int(value, fallback, min, max) {
+    const n = Number(value);
+    return Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+
+function normalizeDiscount(raw) {
+    if (!isPlainObject(raw) || !['percent', 'amount', 'free_shipping'].includes(raw.type))
+        return null;
+    const out = { type: raw.type, value: Math.max(0, Number(raw.value) || 0), validDays: int(raw.validDays, 7, 1, 30) };
+    if (raw.minSubtotal !== undefined && Number.isFinite(Number(raw.minSubtotal)))
+        out.minSubtotal = Math.max(0, Number(raw.minSubtotal));
+    return out;
+}
+
+/** Recovery steps: 1 to 3, delays 30 minutes to 30 days and strictly increasing. */
+export function normalizeRecoverySteps(raw, fallbackDiscount = null) {
+    const steps = [];
+    for (const [i, step] of (Array.isArray(raw) ? raw : []).slice(0, 3).entries()) {
+        const delayMinutes = int(step?.delayMinutes, NaN, MIN_DELAY, MAX_DELAY);
+        if (!Number.isFinite(delayMinutes) || (steps.length && delayMinutes <= steps.at(-1).delayMinutes))
+            continue;
+        steps.push({
+            delayMinutes,
+            template: text(step?.template, 60) || `cart-recovery-${i + 1}`,
+            discount: step?.discount !== undefined ? normalizeDiscount(step.discount) : normalizeDiscount(fallbackDiscount),
+        });
+    }
+    return steps;
+}
+
+/** Defaults for a site that has no email settings yet (no automatic email starts on its own). */
+export function defaultEmailSettings({ siteName = '' } = {}) {
+    return {
+        version: EMAIL_SETTINGS_VERSION,
+        sender: { name: text(siteName, 80), replyTo: '' },
+        identity: { legalName: '', orgNumber: '', address: '', email: '' },
+        language: 'nb',
+        consent: { mode: 'explicit', doubleOptIn: true, reminderRequiresEmail: true },
+        recovery: { enabled: true, idleMinutes: 60, steps: normalizeRecoverySteps([{ delayMinutes: 60 }, { delayMinutes: 1440 }]) },
+        welcome: { enabled: false, template: 'welcome', discount: null },
+        reviewRequest: { enabled: true, template: 'review-request' },
+        winback: { enabled: false, afterDays: 90, template: 'winback' },
+        campaigns: { enabled: true },
+        ownerNotifications: { checkoutStarted: 'off', dailyDigest: false },
+        evidence: {},
+        meta: { rev: 0, specRev: 0 },
+    };
+}
+
+/** Stored settings with defaults filled in and values clamped. */
+export function normalizeEmailSettings(raw = {}) {
+    const base = defaultEmailSettings();
+    const src = isPlainObject(raw) ? raw : {};
+    const recovery = isPlainObject(src.recovery) ? src.recovery : {};
+    const steps = normalizeRecoverySteps(recovery.steps);
+    const owner = isPlainObject(src.ownerNotifications) ? src.ownerNotifications : {};
+    const evidence = {};
+    for (const [key, value] of Object.entries(isPlainObject(src.evidence) ? src.evidence : {}).slice(0, 30))
+        evidence[text(key, 80)] = text(value, 500);
+    return {
+        ...base,
+        sender: { name: text(src.sender?.name ?? base.sender.name, 80), replyTo: text(src.sender?.replyTo, 254) },
+        identity: { legalName: text(src.identity?.legalName, 120), orgNumber: text(src.identity?.orgNumber, 30), address: text(src.identity?.address, 200), email: text(src.identity?.email, 254) },
+        language: text(src.language, 10) || base.language,
+        consent: isPlainObject(src.consent) ? { ...base.consent, ...src.consent } : base.consent,
+        recovery: { ...base.recovery, enabled: recovery.enabled !== false, idleMinutes: int(recovery.idleMinutes, 60, 15, 1440), steps: steps.length ? steps : base.recovery.steps },
+        welcome: { ...base.welcome, enabled: src.welcome?.enabled === true, discount: normalizeDiscount(src.welcome?.discount) },
+        reviewRequest: { ...base.reviewRequest, enabled: src.reviewRequest?.enabled !== false },
+        winback: { ...base.winback, enabled: src.winback?.enabled === true, afterDays: int(src.winback?.afterDays, 90, 14, 730) },
+        campaigns: { enabled: src.campaigns?.enabled !== false },
+        ownerNotifications: {
+            checkoutStarted: ['off', 'instant', 'digest'].includes(owner.checkoutStarted) ? owner.checkoutStarted : 'off',
+            dailyDigest: owner.dailyDigest === true,
+        },
+        evidence,
+        meta: { rev: int(src.meta?.rev, 0, 0, 1e9), specRev: int(src.meta?.specRev, 0, 0, 1e9) },
+    };
+}
+
+/** The stored settings (normalized). `editedAt` (the settings-spec edit map) fills meta.editedAt. */
+export function readEmailSettings(dataPath, { editedAt = null } = {}) {
+    let raw = {};
+    try {
+        if (existsSync(emailSettingsPath(dataPath)))
+            raw = JSON.parse(readFileSync(emailSettingsPath(dataPath), 'utf8'));
+    }
+    catch { /* defaults */ }
+    const settings = normalizeEmailSettings(raw);
+    if (editedAt) {
+        settings.meta.editedAt = Object.fromEntries(EMAIL_SPEC_PARTS.map((part) => [part, editedAt[`email.${part}`] || '']));
+    }
+    return settings;
+}
+
+/** Write the settings (normalized, atomic). */
+export function writeEmailSettings(dataPath, settings) {
+    const next = normalizeEmailSettings(settings);
+    delete next.meta.editedAt;
+    writeJsonAtomic(emailSettingsPath(dataPath), next);
+    return next;
+}
+
+/**
+ * Merge a valid spec `email` section into the settings. Parts in `skip` stay as they are.
+ * Returns { next, applied: [parts], skipped: [parts] }; `features` is reported but applied by the
+ * caller (it lives in the feature toggles, not in this file).
+ */
+export function applyEmailSpec(current, section, { skip = new Set() } = {}) {
+    const next = normalizeEmailSettings(current);
+    const spec = isPlainObject(section) ? section : {};
+    const applied = [];
+    const skipped = [];
+    for (const part of EMAIL_SPEC_PARTS) {
+        if (spec[part] === undefined)
+            continue;
+        if (skip.has(part)) {
+            skipped.push(part);
+            continue;
+        }
+        const value = spec[part];
+        switch (part) {
+            case 'sender':
+                next.sender = { ...next.sender, ...pick(value, ['name', 'replyTo']) };
+                break;
+            case 'identity':
+                next.identity = { ...next.identity, ...pick(value, ['legalName', 'orgNumber', 'address', 'email']) };
+                break;
+            case 'recovery': {
+                const steps = value.steps !== undefined ? normalizeRecoverySteps(value.steps, value.discount ?? null) : null;
+                next.recovery = { ...next.recovery, ...(typeof value.enabled === 'boolean' ? { enabled: value.enabled } : {}), ...(steps && steps.length ? { steps } : {}) };
+                if (!steps && value.discount !== undefined)
+                    next.recovery.steps = next.recovery.steps.map((step) => ({ ...step, discount: normalizeDiscount(value.discount) }));
+                break;
+            }
+            case 'welcome':
+                next.welcome = { ...next.welcome, ...(typeof value.enabled === 'boolean' ? { enabled: value.enabled } : {}), ...(value.discount !== undefined ? { discount: normalizeDiscount(value.discount) } : {}) };
+                break;
+            case 'winback':
+                next.winback = { ...next.winback, ...pick(value, ['enabled', 'afterDays']) };
+                break;
+            case 'reviewRequest':
+            case 'campaigns':
+                next[part] = { ...next[part], ...pick(value, ['enabled']) };
+                break;
+            case 'ownerNotifications':
+                next.ownerNotifications = { ...next.ownerNotifications, ...pick(value, ['checkoutStarted', 'dailyDigest']) };
+                break;
+            case 'evidence':
+                next.evidence = { ...value };
+                break;
+            default:
+                break;
+        }
+        applied.push(part);
+    }
+    return { next: normalizeEmailSettings(next), applied, skipped };
+}
+
+function pick(value, keys) {
+    const out = {};
+    for (const key of keys) {
+        if (isPlainObject(value) && value[key] !== undefined)
+            out[key] = value[key];
+    }
+    return out;
+}
+
+/**
+ * Register the `email` section with a settings spec. `featureStore.applySpecToggles` takes the
+ * section's `features`; `getConfig()` gives the hub config it resolves them against.
+ */
+export function registerEmailSection(settingsSpec, { dataPath, featureStore = null, getConfig = () => null }) {
+    settingsSpec.registerSection('email', {
+        apply(value, ctx = {}) {
+            const editedAt = ctx.editedAt || {};
+            const skip = ctx.force ? new Set() : new Set(EMAIL_SPEC_PARTS.filter((part) => editedAt[`email.${part}`]));
+            const current = readEmailSettings(dataPath);
+            const { next, applied, skipped } = applyEmailSpec(current, value, { skip });
+            next.meta = { rev: current.meta.rev + 1, specRev: Number.isInteger(value?.rev) ? value.rev : Number(ctx.rev) || 0 };
+            writeEmailSettings(dataPath, next);
+            if (applied.includes('features') && featureStore)
+                featureStore.applySpecToggles(value.features, { config: ctx.config || getConfig() });
+            return {
+                conflicts: skipped.map((part) => `email.${part}`),
+                cleared: ctx.force ? EMAIL_SPEC_PARTS.map((part) => `email.${part}`) : [],
+            };
+        },
+        read: () => readEmailSettings(dataPath, { editedAt: settingsSpec.readState().editedAt }),
+    });
+}
