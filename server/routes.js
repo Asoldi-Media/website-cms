@@ -120,15 +120,18 @@ function withPackageVersion(data) {
     };
 }
 const HEARTBEAT_EVERY_MS = 15 * 60 * 1000;
+/** The scheduler's first run waits this long after start (after the site credential's first enrollment try). */
+const SCHEDULER_BOOT_DELAY_MS = 10 * 1000;
 /** A heartbeat from GET /config that repeats the last one this soon is not sent again. */
 const HEARTBEAT_DEDUPE_MS = 5 * 60 * 1000;
 /**
  * CMS router. Pass hubUrl, siteKey, and optional dataPath, siteSeed, siteSeedPath, publicPath, adminSecret (else env or the private
  * data folder) and hubEnroll (false: do not enroll the site credential on its own; the proof route still answers). `migrations`
  * replaces the migration registry (tests only). `localMode` (the dev server) lets {dataPath}/cms/dev-hub-config.json
- * stand in for a hub when there is no hub address (CMS_LOCAL_OPEN=1 does the same). `clock` is for tests.
+ * stand in for a hub when there is no hub address (CMS_LOCAL_OPEN=1 does the same). `clock` and `bootDelayMs` (when the
+ * scheduler first runs, default 10 s) are for tests.
  */
-export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: siteSeedInput, siteSeedPath, publicPath, adminSecret: adminSecretOption, migrations: migrationsOption = MIGRATIONS, hubEnroll = true, localMode: localModeOption = false, clock: clockOption = null, } = {}) {
+export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: siteSeedInput, siteSeedPath, publicPath, adminSecret: adminSecretOption, migrations: migrationsOption = MIGRATIONS, hubEnroll = true, localMode: localModeOption = false, clock: clockOption = null, bootDelayMs = SCHEDULER_BOOT_DELAY_MS, } = {}) {
     const resolvedDataPath = resolveCmsDataPath({ dataPath, siteKey });
     const secrets = resolveCmsSecrets({ dataPath: resolvedDataPath, env: process.env, explicit: adminSecretOption });
     if (secrets.warning)
@@ -1510,7 +1513,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
                 console.log(`[local-blog] ${siteKey} skipped: ${result.skipped}`);
         });
     }
-    scheduler.start();
+    scheduler.start({ bootDelayMs });
     // For tests and diagnostics; not part of the HTTP API.
     Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat }) });
     return router;

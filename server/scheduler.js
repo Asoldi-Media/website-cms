@@ -196,8 +196,12 @@ export function createScheduler({ dataPath, clock = () => Date.now(), log = cons
         return tick({ boot: true });
     }
 
-    /** Start the minute timer and a boot tick (catch-up plus the atBoot jobs). */
-    function start() {
+    /**
+     * Start the minute timer and a boot tick (catch-up plus the atBoot jobs) after `bootDelayMs`.
+     * The router waits a few seconds, so the first hub calls go out once the server listens (the
+     * hub checks a new site credential by calling the site back). A request before that pokes.
+     */
+    function start({ bootDelayMs = 0 } = {}) {
         if (timer)
             return;
         timer = every(() => {
@@ -206,9 +210,9 @@ export function createScheduler({ dataPath, clock = () => Date.now(), log = cons
         timer?.unref?.();
         if (!booted) {
             booted = true;
-            const boot = setImmediate(() => {
+            const boot = setTimeout(() => {
                 void bootTick().catch((error) => log.warn?.(`[cms] Scheduler boot tick failed: ${error?.message || error}`));
-            });
+            }, Math.max(0, Number(bootDelayMs) || 0));
             boot.unref?.();
         }
     }

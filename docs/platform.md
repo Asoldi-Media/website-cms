@@ -52,6 +52,9 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
 - Catch-up: at boot and on the first request after an idle gap (`poke()`), every overdue job
   runs once. A daily job missed while the app slept runs on the next wake inside its window
   (24 hours by default) and not again that day.
+- The boot run waits 10 seconds after start (a request before that runs the catch-up at once),
+  so the first hub calls go out once the server listens: the hub checks a new site credential by
+  calling the site back.
 - Jobs in 2.3.0: `heartbeat` (every 15 minutes and at boot), `backups.prune` (daily),
   `events.dispatch` (every minute), `events.compact` (03:30 Oslo), `settings.seed` (the seed's
   setup block, every 5 minutes) and `blog.autoPosts` (every 6 hours, only with

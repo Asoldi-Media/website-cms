@@ -183,7 +183,7 @@ test('scheduler HTTP: the heartbeat reaches the hub at boot and every 15 simulat
   const root = tempData();
   const app = express();
   app.use(express.json());
-  app.use('/api/cms', createCmsRoutes({ dataPath: root, hubUrl: `http://127.0.0.1:${hub.address().port}`, siteKey: 'tick-site', adminSecret: 'test-secret', hubEnroll: false }));
+  app.use('/api/cms', createCmsRoutes({ dataPath: root, hubUrl: `http://127.0.0.1:${hub.address().port}`, siteKey: 'tick-site', adminSecret: 'test-secret', hubEnroll: false, bootDelayMs: 50 }));
   const server = await listen(app);
   const base = `http://127.0.0.1:${server.address().port}/api/cms`;
   const tick = (now) => fetch(`${base}/_test/tick`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ now }) }).then((r) => r.json());
@@ -234,5 +234,32 @@ test('scheduler HTTP: the test tick route exists only under NODE_ENV=test (negat
     await new Promise((r) => server.close(r));
     rmSync(root, { recursive: true, force: true });
     if (savedEnv !== undefined) process.env.NODE_ENV = savedEnv;
+  }
+});
+
+test('scheduler HTTP: without requests the first hub call waits for the boot delay (the server listens first)', async () => {
+  const { default: createCmsRoutes } = await import('../server/routes.js');
+  const calls = [];
+  const hubApp = express();
+  hubApp.use(express.json());
+  hubApp.use((req, res) => {
+    calls.push(`${req.method} ${req.path}`);
+    if (req.path === '/api/hub/site-config') return res.json({ name: 'Kafe', features: { users: true } });
+    return res.json({ ok: true });
+  });
+  const hub = await listen(hubApp);
+  const root = tempData();
+  const app = express();
+  app.use('/api/cms', createCmsRoutes({ dataPath: root, hubUrl: `http://127.0.0.1:${hub.address().port}`, siteKey: 'delay-site', adminSecret: 'test-secret', hubEnroll: false, bootDelayMs: 800 }));
+  const server = await listen(app);
+  try {
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(calls, [], 'nothing reaches the hub before the boot delay');
+    for (let i = 0; i < 200 && !calls.includes('POST /api/hub/heartbeat'); i += 1) await new Promise((r) => setTimeout(r, 25));
+    assert.ok(calls.includes('POST /api/hub/heartbeat'), 'the boot beat follows the delay');
+  } finally {
+    await new Promise((r) => server.close(r));
+    await new Promise((r) => hub.close(r));
+    rmSync(root, { recursive: true, force: true });
   }
 });
