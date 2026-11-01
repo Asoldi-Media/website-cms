@@ -1,0 +1,10 @@
+{
+  "about": "Which rules scripts/security/secret-scan.mjs enforces in this repo, the offender lists the tracked files are checked against, and the files the two cleanup scripts leave alone.",
+  "profile": "public",
+  "ratchets": {
+    "plan": "scripts/security/plan-id-offenders.json",
+    "pii": "scripts/security/client-data-offenders.json"
+  },
+  "codemodSkip": [],
+  "scrubExclude": []
+}

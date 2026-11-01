@@ -7,3 +7,7 @@ dist/
 .env.*
 !.env.example
 test-results/
+# Originals a secret-scan --redact --apply run keeps next to each file it changed.
+*.bak-redact
+# Names the secret scan refuses (client names): kept outside the repo, never committed.
+scan-names.txt

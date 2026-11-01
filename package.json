@@ -18,6 +18,9 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.js",
+    "scan:public": "node scripts/security/secret-scan.mjs --tracked --summary",
+    "scan:ratchet": "node scripts/security/secret-scan.mjs --tracked --ratchet",
+    "hooks:install": "node scripts/security/install-git-hooks.mjs",
     "lint": "eslint server client",
     "build:admin": "vite build",
     "test:ui-gallery": "node scripts/ui-gallery-smoke.mjs --dist admin-dist",
