@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { importJsx } from './_jsx.js';
 import { GROUPS, ROUTES } from '../client/app/routes.js';
-import { effectiveFromLegacy, featuresFromLegacy, featuresFromResponse, findRoute, firstPath, lockReason, navGroups, resolvePath, routeAccess, settingsSections } from '../client/app/access.js';
+import { effectiveFromLegacy, featuresFromLegacy, featuresFromResponse, findRoute, firstPath, lockReason, navGroups, resolvePath, routeAccess, screenLock, settingsSections, switchOnPath } from '../client/app/access.js';
 import { authErrorKey, paymentsReturnUrl } from '../client/app/session.js';
 
 const LEGACY_SHOP = { users: true, general: true, ecommerce: true, blog: true, emailMarketing: true, analytics: true, socialSync: true };
@@ -11,7 +11,7 @@ const ALL_MODULES = { bookings: true, discounts: true, giftcards: true, subscrip
 const legacy = (rank, flags = LEGACY_SHOP, modules = ALL_MODULES) => ({ rank, effective: featuresFromLegacy({ features: flags }, modules).effective });
 const ids = (ctx) => navGroups(ctx).flatMap((g) => g.items.map((r) => r.id));
 
-test('every route has a group, a label, a rank tab and (unless it redirects) a lazily loaded screen', () => {
+test('every route has a group, a label, a rank tab and (unless it redirects or is pending) a lazily loaded screen', () => {
   const groups = new Set(GROUPS.map((g) => g.id));
   const seen = new Set();
   for (const route of ROUTES) {
@@ -21,6 +21,12 @@ test('every route has a group, a label, a rank tab and (unless it redirects) a l
     assert.match(route.label, /^(nav|settings)\.[a-zA-Z]+$/, `${route.id} label is an i18n key`);
     assert.equal(typeof route.tab, 'string', `${route.id} tab`);
     if (route.redirect) continue;
+    if (route.pending) {
+      // Registered ahead of its screen: never in a menu, nothing to load yet.
+      assert.equal(route.load, undefined, `${route.id} pending`);
+      assert.equal(route.nav, false, `${route.id} pending`);
+      continue;
+    }
     assert.equal(typeof route.load, 'function', `${route.id} load`);
     assert.match(String(route.load), /import\(['"]\.\.\/panels\/[a-z]+\/screens\.jsx['"]\)/, `${route.id} loads a panel group lazily`);
     const file = String(route.load).match(/\.\.\/panels\/([a-z]+)\/screens\.jsx/)[1];
@@ -62,6 +68,94 @@ test('the deep links of the admin resolve, with query strings kept for the panel
   assert.deepEqual(resolvePath('/no/such/page', ctx), { kind: 'redirect', to: '/home' });
   assert.deepEqual(resolvePath('/settings', ctx), { kind: 'redirect', to: '/settings/features' });
   assert.deepEqual(resolvePath('/marketing', ctx), { kind: 'redirect', to: '/marketing/discounts' });
+});
+
+test('collections, content types and change requests have their deep links before their screens', () => {
+  const ctx = legacy('admin');
+  const features = featuresFromLegacy({ features: LEGACY_SHOP }, ALL_MODULES);
+  // A collection opens the product list (like the other detail links until their screens land).
+  const collection = resolvePath('/collections/c1', ctx);
+  assert.equal(collection.route.id, 'collections.item');
+  assert.equal(collection.route.screen, 'ProductsScreen');
+  assert.deepEqual(collection.params, { id: 'c1' });
+  assert.equal(screenLock(collection, features), null);
+  // Content types and change requests keep their address and show "Ikke aktivert": coming later.
+  for (const [path, id, params] of [
+    ['/content/projects/p1', 'content.entry', { type: 'projects', '*': 'p1' }],
+    ['/content/projects', 'content.entry', { type: 'projects', '*': '' }],
+    ['/requests/new', 'requests', { '*': 'new' }],
+    ['/requests', 'requests', { '*': '' }],
+  ]) {
+    const result = resolvePath(path, path.startsWith('/requests') ? { rank: 'admin', effective: new Set(['changeRequests']) } : ctx);
+    assert.equal(result.kind, 'screen', path);
+    assert.equal(result.route.id, id, path);
+    assert.deepEqual(result.params, params, path);
+    assert.deepEqual(screenLock(result, features), { key: 'locked.pending', node: null, pending: true }, path);
+  }
+  // Without the change requests feature the request link is plain "Ikke aktivert" (switched off).
+  const off = resolvePath('/requests/new', ctx);
+  assert.equal(off.access, 'off');
+  assert.equal(screenLock(off, features).key, 'locked.off');
+  // Shop off: the collection link stays put and says why.
+  const noShop = resolvePath('/collections/c1', legacy('admin', { users: true }));
+  assert.equal(noShop.access, 'off');
+  // Writers still only reach the blog and media.
+  for (const path of ['/collections/c1', '/content/projects/p1', '/requests/new']) {
+    assert.deepEqual(resolvePath(path, legacy('writer')), { kind: 'redirect', to: '/blog' }, path);
+  }
+  // Pending routes are in no menu.
+  assert.ok(!ids(ctx).some((id) => ['collections.item', 'content.entry', 'requests'].includes(id)));
+});
+
+test('both email routes use one screen, so switching between lists and templates keeps the panel mounted', () => {
+  const email = ROUTES.find((r) => r.id === 'marketing.email');
+  const templates = ROUTES.find((r) => r.id === 'marketing.email.templates');
+  assert.equal(email.load, templates.load);
+  assert.equal(email.screen, templates.screen);
+  assert.equal(email.view, 'lists');
+  assert.equal(templates.view, 'templates');
+  const source = readFileSync(new URL('../client/panels/marketing/screens.jsx', import.meta.url), 'utf8');
+  assert.deepEqual([...source.matchAll(/^export function (\w+Screen)\b/gm)].map((m) => m[1]), ['EmailScreen'], 'one email screen');
+});
+
+test('"Ikke aktivert" links to Funksjoner only for a module the site switched off and a user who may open it', () => {
+  const route = (id) => ROUTES.find((r) => r.id === id);
+  // Legacy flags: the discounts module is off; the owner and staff get the link, a writer never sees the route.
+  const modules = { ...ALL_MODULES, discounts: false };
+  const legacyFeatures = featuresFromLegacy({ features: LEGACY_SHOP }, modules);
+  const owner = { rank: 'admin', effective: legacyFeatures.effective };
+  const discounts = resolvePath('/marketing/discounts', owner);
+  const lock = screenLock(discounts, legacyFeatures);
+  assert.equal(lock.key, 'locked.off');
+  assert.equal(switchOnPath(discounts.route, lock, legacyFeatures, owner), '/settings/features');
+  assert.equal(switchOnPath(discounts.route, lock, legacyFeatures, { rank: 'employee', effective: legacyFeatures.effective }), '/settings/features');
+  // A hub flag (blog) is not switched on in Funksjoner: no link.
+  const noBlog = featuresFromLegacy({ features: { ...LEGACY_SHOP, blog: false } }, ALL_MODULES);
+  const blogOff = resolvePath('/blog', { rank: 'admin', effective: noBlog.effective });
+  assert.equal(switchOnPath(blogOff.route, screenLock(blogOff, noBlog), noBlog, { rank: 'admin', effective: noBlog.effective }), null);
+  // No shop at all: Funksjoner itself is off, so no link.
+  const noShop = featuresFromLegacy({ features: { users: true } }, {});
+  const shopOff = resolvePath('/marketing/discounts', { rank: 'admin', effective: noShop.effective });
+  assert.equal(switchOnPath(shopOff.route, screenLock(shopOff, noShop), noShop, { rank: 'admin', effective: noShop.effective }), null);
+  // Feature tree: only a node in state 'off' links; plan and Asoldi locks do not; pending routes never.
+  const tree = featuresFromResponse({
+    effective: { shop: true, 'shop.checkout': true, content: true },
+    nodes: [
+      { key: 'shop.discounts', parent: 'shop', labelNb: 'Rabatter', labelEn: 'Discounts', state: 'off' },
+      { key: 'shop.giftcards', parent: 'shop', labelNb: 'Gavekort', labelEn: 'Gift cards', state: 'notEntitled' },
+      { key: 'analytics', parent: null, labelNb: 'Analyse', labelEn: 'Analytics', state: 'locked' },
+    ],
+  });
+  const ctx = { rank: 'admin', effective: tree.effective };
+  const linkFor = (id) => {
+    const resolved = resolvePath(route(id).path, ctx);
+    return switchOnPath(resolved.route, screenLock(resolved, tree), tree, ctx);
+  };
+  assert.equal(linkFor('marketing.discounts'), '/settings/features');
+  assert.equal(linkFor('marketing.giftcards'), null);
+  assert.equal(linkFor('analytics'), null);
+  const pending = resolvePath('/content/projects', ctx);
+  assert.equal(switchOnPath(pending.route, screenLock(pending, tree), tree, ctx), null);
 });
 
 test('with the features endpoint absent, the legacy hub flags give the tabs the old admin had', () => {
@@ -174,3 +268,4 @@ test('an importer of ./ClientCMS renders the admin shell', async () => {
   assert.match(html, /type="password"/);
   assert.doesNotMatch(html, /Social|Dashboard \(soon\)|Coming soon/i);
 });
+

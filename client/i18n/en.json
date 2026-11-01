@@ -72,6 +72,7 @@
   "nav.media": "Media",
   "nav.forms": "Forms and inbox",
   "nav.analytics": "Analytics",
+  "nav.requests": "Request a change",
   "nav.settings": "Settings",
 
   "settings.menu": "Settings",
@@ -91,6 +92,9 @@
   "locked.off": "Switched off",
   "locked.notEntitled": "Not in your plan",
   "locked.agency": "Managed by Asoldi",
+  "locked.pending": "Coming in a later version",
+  "locked.pendingText": "This part of the CMS is not available yet.",
+  "locked.openFeatures": "Open features",
 
   "member.title": "No access yet",
   "member.text": "This login has no parts of the CMS. Ask the website owner for access.",

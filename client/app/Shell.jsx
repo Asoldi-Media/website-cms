@@ -14,7 +14,7 @@ import { Banner, EmptyState, Skeleton } from '../ui/Feedback.jsx';
 import { Page } from '../ui/Layout.jsx';
 import { Drawer, Menu, useConfirm } from '../ui/Overlay.jsx';
 import { cx } from '../ui/cx.js';
-import { featuresFromLegacy, featuresFromResponse, lockReason, navGroups, resolvePath, settingsSections } from './access.js';
+import { featuresFromLegacy, featuresFromResponse, navGroups, resolvePath, screenLock, settingsSections, switchOnPath } from './access.js';
 import { PasswordDialog } from './PasswordDialog.jsx';
 import { Link, navigate, setLeaveAsk, useRoute } from './router.js';
 import { authHeaders } from './session.js';
@@ -165,12 +165,21 @@ function UserMenu({ actor, compact, onPassword, onSignOut }) {
   return <Menu label={label} items={items} icon={compact ? User : undefined} align={compact ? 'end' : 'start'} className={compact ? undefined : 'w-full [&>button]:w-full [&>button]:justify-start'} />;
 }
 
-function NotEnabled({ title, route, features }) {
+/** "Ikke aktivert": why (a LockBadge), and a link to Funksjoner when the user can switch it back on there. */
+function NotEnabled({ title, lock, switchOn }) {
   const { t } = useT();
-  const reason = lockReason(route, features);
+  const badge = <LockBadge text={lock.text || t(lock.key)} />;
+  const action = switchOn ? (
+    <div className="flex flex-col items-center gap-3">
+      {badge}
+      <Link to={switchOn} className="cms-focus cms-motion inline-flex h-9 items-center rounded-cms-sm border border-strong bg-surface px-3.5 text-sm font-medium text-fg transition-colors hover:bg-surface-2">
+        {t('locked.openFeatures')}
+      </Link>
+    </div>
+  ) : badge;
   return (
     <Page title={title}>
-      <EmptyState icon={Lock} title={t('locked.title')} text={t('locked.text')} action={<LockBadge text={reason.text || t(reason.key)} />} />
+      <EmptyState icon={Lock} title={t('locked.title')} text={lock.pending ? t('locked.pendingText') : t('locked.text')} action={action} />
     </Page>
   );
 }
@@ -238,6 +247,7 @@ export function Shell({ actor, config, onSignOut }) {
   const groups = useMemo(() => navGroups(access), [access]);
   const sections = useMemo(() => settingsSections(access), [access]);
   const resolved = useMemo(() => resolvePath(location.path, access), [location.path, access]);
+  const lock = useMemo(() => screenLock(resolved, features), [resolved, features]);
   const siteName = config?.name || '';
   const catalogType = ['menu', 'tiers'].includes(config?.ecommerceCatalogType) ? config.ecommerceCatalogType
     : ['menu', 'tiers'].includes(features.values?.['shop.catalog']) ? features.values['shop.catalog'] : 'normal';
@@ -282,7 +292,7 @@ export function Shell({ actor, config, onSignOut }) {
       </Page>
     );
   }
-  else if (resolved.access === 'off') content = <NotEnabled title={title} route={resolved.route} features={features} />;
+  else if (lock) content = <NotEnabled title={title} lock={lock} switchOn={switchOnPath(resolved.route, lock, features, access)} />;
   else {
     const Screen = screenFor(resolved.route);
     const failed = (

@@ -72,6 +72,7 @@
   "nav.media": "Media",
   "nav.forms": "Skjemaer og innboks",
   "nav.analytics": "Analyse",
+  "nav.requests": "Be om endring",
   "nav.settings": "Innstillinger",
 
   "settings.menu": "Innstillinger",
@@ -91,6 +92,9 @@
   "locked.off": "Slått av",
   "locked.notEntitled": "Ikke med i pakken",
   "locked.agency": "Styres av Asoldi",
+  "locked.pending": "Kommer i en senere versjon",
+  "locked.pendingText": "Denne delen av CMS-et er ikke på plass ennå.",
+  "locked.openFeatures": "Åpne funksjoner",
 
   "member.title": "Ingen tilgang ennå",
   "member.text": "Denne innloggingen har ingen deler av CMS-et. Spør eieren av nettsiden om tilgang.",

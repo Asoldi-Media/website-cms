@@ -131,3 +131,30 @@ export function lockReason(route, features) {
   if (node?.state === 'locked') return { key: 'locked.agency', node };
   return { key: 'locked.off', node };
 }
+
+/**
+ * Why a resolved screen shows "Ikke aktivert", or null when it opens: its feature is off
+ * (lockReason), or the route is registered ahead of its screen (pending: { key: 'locked.pending' }).
+ */
+export function screenLock(resolved, features) {
+  if (resolved?.kind !== 'screen') return null;
+  if (resolved.access === 'off') return { ...lockReason(resolved.route, features), pending: false };
+  if (resolved.route?.pending) return { key: 'locked.pending', node: null, pending: true };
+  return null;
+}
+
+const SWITCHABLE_MODULE_KEYS = new Set(Object.values(SHOP_MODULE_KEYS).flat());
+
+/**
+ * Where the user can switch an "Ikke aktivert" route back on: '/settings/features' when the
+ * feature is one the site switched off itself (a shop module on the legacy flags, or a tree node in
+ * state 'off') and the user may open that page; otherwise null. Plan and Asoldi locks have no link.
+ */
+export function switchOnPath(route, lock, features, ctx, routes = ROUTES) {
+  if (lock?.key !== 'locked.off' || lock.pending) return null;
+  const keys = route?.feature == null ? [] : [].concat(route.feature);
+  const switchable = features?.source === 'legacy' ? keys.some((key) => SWITCHABLE_MODULE_KEYS.has(key)) : lock.node?.state === 'off';
+  if (!switchable) return null;
+  const target = findRoute('/settings/features', routes)?.route;
+  return target && routeAccess(target, ctx) === 'ok' ? target.path : null;
+}

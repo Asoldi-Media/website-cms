@@ -10,6 +10,9 @@
  *  - owner: only the site owner (rank admin) may open it;
  *  - nav: listed in the sidebar or the settings menu (detail routes are not);
  *  - load + screen: the lazily loaded panel group module and the component it exports;
+ *  - pending: registered ahead of its screen, so a deep link keeps its address; the shell shows
+ *    "Ikke aktivert" (coming in a later version) until the screen lands;
+ *  - section / view: which part of a shared screen the route shows (settings section, email view);
  *  - redirect: 'group' sends a group root ('/settings') to the first route the user may open there.
  * Panel groups load on demand; each is its own chunk (vite.config.js manualChunks).
  */
@@ -38,6 +41,7 @@ export const GROUPS = Object.freeze([
   { id: 'marketing', label: 'nav.marketing' },
   { id: 'site', label: 'nav.site' },
   { id: 'analytics', label: 'nav.analytics' },
+  { id: 'requests', label: 'nav.requests' },
   { id: 'settings', label: 'nav.settings' },
 ]);
 
@@ -58,6 +62,8 @@ export const ROUTES = Object.freeze([
   route('/products', { id: 'products', group: 'products', label: 'nav.products', feature: 'shop', tab: 'products', nav: true, load: load.products, screen: 'ProductsScreen' }),
   route('/products/new', { id: 'products.new', group: 'products', label: 'nav.products', feature: 'shop', tab: 'products', load: load.products, screen: 'ProductsScreen' }),
   route('/products/:id', { id: 'products.item', group: 'products', label: 'nav.products', feature: 'shop', tab: 'products', load: load.products, screen: 'ProductsScreen' }),
+  // A collection opens the product list until collections have their own screen.
+  route('/collections/:id', { id: 'collections.item', group: 'products', label: 'nav.products', feature: 'shop', tab: 'products', load: load.products, screen: 'ProductsScreen' }),
 
   route('/customers', { id: 'customers', group: 'customers', label: 'nav.customers', feature: 'shop', tab: 'customers', nav: true, load: load.shop, screen: 'CustomersScreen' }),
   route('/customers/:id', { id: 'customers.item', group: 'customers', label: 'nav.customers', feature: 'shop', tab: 'customers', load: load.shop, screen: 'CustomersScreen' }),
@@ -66,6 +72,8 @@ export const ROUTES = Object.freeze([
 
   route('/blog', { id: 'blog', group: 'content', label: 'nav.blog', feature: 'blog', tab: 'blog', nav: true, load: load.blog, screen: 'BlogScreen' }),
   route('/blog/:id', { id: 'blog.item', group: 'content', label: 'nav.blog', feature: 'blog', tab: 'blog', load: load.blog, screen: 'BlogScreen' }),
+  // Content types (#/content/:type and #/content/:type/:id).
+  route('/content/:type/*', { id: 'content.entry', group: 'content', label: 'nav.content', feature: 'content', tab: 'content', pending: true }),
 
   route('/reviews', { id: 'reviews', group: 'reviews', label: 'nav.reviews', feature: 'reviews.onsite', tab: 'reviews', nav: true, load: load.shop, screen: 'ReviewsScreen' }),
 
@@ -73,9 +81,10 @@ export const ROUTES = Object.freeze([
   route('/marketing/discounts', { id: 'marketing.discounts', group: 'marketing', label: 'nav.discounts', feature: 'shop.discounts', tab: 'marketing', nav: true, load: load.shop, screen: 'DiscountsScreen' }),
   route('/marketing/giftcards', { id: 'marketing.giftcards', group: 'marketing', label: 'nav.giftcards', feature: 'shop.giftcards', tab: 'marketing', nav: true, load: load.shop, screen: 'GiftcardsScreen' }),
   route('/marketing/subscriptions', { id: 'marketing.subscriptions', group: 'marketing', label: 'nav.subscriptions', feature: 'shop.subscriptions', tab: 'marketing', nav: true, load: load.shop, screen: 'SubscriptionsScreen' }),
-  route('/marketing/email', { id: 'marketing.email', group: 'marketing', label: 'nav.email', feature: EMAIL, tab: 'marketing', nav: true, load: load.marketing, screen: 'EmailScreen' }),
-  // The only routes that load the GrapesJS email editor.
-  route('/marketing/email/templates/*', { id: 'marketing.email.templates', group: 'marketing', label: 'nav.email', feature: EMAIL, tab: 'marketing', load: load.marketing, screen: 'EmailTemplatesScreen' }),
+  route('/marketing/email', { id: 'marketing.email', group: 'marketing', label: 'nav.email', feature: EMAIL, tab: 'marketing', nav: true, load: load.marketing, screen: 'EmailScreen', view: 'lists' }),
+  // The only routes that load the GrapesJS email editor. Both email routes use one screen, so moving
+  // between the lists and the templates keeps the panel (and unsaved template work) mounted.
+  route('/marketing/email/templates/*', { id: 'marketing.email.templates', group: 'marketing', label: 'nav.email', feature: EMAIL, tab: 'marketing', load: load.marketing, screen: 'EmailScreen', view: 'templates' }),
 
   route('/site', { id: 'site', group: 'site', label: 'nav.siteEditor', feature: 'site.editor', tab: 'site', nav: true, load: load.site, screen: 'SiteEditorScreen' }),
   route('/site/pages', { id: 'site.pages', group: 'site', label: 'nav.pages', feature: 'site', tab: 'site', nav: true, load: load.site, screen: 'PagesScreen' }),
@@ -84,6 +93,9 @@ export const ROUTES = Object.freeze([
   route('/site/forms', { id: 'site.forms', group: 'site', label: 'nav.forms', feature: 'forms', tab: 'site', nav: true, load: load.site, screen: 'FormsScreen' }),
 
   route('/analytics', { id: 'analytics', group: 'analytics', label: 'nav.analytics', feature: 'analytics', tab: 'analytics', nav: true, load: load.analytics, screen: 'AnalyticsScreen' }),
+
+  // Change requests (#/requests/new?ref=<element>, from the site editor).
+  route('/requests/*', { id: 'requests', group: 'requests', label: 'nav.requests', feature: 'changeRequests', tab: 'requests', pending: true }),
 
   route('/settings', { id: 'settings', group: 'settings', label: 'nav.settings', tab: 'settings', redirect: 'group' }),
   route('/settings/features', { id: 'settings.features', group: 'settings', label: 'settings.features', feature: 'shop', tab: 'settings', nav: true, load: load.settings, screen: 'ShopSettingsScreen', section: 'features' }),
