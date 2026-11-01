@@ -38,6 +38,7 @@ import { contentRuntimeScript } from './content-runtime.js';
 import { extractSlotMapFromHtml } from './slot-map.js';
 import { contentCoverage, resolvePublicHtml } from './html-tracker.js';
 import { cmsCapabilities } from './capabilities.js';
+import { mountHealth } from './health.js';
 import { clearInitialAdminFile, initialAdminCredentials, isUsableAdminPassword, readInitialAdminFile, resolveCmsSecrets, writeInitialAdminFile, DEFAULT_ADMIN_PASSWORDS } from './secret.js';
 import { createTokenSigner, LOCAL_TOKEN_MS, LOGIN_TOKEN_MS } from './admin-token.js';
 import { createLoginLimiter, clientAddressMode, clientIp, guardLogin, readLoginBody, MAX_PASSWORD_LENGTH } from './login-limiter.js';
@@ -108,9 +109,9 @@ const dailyPruneStarted = new Set();
 /**
  * CMS router. Pass hubUrl, siteKey, and optional dataPath, siteSeed, siteSeedPath, publicPath, adminSecret (else env or the private
  * data folder) and hubEnroll (false: do not enroll the site credential on its own; the proof route still answers). `migrations`
- * replaces the migration registry (tests only).
+ * replaces the migration registry (tests only). `hubSource` ('env', 'file' or 'default') says where hubUrl came from, for the health check.
  */
-export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: siteSeedInput, siteSeedPath, publicPath, adminSecret: adminSecretOption, migrations: migrationsOption = MIGRATIONS, hubEnroll = true, } = {}) {
+export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: siteSeedInput, siteSeedPath, publicPath, adminSecret: adminSecretOption, migrations: migrationsOption = MIGRATIONS, hubEnroll = true, hubSource = '', } = {}) {
     const resolvedDataPath = resolveCmsDataPath({ dataPath, siteKey });
     const secrets = resolveCmsSecrets({ dataPath: resolvedDataPath, env: process.env, explicit: adminSecretOption });
     if (secrets.warning)
@@ -947,6 +948,20 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     });
     router.get('/capabilities', adminAuth, (_req, res) => {
         res.json(cmsCapabilities());
+    });
+    // Public deploy check: versions, seed hash, key fingerprint and shop state, never a secret (server/health.js).
+    mountHealth(router, {
+        packageVersion: PACKAGE_VERSION,
+        packageBuild: PACKAGE_BUILD,
+        siteKey,
+        hubUrl,
+        hubSource,
+        seed: () => siteSeed,
+        siteSeedPath,
+        seedFromFile: !(siteSeedInput && typeof siteSeedInput === 'object'),
+        publicPath: resolvedPublicPath,
+        dataPath: resolvedDataPath,
+        shop,
     });
     router.get('/forms', adminAuth, (_req, res) => {
         res.json(publicSiteSeed().forms);

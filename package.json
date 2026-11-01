@@ -6,6 +6,7 @@
   "main": "server/routes.js",
   "exports": {
     ".": "./server/routes.js",
+    "./site": "./server/site.js",
     "./ClientCMS": "./client/ClientCMS.jsx"
   },
   "files": [
