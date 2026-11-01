@@ -10,6 +10,7 @@ import { Button } from '../ui/Button.jsx';
 import { Input } from '../ui/Field.jsx';
 import { Skeleton } from '../ui/Feedback.jsx';
 import { normalizeRank } from '../../server/ranks.js';
+import { navigate } from './router.js';
 import { Shell } from './Shell.jsx';
 import { authErrorKey, paymentsReturnUrl, signIn } from './session.js';
 
@@ -80,7 +81,11 @@ export function AdminApp() {
 
   useEffect(() => {
     const target = typeof window === 'undefined' ? null : paymentsReturnUrl(window.location);
-    if (target) window.history.replaceState(null, '', target);
+    if (target) {
+      // Drop ?payments= from the address, then let the router take #/settings/payments.
+      window.history.replaceState(null, '', target);
+      navigate(target.slice(target.indexOf('#')), { replace: true });
+    }
     ensureNoIndex();
     setLang(getLang(), { remember: false });
     configureApi({ onUnauthorized: () => setSession('out'), text: (key, vars) => translateNow(key, vars) });

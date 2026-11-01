@@ -53,6 +53,8 @@ export function EmailVisualEditor({ html, htmlKey = '', grapesProject, mergeFiel
             fromElement: false,
             storageManager: false,
             noticeOnUnload: false,
+            // No usage data to the editor's maker from client admins.
+            telemetry: false,
             plugins: [(instance) => presetNewsletter(instance, {
                     modalTitleImport: 'Importer HTML',
                     modalTitleExport: 'Eksporter HTML',

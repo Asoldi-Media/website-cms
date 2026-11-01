@@ -50,3 +50,8 @@
 .cms-legacy .bg-red-600.text-white,
 .cms-legacy .bg-red-600\/80.text-white { color: #fff; }
 .cms-legacy .hover\:bg-\[\#e55200\]:hover { color: #fff; }
+
+/* Narrow screens: grid columns may shrink below their content, and a wide table scrolls sideways
+ * inside its own box instead of widening the page. */
+.cms-legacy .grid > * { min-width: 0; }
+.cms-legacy :where(div, section):has(> table) { overflow-x: auto; }
