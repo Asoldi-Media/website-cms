@@ -600,17 +600,32 @@ export function seedFileHash(buffer) {
     }
     return `sha256:${createHash('sha256').update(out.subarray(0, length)).digest('hex')}`;
 }
-/** The `cms.site.json` file the CMS reads: an explicit path, then CMS_SITE_SEED, then ./cms.site.json; '' when none exists. */
-export function resolveSiteSeedFile({ siteSeedPath } = {}) {
-    const candidates = [siteSeedPath, process.env.CMS_SITE_SEED, join(process.cwd(), 'cms.site.json')].filter(Boolean);
-    return candidates.find((candidate) => {
+/** Where the CMS looks for `cms.site.json`, in order: an explicit path, then CMS_SITE_SEED, then ./cms.site.json. */
+export function siteSeedFileCandidates({ siteSeedPath } = {}) {
+    return [siteSeedPath, process.env.CMS_SITE_SEED, join(process.cwd(), 'cms.site.json')].filter(Boolean);
+}
+/**
+ * The seed file the CMS loads: the first candidate that exists and reads as a seed, as { file, bytes, seed } with
+ * the raw bytes and the normalized seed; null when none does. A candidate that is not valid JSON is skipped, so
+ * loadSiteSeed and the health hash always name the same file.
+ */
+export function readSiteSeedFile({ siteSeedPath } = {}) {
+    for (const candidate of siteSeedFileCandidates({ siteSeedPath })) {
         try {
-            return existsSync(candidate);
+            if (!existsSync(candidate))
+                continue;
+            const bytes = readFileSync(candidate);
+            return { file: candidate, bytes, seed: normalizeSiteSeed(JSON.parse(bytes.toString('utf8'))) };
         }
         catch {
-            return false;
+            // try next
         }
-    }) || '';
+    }
+    return null;
+}
+/** The `cms.site.json` file the CMS reads (see readSiteSeedFile); '' when none exists or none reads as a seed. */
+export function resolveSiteSeedFile({ siteSeedPath } = {}) {
+    return readSiteSeedFile({ siteSeedPath })?.file || '';
 }
 /**
  * Load the seed from an explicit object, an explicit path, or the conventional
@@ -619,16 +634,5 @@ export function resolveSiteSeedFile({ siteSeedPath } = {}) {
 export function loadSiteSeed({ siteSeed, siteSeedPath } = {}) {
     if (siteSeed && typeof siteSeed === 'object')
         return normalizeSiteSeed(siteSeed);
-    const candidates = [siteSeedPath, process.env.CMS_SITE_SEED, join(process.cwd(), 'cms.site.json')].filter(Boolean);
-    for (const candidate of candidates) {
-        try {
-            if (!existsSync(candidate))
-                continue;
-            return normalizeSiteSeed(JSON.parse(readFileSync(candidate, 'utf8')));
-        }
-        catch {
-            // try next
-        }
-    }
-    return emptySiteSeed();
+    return readSiteSeedFile({ siteSeedPath })?.seed || emptySiteSeed();
 }

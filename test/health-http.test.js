@@ -3,13 +3,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import createCmsRoutes from '../server/routes.js';
 import { HEALTH_KEYS, createHealth, noteSsrError, siteKeyFingerprint, ssrHealth } from '../server/health.js';
-import { seedFileHash } from '../server/site-seed.js';
+import { loadSiteSeed, seedFileHash } from '../server/site-seed.js';
 import { listen } from './_cms-boot.js';
 
 const SITE_KEY = 'health-site-key-0123456789abcdef';
@@ -151,6 +151,98 @@ test('a version 1 seed or a seed object reports version 1, no routes, no shell a
   assert.deepEqual(body.seed, { version: 1, hash: '', generatedAt: '', publishTarget: '' });
   assert.deepEqual(body.routes, {});
   assert.deepEqual(body.shell, { present: false, hash: '' });
+});
+
+const never = () => new Promise(() => {});
+
+test('a hub that hangs never holds up the answer: the first one comes within about a second, later ones at once', async () => {
+  let fetches = 0;
+  const shop = { readyProviders: never, store: { getAllOrders: () => [] } };
+  const health = createHealth({ hubUrl: 'http://hub.test', hubSource: 'env', fetchImpl: () => { fetches += 1; return never(); }, shop });
+  const started = Date.now();
+  const first = await health.body();
+  const firstMs = Date.now() - started;
+  assert.ok(firstMs < 1500, `the first answer took ${firstMs} ms`);
+  assert.deepEqual(first.hub, { reachable: false, source: 'env', checkedAt: null }, 'not checked yet');
+  assert.deepEqual(first.shop.providersReady, []);
+  const again = Date.now();
+  const second = await health.body();
+  assert.ok(Date.now() - again < 200, 'a request while the check is still running answers at once');
+  assert.equal(second.hub.checkedAt, null);
+  assert.equal(fetches, 1, 'one check at a time');
+});
+
+test('a stale hub result is served while the next check runs in the background', async () => {
+  let clock = 5_000_000;
+  let release = null;
+  let fetches = 0;
+  const health = createHealth({
+    hubUrl: 'http://hub.test',
+    now: () => clock,
+    fetchImpl: () => {
+      fetches += 1;
+      if (fetches === 1) return Promise.resolve(new Response('{}', { status: 200 }));
+      return new Promise((resolve) => { release = () => resolve(new Response('', { status: 503 })); });
+    },
+  });
+  const fresh = await health.body();
+  assert.equal(fresh.hub.reachable, true);
+  const firstCheckedAt = fresh.hub.checkedAt;
+  clock += 6 * 60 * 1000;
+  const started = Date.now();
+  const stale = await health.body();
+  assert.ok(Date.now() - started < 200, 'the stale answer does not wait for the hub');
+  assert.equal(fetches, 2, 'the refresh started');
+  assert.deepEqual(stale.hub, { reachable: true, source: 'unknown', checkedAt: firstCheckedAt });
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const next = await health.body();
+  assert.equal(next.hub.reachable, false, 'the finished check is served next');
+  assert.notEqual(next.hub.checkedAt, firstCheckedAt);
+  assert.equal(fetches, 2);
+});
+
+test('ready providers are capped at the hub timeout, and test orders are counted once per check, not per request', async () => {
+  let orderReads = 0;
+  const shop = {
+    db: { getSettings: () => ({ orders: { testMode: false } }) },
+    store: { getAllOrders: () => { orderReads += 1; return [{ test: true }]; } },
+    readyProviders: never,
+  };
+  const health = createHealth({ hubUrl: 'http://hub.test', fetchImpl: async () => new Response('{}', { status: 200 }), shop, hubTimeoutMs: 50, firstWaitMs: 1000 });
+  const started = Date.now();
+  const body = await health.body();
+  assert.ok(Date.now() - started < 900, 'providers that never answer stop at the hub timeout');
+  assert.equal(body.hub.reachable, true);
+  assert.ok(body.hub.checkedAt);
+  assert.deepEqual(body.shop, { mode: 'sell', testMode: false, testOrders: 1, providersReady: [] });
+  for (let i = 0; i < 5; i += 1) await health.body();
+  assert.equal(orderReads, 1, 'orders are read in the cached check only');
+});
+
+test('the seed hash names the file the CMS loads: an unreadable first candidate is skipped by both', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cms-health-seedfile-'));
+  const before = process.env.CMS_SITE_SEED;
+  try {
+    const broken = join(root, 'broken.json');
+    const good = join(root, 'good.json');
+    writeFileSync(broken, '{ not json');
+    const text = `${JSON.stringify({ version: 1, generatedAt: '2026-11-01T00:00:00.000Z', site: { name: 'Example' } })}\n`;
+    writeFileSync(good, text);
+    process.env.CMS_SITE_SEED = good;
+    assert.equal(loadSiteSeed({ siteSeedPath: broken }).generatedAt, '2026-11-01T00:00:00.000Z', 'the CMS loads the second candidate');
+    const health = createHealth({ siteSeedPath: broken });
+    const body = await health.body();
+    assert.equal(body.seed.hash, seedFileHash(Buffer.from(text)));
+    assert.notEqual(body.seed.hash, seedFileHash(readFileSync(broken)), 'negative control: never the hash of the file it skipped');
+    const changed = `${JSON.stringify({ version: 1, generatedAt: '2026-11-02T00:00:00.000Z', site: { name: 'Example, renamed' } })}\n`;
+    writeFileSync(good, changed);
+    assert.equal((await health.body()).seed.hash, seedFileHash(Buffer.from(changed)), 'a changed file is hashed again');
+  } finally {
+    if (before === undefined) delete process.env.CMS_SITE_SEED;
+    else process.env.CMS_SITE_SEED = before;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('the shell file must sit inside the public folder', async () => {
