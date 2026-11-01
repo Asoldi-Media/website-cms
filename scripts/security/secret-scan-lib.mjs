@@ -567,7 +567,16 @@ export function secretHitsInLine(path, text, { allowlist = normalizeAllowlist(),
   const hits = [];
   if (!text) return hits;
   for (const rule of SECRET_RULES) {
-    rule.re.lastIndex = 0;
+    if (rule.anchor) {
+      if (!text.includes(rule.anchor)) continue;
+    } else {
+      // One test() first: matchAll() copies the regex, which costs more than the scan of a line
+      // that has no match (almost every line).
+      rule.re.lastIndex = 0;
+      const hit = rule.re.test(text);
+      rule.re.lastIndex = 0;
+      if (!hit) continue;
+    }
     const matches = rule.anchor
       ? anchoredMatches(text, rule.re, rule.anchor, { precheck: rule.precheck })
       : text.matchAll(rule.re);
