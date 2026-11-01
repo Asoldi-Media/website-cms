@@ -280,7 +280,7 @@ test('events: compaction skips while this process dispatches, and the dispatch k
     await new Promise((r) => setImmediate(r));
     const lockFile = path.join(root, 'cms', 'private', 'state', 'events-dispatch.lock');
     assert.ok(readFileSync(lockFile, 'utf8').includes('"token"'), 'the dispatch holds the lock');
-    assert.deepEqual(bus.compact(), { kept: 0, dropped: 0, skipped: 'dispatching' });
+    assert.deepEqual(bus.compact(), { kept: 0, dropped: 0, cursorsRemoved: [], skipped: 'dispatching' });
     assert.ok(readFileSync(lockFile, 'utf8').includes('"token"'), 'still held after the compaction call');
     release();
     const stats = await running;
@@ -314,6 +314,74 @@ test('file lock: holds nest, so an inner release keeps the outer hold; a waiting
     other.release();
     assert.equal(acquireWaiting(mine, { waitMs: 120 }), true);
     mine.release();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('events: a cursor of a subscriber that is no longer registered stops keeping events after 14 days and is removed', async () => {
+  const { writeJsonAtomic } = await import('../server/atomic-write.js');
+  const DAY = 24 * 60 * MINUTE;
+  const roots = { gone: tempData(), registered: tempData(), recent: tempData() };
+  try {
+    for (const [name, root] of Object.entries(roots)) {
+      const clock = { now: Date.parse('2026-10-01T10:00:00Z') };
+      const bus = createEventBus({ dataPath: root, clock: () => clock.now, log: quiet, autoDispatch: false });
+      if (name === 'registered') bus.subscribe('mailer', { durable: true, handle: () => { throw new Error('not yet'); } });
+      for (let day = 0; day < 30; day += 1) {
+        bus.emit('stock.changed', { day });
+        clock.now += DAY;
+      }
+      if (name !== 'registered') {
+        // The row an earlier version left: a subscriber that never took an event (its cursor is null).
+        const touched = name === 'recent' ? clock.now - 2 * DAY : Date.parse('2026-09-01T10:00:00Z');
+        writeJsonAtomic(eventCursorsPath(root), { v: 1, subscribers: { mailer: { cursor: null, failing: null, parked: [], delivered: 0, since: '2026-09-01T10:00:00.000Z', seenAt: new Date(touched).toISOString() } } });
+      }
+      const result = bus.compact();
+      const cursors = JSON.parse(readFileSync(eventCursorsPath(root), 'utf8')).subscribers;
+      if (name === 'gone') {
+        assert.ok(result.dropped >= 15, `an unregistered row from long ago keeps nothing (dropped ${result.dropped})`);
+        assert.deepEqual(result.cursorsRemoved, ['mailer']);
+        assert.equal(cursors.mailer, undefined, 'its row is removed from the cursor file');
+      } else {
+        // Negative controls: a registered subscriber, or one that ran in the last 14 days, still keeps its events.
+        assert.equal(result.dropped, 0, `${name}: the row still keeps every event it has not taken`);
+        assert.deepEqual(result.cursorsRemoved, []);
+        assert.ok(cursors.mailer);
+      }
+    }
+  } finally {
+    for (const root of Object.values(roots)) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('events: eraseEmail blanks an address in every event, keeps ids and cursors, and leaves other addresses', async () => {
+  const { EVENTS_PERSONAL_DATA_STORE } = await import('../server/events.js');
+  const root = tempData();
+  try {
+    const bus = createEventBus({ dataPath: root, log: quiet, autoDispatch: false });
+    const seen = [];
+    bus.subscribe('mailer', { durable: true, handle: (evt) => { seen.push(evt); } });
+    bus.emit('checkout.email_captured', { email: 'kunde@eksempel.no', consent: { cartReminder: false }, items: [], totalMinor: 100, currency: 'NOK' });
+    bus.emit('customer.created', { customerId: 'c1', email: 'Kunde@Eksempel.no' });
+    bus.emit('lead.created', { lead: { id: 'l1', email: 'annen@eksempel.no', listId: 'x' }, form: null });
+    await bus.dispatch();
+    bus.emit('review.created', { reviewId: 'r1', productId: 'p1', rating: 5, verified: true, email: 'kunde@eksempel.no' });
+    const before = bus.readEvents().map((e) => e.id);
+    const result = await bus.eraseEmail(' KUNDE@eksempel.no ');
+    assert.deepEqual(result, { changed: 3, skipped: null });
+    const text = readFileSync(eventsPath(root), 'utf8');
+    assert.equal(/kunde@eksempel\.no/i.test(text), false, 'the address is gone from the outbox');
+    assert.ok(text.includes('annen@eksempel.no'), 'other addresses stay');
+    assert.deepEqual(bus.readEvents().map((e) => e.id), before, 'ids and order stay, so cursors keep their place');
+    await bus.dispatch();
+    assert.deepEqual(seen.map((e) => e.type), ['checkout.email_captured', 'customer.created', 'lead.created', 'review.created']);
+    assert.equal(seen[3].data.email, '', 'an event not delivered yet arrives without the address');
+    assert.deepEqual(await bus.eraseEmail('kunde@eksempel.no'), { changed: 0, skipped: null });
+    assert.equal((await bus.eraseEmail('not-an-address')).skipped, 'invalid');
+    assert.equal(EVENTS_PERSONAL_DATA_STORE.path, 'cms/private/state/events.jsonl');
+    assert.equal(EVENTS_PERSONAL_DATA_STORE.retention.days, 14);
+    assert.equal(EVENTS_PERSONAL_DATA_STORE.erase().method, 'eraseEmail');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

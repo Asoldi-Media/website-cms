@@ -17,9 +17,10 @@
  *  - on:  it is refused: admin calls 403 { code: 'feature_off', key }, browser pages and form posts
  *    404 "Ikke tilgjengelig", other public calls 404 { code: 'feature_off' }.
  */
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'fs';
 import { join } from 'path';
-import { writeFileAtomic, writeJsonAtomic } from './atomic-write.js';
+import { writeJsonAtomic } from './atomic-write.js';
+import { completeLines, createJsonlFile } from './jsonl-file.js';
 import { zonedDate } from './scheduler.js';
 
 export const ENFORCEMENT_MODES = Object.freeze(['off', 'log', 'on']);
@@ -264,10 +265,13 @@ export function featureBlocksDailyPath(dataPath) {
  * from the file itself (once a day per process and again every 50 own lines), so the cap holds
  * across restarts and across processes (each may add up to 49 lines between two counts). Counts
  * are kept in memory and merged into the daily file on flush() (a few seconds after a block, and
- * before each heartbeat). prune() (a daily job) keeps the lines of the last 14 days.
+ * before each heartbeat). prune() (a daily job) keeps the lines of the last 14 days; appends and the
+ * prune share a short lock (jsonl-file.js), so a line written during a prune is kept.
+ * `appendLock` passes the lock options (tests).
  */
-export function createFeatureBlocks({ dataPath, clock = () => Date.now(), log = console, flushDelayMs = 5000 } = {}) {
+export function createFeatureBlocks({ dataPath, clock = () => Date.now(), log = console, flushDelayMs = 5000, appendLock = {} } = {}) {
     const linesPath = featureBlocksPath(dataPath);
+    const lineFile = createJsonlFile(linesPath, appendLock);
     const dailyPath = featureBlocksDailyPath(dataPath);
     const pending = new Map(); // date -> { count, top: Map }
     /** Today's lines: `known` in the file at the last count, `since` written by this process after it. */
@@ -376,8 +380,7 @@ export function createFeatureBlocks({ dataPath, clock = () => Date.now(), log = 
         if (lineAllowed(date)) {
             linesToday.since += 1;
             try {
-                mkdirSync(join(String(dataPath || ''), 'cms', 'private', 'state'), { recursive: true });
-                appendFileSync(linesPath, `${JSON.stringify({ at: new Date(now).toISOString(), key, route, mode })}\n`);
+                lineFile.append(JSON.stringify({ at: new Date(now).toISOString(), key, route, mode }));
             }
             catch { /* counted in memory anyway */ }
         }
@@ -412,21 +415,16 @@ export function createFeatureBlocks({ dataPath, clock = () => Date.now(), log = 
 
     /**
      * Keep the lines of the last 14 days (and at most 14 x 500 lines). Lines another process adds
-     * while this runs are kept. Returns { kept, dropped }.
+     * while this runs are kept (jsonl-file.js). Returns { kept, dropped }.
      */
     function prune({ now = clock() } = {}) {
-        let text;
-        try {
-            if (!existsSync(linesPath))
-                return { kept: 0, dropped: 0 };
-            text = readFileSync(linesPath, 'utf8');
-        }
-        catch {
+        // Only the complete lines: a line being written right now belongs to the tail the rewrite keeps.
+        const text = completeLines(lineFile.read());
+        if (!text)
             return { kept: 0, dropped: 0 };
-        }
         const cutoff = zonedDate(now - (DAYS_KEPT - 1) * DAY_MS);
-        const lines = text.split('\n').filter((line) => line.trim());
-        let kept = lines.filter((line) => {
+        const all = text.split('\n').filter((line) => line.trim());
+        let kept = all.filter((line) => {
             try {
                 const at = Date.parse(JSON.parse(line).at);
                 return Number.isFinite(at) && zonedDate(at) >= cutoff;
@@ -437,23 +435,16 @@ export function createFeatureBlocks({ dataPath, clock = () => Date.now(), log = 
         });
         if (kept.length > DAYS_KEPT * LINES_PER_DAY)
             kept = kept.slice(-DAYS_KEPT * LINES_PER_DAY);
-        const dropped = lines.length - kept.length;
+        const dropped = all.length - kept.length;
         if (!dropped)
             return { kept: kept.length, dropped: 0 };
-        let out = kept.map((line) => `${line}\n`).join('');
         try {
-            const size = statSync(linesPath).size;
-            const before = Buffer.byteLength(text);
-            if (size > before)
-                out += readFileSync(linesPath).subarray(before).toString('utf8');
-        }
-        catch { /* gone: nothing to add */ }
-        try {
-            writeFileAtomic(linesPath, out);
+            if (!lineFile.rewrite(text, kept.map((line) => `${line}\n`).join('')))
+                return { kept: all.length, dropped: 0 };
         }
         catch (error) {
             log.warn?.(`[cms] The feature block log could not be pruned (${error?.code || 'error'}).`);
-            return { kept: lines.length, dropped: 0 };
+            return { kept: all.length, dropped: 0 };
         }
         linesToday = { date: null, known: 0, since: 0 };
         return { kept: kept.length, dropped };

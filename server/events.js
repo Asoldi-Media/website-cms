@@ -15,14 +15,22 @@
  *   dispatch()        delivers what durable subscribers have not seen yet: after each emit, at
  *                     boot (catch-up from the cursors) and from the scheduler. One process at a
  *                     time dispatches (a lock file next to the outbox).
- *   compact()         daily: keeps 14 days and never drops an event at or after the lowest cursor;
- *                     hard cap 50,000 lines.
+ *   compact()         daily: keeps 14 days and never drops an event at or after the lowest cursor
+ *                     of a subscriber that is registered (or that took an event in the last 14
+ *                     days); older rows of subscribers no longer registered are removed from the
+ *                     cursor file. Hard cap 50,000 lines.
+ *   eraseEmail(email) blanks an e-mail address in every event that carries it (personal data
+ *                     erasure); the events stay, so cursors keep their place.
+ *
+ * Appends and the rewrites of compact() and eraseEmail() share a short lock (jsonl-file.js), so a
+ * line another process appends while the outbox is rewritten is never lost.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { randomBytes } from 'crypto';
 import { join } from 'path';
-import { writeFileAtomic, writeJsonAtomic } from './atomic-write.js';
+import { writeJsonAtomic } from './atomic-write.js';
 import { createFileLock } from './file-lock.js';
+import { completeLines, createJsonlFile } from './jsonl-file.js';
 import { isEventType } from './event-types.js';
 
 export const EVENT_RETRY_DELAYS_MS = Object.freeze([60_000, 5 * 60_000, 30 * 60_000, 2 * 60 * 60_000]);
@@ -41,6 +49,23 @@ export function eventsPath(dataPath) {
 export function eventCursorsPath(dataPath) {
     return join(String(dataPath || ''), 'cms', 'private', 'state', 'events-cursors.json');
 }
+
+/**
+ * The personal-data entry for the outbox. Checkout, customer, lead and review events carry e-mail
+ * addresses. They expire with the compaction (14 days; longer only while a registered subscriber
+ * has not taken the event yet, at most 50,000 events). An erasure blanks the address at once with
+ * eraseEmail(); an export reads the stores the events came from instead.
+ */
+export const EVENTS_PERSONAL_DATA_STORE = Object.freeze({
+    id: 'events',
+    path: 'cms/private/state/events.jsonl',
+    fields: Object.freeze(['e-mail addresses in checkout, customer, lead and review events']),
+    retention: Object.freeze({ days: EVENT_KEEP_DAYS, action: 'expire', longer: 'while a registered subscriber has not taken the event, at most 50,000 events' }),
+    /** The events copy what the shop and lead stores hold; an export reads those. */
+    export: () => null,
+    /** Erasure: bus.eraseEmail(email) blanks the address now; otherwise it expires with the outbox. */
+    erase: () => ({ action: 'redact', method: 'eraseEmail', withinDays: EVENT_KEEP_DAYS }),
+});
 
 let sequence = 0;
 function newEventId(now) {
@@ -69,11 +94,12 @@ export const NO_EVENTS = Object.freeze({ emit: () => null });
 
 /**
  * Event bus for one site. Options: dataPath, clock, log, retryDelaysMs, parkAfter, keepDays,
- * maxLines, lock (file-lock options), autoDispatch (false: only dispatch() delivers; tests use it
- * to stop between the append and the delivery).
+ * maxLines, lock (file-lock options), appendLock (options of the outbox's append lock, see
+ * jsonl-file.js), autoDispatch (false: only dispatch() delivers; tests use it to stop between the
+ * append and the delivery).
  */
-export function createEventBus({ dataPath, clock = () => Date.now(), log = console, retryDelaysMs = EVENT_RETRY_DELAYS_MS, parkAfter = EVENT_PARK_AFTER, keepDays = EVENT_KEEP_DAYS, maxLines = EVENT_MAX_LINES, lock: lockOptions = {}, autoDispatch = true } = {}) {
-    const file = eventsPath(dataPath);
+export function createEventBus({ dataPath, clock = () => Date.now(), log = console, retryDelaysMs = EVENT_RETRY_DELAYS_MS, parkAfter = EVENT_PARK_AFTER, keepDays = EVENT_KEEP_DAYS, maxLines = EVENT_MAX_LINES, lock: lockOptions = {}, appendLock = {}, autoDispatch = true } = {}) {
+    const outbox = createJsonlFile(eventsPath(dataPath), appendLock);
     const cursorsFile = eventCursorsPath(dataPath);
     const subscribers = new Map();
     const lock = createFileLock(join(String(dataPath || ''), 'cms', 'private', 'state', 'events-dispatch.lock'), { clock, ...lockOptions });
@@ -83,12 +109,7 @@ export function createEventBus({ dataPath, clock = () => Date.now(), log = conso
     let warnedWrite = false;
 
     function readText() {
-        try {
-            return existsSync(file) ? readFileSync(file, 'utf8') : '';
-        }
-        catch {
-            return '';
-        }
+        return outbox.read();
     }
 
     function readEvents() {
@@ -130,8 +151,7 @@ export function createEventBus({ dataPath, clock = () => Date.now(), log = conso
         const now = clock();
         const evt = { id: newEventId(now), type, at: new Date(now).toISOString(), data: data ?? {} };
         try {
-            mkdirSync(join(String(dataPath || ''), 'cms', 'private', 'state'), { recursive: true });
-            appendFileSync(file, `${JSON.stringify(evt)}\n`);
+            outbox.append(JSON.stringify(evt));
         }
         catch (error) {
             if (!warnedWrite) {
@@ -189,6 +209,8 @@ export function createEventBus({ dataPath, clock = () => Date.now(), log = conso
     async function deliverTo(sub, events, cursors, stats) {
         const row = cursors.subscribers[sub.name] || { cursor: null, failing: null, parked: [], delivered: 0 };
         cursors.subscribers[sub.name] = row;
+        // When this subscriber last ran here; compaction stops keeping events for a row nobody has run for 14 days.
+        row.seenAt = new Date(clock()).toISOString();
         for (let i = startIndex(events, row.cursor); i < events.length; i += 1) {
             const evt = events[i];
             if (sub.types && !sub.types.has(evt.type)) {
@@ -260,27 +282,45 @@ export function createEventBus({ dataPath, clock = () => Date.now(), log = conso
         return dispatching;
     }
 
+    /** Whether a cursor row still holds events back: its subscriber is registered here or ran in the last keepDays. */
+    function cursorLive(name, row, cutoff) {
+        if (subscribers.get(name)?.durable)
+            return true;
+        const touched = Math.max(Date.parse(row?.seenAt || '') || 0, Date.parse(row?.since || '') || 0);
+        return touched >= cutoff;
+    }
+
     /**
-     * Drop old events (see the top of this file). Returns { kept, dropped, skipped }. While this
-     * process dispatches it skips ('dispatching'): the dispatch holds the lock and its cursors are
-     * not written yet. The daily job waits for a running dispatch first.
+     * Drop old events (see the top of this file). Returns { kept, dropped, cursorsRemoved, skipped }.
+     * While this process dispatches it skips ('dispatching'): the dispatch holds the lock and its
+     * cursors are not written yet. The daily job waits for a running dispatch first.
      */
     function compact() {
         if (dispatching)
-            return { kept: 0, dropped: 0, skipped: 'dispatching' };
+            return { kept: 0, dropped: 0, cursorsRemoved: [], skipped: 'dispatching' };
         if (!lock.tryAcquire())
-            return { kept: 0, dropped: 0, skipped: 'locked' };
+            return { kept: 0, dropped: 0, cursorsRemoved: [], skipped: 'locked' };
         try {
-            const text = readText();
+            // Only the complete lines: a line another process is writing right now belongs to the tail.
+            const text = completeLines(readText());
             const events = parseEvents(text);
             const cursors = readCursors();
+            const cutoff = clock() - keepDays * DAY_MS;
+            const cursorsRemoved = [];
             let lowest = events.length;
-            for (const row of Object.values(cursors.subscribers)) {
+            for (const [name, row] of Object.entries(cursors.subscribers)) {
+                if (!cursorLive(name, row, cutoff)) {
+                    // A subscriber no version here runs any more: its row no longer keeps events.
+                    delete cursors.subscribers[name];
+                    cursorsRemoved.push(name);
+                    continue;
+                }
                 const index = row?.cursor ? events.findIndex((evt) => evt.id === row.cursor) : 0;
                 if (index !== -1)
                     lowest = Math.min(lowest, index);
             }
-            const cutoff = clock() - keepDays * DAY_MS;
+            if (cursorsRemoved.length)
+                writeCursors(cursors);
             let kept = events.filter((evt, i) => i >= lowest || Date.parse(evt.at) >= cutoff);
             if (kept.length > maxLines) {
                 log.warn?.(`[cms] The event outbox holds more than ${maxLines} events; the oldest are dropped.`);
@@ -288,18 +328,86 @@ export function createEventBus({ dataPath, clock = () => Date.now(), log = conso
             }
             const dropped = events.length - kept.length;
             if (!dropped)
-                return { kept: kept.length, dropped: 0, skipped: null };
-            let out = kept.map((evt) => `${JSON.stringify(evt)}\n`).join('');
-            // Lines another process appended while this ran are kept as they are.
-            try {
-                const size = statSync(file).size;
-                const before = Buffer.byteLength(text);
-                if (size > before)
-                    out += readFileSync(file).subarray(before).toString('utf8');
+                return { kept: kept.length, dropped: 0, cursorsRemoved, skipped: null };
+            // Lines another process appends meanwhile are added after the kept ones (jsonl-file.js).
+            if (!outbox.rewrite(text, kept.map((evt) => `${JSON.stringify(evt)}\n`).join('')))
+                return { kept: events.length, dropped: 0, cursorsRemoved, skipped: 'changed' };
+            return { kept: kept.length, dropped, cursorsRemoved, skipped: null };
+        }
+        finally {
+            lock.release();
+        }
+    }
+
+    /** Every string value in `value` equal to `email` (case-insensitive) blanked; returns [next, changed]. */
+    function blank(value, email) {
+        if (typeof value === 'string')
+            return value.trim().toLowerCase() === email ? ['', true] : [value, false];
+        if (Array.isArray(value)) {
+            let changed = false;
+            const next = value.map((item) => {
+                const [out, hit] = blank(item, email);
+                changed = changed || hit;
+                return out;
+            });
+            return [next, changed];
+        }
+        if (value && typeof value === 'object') {
+            let changed = false;
+            const next = {};
+            for (const [key, item] of Object.entries(value)) {
+                const [out, hit] = blank(item, email);
+                changed = changed || hit;
+                next[key] = out;
             }
-            catch { /* gone: nothing to add */ }
-            writeFileAtomic(file, out);
-            return { kept: kept.length, dropped, skipped: null };
+            return [next, changed];
+        }
+        return [value, false];
+    }
+
+    /**
+     * Erasure: blank `email` in the data of every event in the outbox (ids, types and times stay, so
+     * cursors keep their place). Runs under the dispatch lock, waiting up to `waitMs` for it. Returns
+     * { changed, skipped }.
+     */
+    async function eraseEmail(email, { waitMs = 10_000 } = {}) {
+        const target = String(email || '').trim().toLowerCase();
+        if (!target.includes('@'))
+            return { changed: 0, skipped: 'invalid' };
+        const until = Date.now() + waitMs;
+        for (;;) {
+            while (dispatching)
+                await dispatching.catch(() => { });
+            if (lock.tryAcquire())
+                break;
+            if (Date.now() >= until)
+                return { changed: 0, skipped: 'locked' };
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        try {
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+                const text = completeLines(readText());
+                let changed = 0;
+                const lines = text.split('\n').filter((line) => line.trim()).map((line) => {
+                    let evt;
+                    try {
+                        evt = JSON.parse(line);
+                    }
+                    catch {
+                        return line;
+                    }
+                    const [data, hit] = blank(evt?.data, target);
+                    if (!hit)
+                        return line;
+                    changed += 1;
+                    return JSON.stringify({ ...evt, data });
+                });
+                if (!changed)
+                    return { changed: 0, skipped: null };
+                if (outbox.rewrite(text, lines.map((line) => `${line}\n`).join('')))
+                    return { changed, skipped: null };
+            }
+            return { changed: 0, skipped: 'changed' };
         }
         finally {
             lock.release();
@@ -311,6 +419,7 @@ export function createEventBus({ dataPath, clock = () => Date.now(), log = conso
         subscribe,
         dispatch,
         compact,
+        eraseEmail,
         readEvents,
         readCursors,
         /** Promise of the running dispatch, or null. */
