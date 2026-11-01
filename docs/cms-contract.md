@@ -44,16 +44,18 @@ version 1 carry `since`.
 `test/fixtures/contract-v2-requests.json` has one row per name added after version 1:
 
 ```json
-{ "name": "cart.count", "kind": "slot", "since": "2.3.0", "requester": "binding" }
+{ "name": "cart.count", "kind": "slot", "since": "2.3.0", "requester": "binding", "implementedBy": "binding" }
 ```
 
 - `kind` is one of `pageKind`, `slot`, `schemaKey`, `attribute`, `command`, `region`, `whenValue`, `routeKey`,
   `funnelMode`, `shopMode`, `seoFeeler`, `publicEndpoint`, `adminEndpoint`. Endpoint rows also carry `method` and
   `path`, which must match the live row.
 - `since` is the release that ships the name. `requester` is the area that asked for it (for example `binding`,
-  `storefront`, `platform`, `email`, `seo`, `site-intelligence`); a failing check names it.
+  `storefront`, `platform`, `email`, `seo`, `site-intelligence`); `implementedBy` is the area whose runtime handles it.
+  A failing check names both.
 - Rows for a later release are **reserved**: they document what is coming and must not be live yet. The `search`
-  route key, for example, is reserved until its search page renderer ships.
+  route key, for example, is reserved until its search page renderer ships. A reserved row may name a family
+  (`reviews.*`); the release that ships it first adds a row for each name in it.
 
 The registry test checks, for the release the live lists describe (the package version, or the newest
 `CONTRACT_HISTORY` release when that is later):
@@ -64,12 +66,19 @@ The registry test checks, for the release the live lists describe (the package v
 4. the `CONTRACT_HISTORY` entry of each release lists exactly the rows of that release, by vocabulary (`added`) and by
    requester (`requesters`).
 
+`test/release-guard.test.js` checks that a name goes live only with its runtime. For the version in `package.json`,
+every live endpoint (a version 1 row, or one whose `since` is at or below that version) must be mounted on the site
+app, and every command and route key the registry has for that version must be handled by its runtime file
+(`server/commerce-runtime.js` for commands, `server/routes-map.js` for route keys). Rows of a later release are not
+checked, so the test fails exactly when the version is raised to a release whose runtime is not there yet. Its
+output lists what would still block the next release.
+
 ## How to add a name
 
 1. Add a row to `contract-v2-requests.json` with `since` set to the release that will ship the runtime for it.
 2. In the release that ships that runtime, append the name to the end of its live list in `server/capabilities.js`
    and add it to that release's `CONTRACT_HISTORY` entry (create the entry for a new release).
-3. Run `npm test`. The registry, append-only and runtime checks must pass.
+3. Run `npm test`. The registry, append-only, runtime and release guard checks must pass.
 
 Never edit or remove an existing row; a correction is a new row plus a note.
 
@@ -78,8 +87,9 @@ Never edit or remove an existing row; a correction is a new row plus a note.
 - `checkCmsSeedCompatibility(seed)` returns `{ ok, errors }` for a `cms.site.json`. Besides form destinations, schema
   keys, page kinds and slots it checks `contract.minCms` against the package version (a release candidate counts as its
   release), the seed and contract versions, route keys and alias targets, funnel steps and modes, the slots listed in
-  `pages[].binding` (`slots`, `stamped`, `injected`) and `setup.sections['shop.mode']`. The shape of `seo` is checked
-  where it is read.
+  `pages[].binding` (`slots`, `stamped`, `injected`) and `setup.sections['shop.mode']`. Page kinds are read as the
+  normalizer reads them: a version 1 seed may only use the version 1 kinds (`pageKindsForSeedVersion(1)`), because a
+  later kind in a version 1 seed is read as `other`. The shape of `seo` is checked where it is read.
 - `checkCmsHtmlCompatibility(htmlByPath)` parses each page with htmlparser2 and returns `{ ok, errors, warnings, files }`.
   Every attribute with a value list or pattern in `CMS_ATTRIBUTES` is checked: `data-cms-slot`, `data-cms-command`,
   `data-cms-region`, `data-cms-item`, each `|` part of `data-cms-when`, and the others that have a list. Script text and
@@ -99,14 +109,16 @@ theme strings are at most 120 characters and cannot leave their CSS declaration,
 characters, and routes cannot point into `/api` or `/admin`.
 
 `seedFileHash(buffer)` is the sha256 of the raw `cms.site.json` bytes with CRLF read as LF, as `sha256:<hex>`. It is
-never computed from a parsed seed, so keys one reader drops cannot change it. `GET /api/cms/health` reports it, and
-the site creator hashes the bytes it publishes the same way.
+never computed from a parsed seed, so keys one reader drops cannot change it. `GET /api/cms/health` reports it for
+the file the CMS loads (`readSiteSeedFile`: the first candidate that exists and reads as JSON, the same one
+`loadSiteSeed` uses), and the site creator hashes the bytes it publishes the same way.
 
 ## Site start and health
 
 `import { startSite } from '@damianhch/client-cms/site'` starts a client site the way the template `server.js` does
-(`CMS_HUB_URL`, `CMS_SITE_KEY`, `CMS_PUBLIC_PATH`, `CMS_SITE_SEED`, `PORT`, then `cms.config.json`) and listens on
-`0.0.0.0`. `legacyPrecedence: 'defined'` (the default) treats a set but empty `CMS_HUB_URL` as "no hub";
+(`CMS_HUB_URL`, `CMS_SITE_KEY`, `CMS_PUBLIC_PATH`, `CMS_SITE_SEED`, `CMS_DATA_PATH`, `PORT`, then `cms.config.json`)
+and listens on `0.0.0.0`. These come from the `env` option (default `process.env`); the CMS's other switches are read
+from `process.env`. `legacyPrecedence: 'defined'` (the default) treats a set but empty `CMS_HUB_URL` as "no hub";
 `'truthy'` lets it fall through to the file and then the default.
 
 `GET /api/cms/health` is public and sent with `Cache-Control: no-store`. Its body has only these keys: `ok`,
@@ -114,4 +126,7 @@ the site creator hashes the bytes it publishes the same way.
 sha256 of the site key), `seed` (`version`, `hash`, `generatedAt`, `publishTarget`), `shell`, `routes`, `hub`
 (`reachable`, `source`, `checkedAt`; the address itself is never shown), `shop` (`mode`, `testMode`, `testOrders`,
 `providersReady`), `ssr`, `data` and `uptimeSec`. The hub check is a plain `GET <hub>/api/health` without the site key,
-at most once every 5 minutes.
+at most once every 5 minutes and one at a time; the ready payment providers and the test order count are read in the
+same check, each step capped at 5 seconds. A request never waits for that check: it gets the last result while the
+next one runs in the background. Only the first request after a start waits, at most 0.8 seconds, and otherwise
+answers with `hub.checkedAt` null.
