@@ -155,7 +155,34 @@ async function startSignInCms(hubUrl, dataPath, host) {
 /** Concrete paths for every route (detail routes get sample ids). */
 async function routePaths() {
   const { ROUTES } = await import('../client/app/routes.js');
-  return ROUTES.filter((r) => !r.redirect).map((r) => ({ id: r.id, label: r.label, path: r.path.replace(':id', r.id.startsWith('blog') ? '1' : 'sample-1').replace('/*', '') }));
+  return ROUTES.filter((r) => !r.redirect).map((r) => ({ id: r.id, label: r.label, route: r, path: r.path.replace(':id', r.id.startsWith('blog') ? '1' : 'sample-1').replace('/*', '') }));
+}
+
+/**
+ * What the shell should show the owner, worked out the way the shell does: the feature tree from
+ * GET /api/cms/features, or (404) the hub flags in /config with the shop modules.
+ */
+async function expectedAccess(origin, token) {
+  const access = await import('../client/app/access.js');
+  const { shopModulesFrom } = await import('../client/shop-modules.js');
+  const auth = { headers: { Authorization: `Bearer ${token}` } };
+  const answer = await fetch(`${origin}/api/cms/features`, auth);
+  const tree = answer.ok ? access.featuresFromResponse(await answer.json().catch(() => null)) : null;
+  const config = await (await fetch(`${origin}/api/cms/config`)).json();
+  const settings = config?.features?.ecommerce ? await (await fetch(`${origin}/api/cms/shop/admin/settings`, auth)).json().catch(() => null) : null;
+  const features = tree || access.featuresFromLegacy(config, shopModulesFrom(settings?.modules));
+  const ctx = { rank: 'admin', effective: features.effective };
+  const navFor = (rank) => access.navGroups({ rank, effective: features.effective }).map((g) => NB[g.label]);
+  const flags = config?.features || {};
+  return {
+    status: answer.status,
+    tree: Boolean(tree),
+    flagsOn: ['users', 'general', 'ecommerce', 'blog', 'emailMarketing', 'analytics'].every((k) => flags[k] === true),
+    nav: navFor('admin'),
+    navFor,
+    firstFor: (rank) => access.firstPath({ rank, effective: features.effective }),
+    isOff: (route) => access.routeAccess(route, ctx) === 'off',
+  };
 }
 
 /** Runs in the page: visible text that shows a raw enum (snake_case) or a feature key. */
@@ -274,10 +301,19 @@ async function main() {
     check((await page.evaluate(() => document.documentElement.lang)) === 'nb', '<html lang="nb">');
     check(page.url().includes('/admin') && (await page.locator('text=Levert av Asoldi').count()) > 0, 'sidebar shows the "Levert av Asoldi" credit');
 
-    // Without the features endpoint the hub flags give the old tabs.
+    // The menu follows the feature tree, or without the features endpoint (404) the hub flags: the old tabs.
     const nav = (await page.locator('nav[aria-label="Hovedmeny"] > ul > li > a').allTextContents()).map((s) => s.trim());
-    const legacyGroups = ['nav.home', 'nav.orders', 'nav.products', 'nav.customers', 'nav.bookings', 'nav.content', 'nav.reviews', 'nav.marketing', 'nav.site', 'nav.analytics'].map((k) => NB[k]);
-    check(featureAnswers.includes(404) && JSON.stringify(nav) === JSON.stringify(legacyGroups), `features endpoint absent (404): legacy menu ${nav.join(', ')}`, `menu ${JSON.stringify(nav)} (features answered ${featureAnswers.join(',')})`);
+    const expected = await expectedAccess(`http://127.0.0.1:${PORT}`, await page.evaluate(() => localStorage.getItem('adminToken')));
+    if (expected.tree) {
+      check(featureAnswers.includes(200) && JSON.stringify(nav) === JSON.stringify(expected.nav), `feature tree (GET /api/cms/features): menu ${nav.join(', ')}`, `menu ${JSON.stringify(nav)}, expected ${JSON.stringify(expected.nav)}`);
+    }
+    else {
+      // With every legacy flag on (the shop preset) these are the old admin's tabs.
+      const legacyGroups = ['nav.home', 'nav.orders', 'nav.products', 'nav.customers', 'nav.bookings', 'nav.content', 'nav.reviews', 'nav.marketing', 'nav.site', 'nav.analytics'].map((k) => NB[k]);
+      const allFlags = expected.flagsOn;
+      const good = featureAnswers.includes(404) && expected.status === 404 && JSON.stringify(nav) === JSON.stringify(expected.nav) && (!allFlags || JSON.stringify(nav) === JSON.stringify(legacyGroups));
+      check(good, `features endpoint absent (404): legacy menu ${nav.join(', ')}`, `menu ${JSON.stringify(nav)}, expected ${JSON.stringify(allFlags ? legacyGroups : expected.nav)} (features answered ${featureAnswers.join(',')})`);
+    }
     check(!(await page.locator('text=/Social sync|Dashboard \\(soon\\)/').count()), 'no social sync or "Dashboard (soon)" placeholder');
 
     // Every route at both widths.
@@ -289,12 +325,14 @@ async function main() {
         const hash = new URL(p.url()).hash;
         const where = `${r.path} @${width}`;
         if (!hash.startsWith(`#${r.path}`)) fail(`${where}: redirected to ${hash}`);
-        if (await p.locator(`text=${NB['locked.title']}`).count()) fail(`${where}: shows "${NB['locked.title']}" with the full shop preset`);
+        const offShown = (await p.locator(`main h2:has-text("${NB['locked.title']}")`).count()) > 0;
+        if (offShown !== expected.isOff(r.route)) fail(`${where}: "${NB['locked.title']}" ${offShown ? 'shown' : 'missing'}`);
+        if (offShown && !(await p.locator('main span:has(svg) >> nth=0').count())) fail(`${where}: no lock badge`);
         if (await p.locator(`text=${NB['error.screenTitle']}`).count()) fail(`${where}: the panel failed to render`);
         const overflow = await p.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
         if (overflow.scroll > overflow.client) fail(`${where}: horizontal scroll ${overflow.scroll} > ${overflow.client}`);
         for (const hit of await p.evaluate(rawEnums)) fail(`${where}: raw value on screen: ${hit}`);
-        const templates = r.path.startsWith('/marketing/email/templates');
+        const templates = r.path.startsWith('/marketing/email/templates') && !expected.isOff(r.route);
         // The editor is large: on its own routes, wait until it has drawn (a busy machine can take a while).
         if (templates) await p.waitForSelector('.gjs-editor', { timeout: 60000 }).catch(() => {});
         const grapes = await p.evaluate(() => performance.getEntriesByType('resource').some((e) => /\/email-editor-[^/]+\.js$/.test(e.name)));
@@ -315,8 +353,9 @@ async function main() {
         check(userBox && userBox.x + userBox.width <= clientWidth, `390 px: the user menu sits inside the top bar (${Math.round(userBox?.x + userBox?.width)} <= ${clientWidth})`);
         await p.click('header button[aria-label="Åpne menyen"]');
         await p.waitForSelector('[role="dialog"] nav[aria-label="Hovedmeny"]');
-        await p.click(`[role="dialog"] a:has-text("${NB['nav.orders']}")`);
-        await p.waitForFunction(() => location.hash === '#/orders');
+        // The second menu entry (the first after Hjem) navigates away from #/home.
+        await p.locator('[role="dialog"] nav[aria-label="Hovedmeny"] > ul > li > a').nth(1).click();
+        await p.waitForFunction(() => location.hash !== '#/home');
         check(!(await p.locator('[role="dialog"]').count()), '390 px: the drawer menu navigates and closes');
         await context.close();
       }
@@ -324,7 +363,9 @@ async function main() {
 
     // (a) Deep links survive a reload and the back button.
     const deepLinks = [
-      ['/orders?tab=unfulfilled', NB['nav.ordersAll']], ['/settings/payments', NB['nav.settings']], ['/site/pages', null],
+      // An "Ikke aktivert" page carries the route's own title; the settings frame says "Innstillinger".
+      ['/orders?tab=unfulfilled', NB['nav.ordersAll']],
+      ['/settings/payments', expected.isOff(routes.find((r) => r.id === 'settings.payments').route) ? NB['settings.payments'] : NB['nav.settings']], ['/site/pages', null],
       ['/marketing/email/templates', null], ['/blog?tab=pending', null], ['/products/new', NB['nav.products']],
       ['/customers/sample-1', NB['nav.customers']], ['/reviews?tab=pending', NB['nav.reviews']], ['/bookings?view=week&date=2026-11-10', NB['nav.bookings']],
       ['/site?route=/', null],
@@ -353,8 +394,11 @@ async function main() {
     await page.waitForFunction(() => location.hash === '#/settings/payments', null, { timeout: 15000 }).catch(() => {});
     await settle(page);
     const returned = new URL(page.url());
-    const current = (await page.locator('nav[aria-label="Innstillinger"] a[aria-current="page"]').textContent().catch(() => '')).trim();
-    check(returned.hash === '#/settings/payments' && !returned.search.includes('payments') && current === NB['settings.payments'], 'payments return opens #/settings/payments (Betaling)', `payments return: ${returned.href} "${current}"`);
+    const paymentsOff = expected.isOff(routes.find((r) => r.id === 'settings.payments').route);
+    const current = paymentsOff
+      ? ((await page.locator(`main h2:has-text("${NB['locked.title']}")`).count()) ? NB['locked.title'] : '')
+      : (await page.locator('nav[aria-label="Innstillinger"] a[aria-current="page"]').textContent().catch(() => '')).trim();
+    check(returned.hash === '#/settings/payments' && !returned.search.includes('payments') && current === (paymentsOff ? NB['locked.title'] : NB['settings.payments']), `payments return opens #/settings/payments (${current})`, `payments return: ${returned.href} "${current}"`);
 
     // Language: switch to English, kept after a reload (saved on /admin/me), then back.
     await page.goto(`${base}/admin/#/home`);
@@ -366,31 +410,33 @@ async function main() {
     await page.reload();
     await settle(page);
     const englishNav = (await page.locator('nav[aria-label="Main menu"] > ul > li > a').allTextContents()).map((s) => s.trim());
-    check(englishNav.includes('Orders') && (await h1(page)) === 'Home' && (await page.evaluate(() => document.documentElement.lang)) === 'en', 'language switch to English is kept after a reload', `English: ${JSON.stringify(englishNav)} "${await h1(page)}"`);
+    check(englishNav[0] === 'Home' && (await h1(page)) === 'Home' && (await page.evaluate(() => document.documentElement.lang)) === 'en', 'language switch to English is kept after a reload', `English: ${JSON.stringify(englishNav)} "${await h1(page)}"`);
     writeFileSync(path.join(OUT, 'home-en-1440.png'), await page.screenshot({ fullPage: true }));
     await page.locator('aside button[aria-haspopup="menu"]').click();
     await page.click('[role="menuitem"]:has-text("Norsk")');
     await page.waitForFunction(() => document.documentElement.lang === 'nb');
     check((await h1(page)) === NB['nav.home'], 'and back to Norwegian');
 
-    // A writer: blog and media only; owner-only and staff routes send them to the blog.
+    // A writer: blog and media only; owner-only and staff routes send them to their landing (the blog when it is on).
+    const writerHome = `#${expected.firstFor('writer')}`;
     const ownerToken = await page.evaluate(() => localStorage.getItem('adminToken'));
     const made = await fetch(`http://127.0.0.1:${PORT}/api/cms/admin/users`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` }, body: JSON.stringify({ username: 'skribent', password: 'smoke-writer-2026', rank: 'writer' }) });
     const writerLogin = await (await fetch(`http://127.0.0.1:${PORT}/api/cms/admin/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'skribent', password: 'smoke-writer-2026' }) })).json();
     const writerContext = await contextFor(1440, { token: writerLogin.token });
     const writer = await writerContext.newPage();
     await writer.goto(`${base}/admin/#/settings/test`);
-    await writer.waitForFunction(() => location.hash === '#/blog', null, { timeout: 15000 }).catch(() => {});
+    await writer.waitForFunction((want) => location.hash === want, writerHome, { timeout: 15000 }).catch(() => {});
     await settle(writer);
     const writerNav = (await writer.locator('nav[aria-label="Hovedmeny"] a').allTextContents()).map((s) => s.trim());
     const writerSettings = await writer.locator(`a:has-text("${NB['nav.settings']}")`).count();
-    check(made.status === 201 && new URL(writer.url()).hash === '#/blog' && JSON.stringify(writerNav) === JSON.stringify([NB['nav.content'], NB['nav.site']]) && writerSettings === 0, `writer: owner-only #/settings/test goes to #/blog; menu ${writerNav.join(', ')}`, `writer: ${writer.url()} menu ${JSON.stringify(writerNav)} settings links ${writerSettings}`);
+    const writerExpected = expected.navFor('writer');
+    check(made.status === 201 && new URL(writer.url()).hash === writerHome && JSON.stringify(writerNav) === JSON.stringify(writerExpected) && writerSettings === 0 && writerNav.length <= 2, `writer: owner-only #/settings/test goes to ${writerHome}; menu ${writerNav.join(', ')}`, `writer: ${writer.url()} menu ${JSON.stringify(writerNav)} (expected ${JSON.stringify(writerExpected)}) settings links ${writerSettings}`);
     for (const blocked of ['/orders', '/settings/staff', '/site', '/home']) {
       await writer.goto(`${base}/admin/#${blocked}`);
-      await writer.waitForFunction(() => location.hash === '#/blog', null, { timeout: 10000 }).catch(() => {});
-      if (new URL(writer.url()).hash !== '#/blog') fail(`writer reached #${blocked}`);
+      await writer.waitForFunction((want) => location.hash === want, writerHome, { timeout: 10000 }).catch(() => {});
+      if (new URL(writer.url()).hash !== writerHome) fail(`writer reached #${blocked}`);
     }
-    ok('writer: orders, staff, editor and home all redirect to the blog');
+    ok(`writer: orders, staff, editor and home all redirect to ${writerHome}`);
     await writerContext.close();
 
     // (d) The Asoldi sign-in landing, on a CMS that checks the link with a (stand-in) hub.
