@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +16,9 @@ const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Planning words are built at run time, so this file holds none of them as text.
 const P = String.fromCharCode(87, 83);
 const taskId = `${P}6.51`;
-const FAKE_ANTHROPIC = 'sk-ant-api03-FAKEfakeFAKE1234567890abcdefTEST';
+// The fake key is built at run time as well: a copy of this repo inside another repo (a vendored
+// release) then holds no key-shaped text for that repo's own scan to refuse.
+const FAKE_ANTHROPIC = ['sk-ant-', 'api03-FAKEfakeFAKE1234567890abcdefTEST'].join('');
 
 const temps = [];
 function tempDir(prefix) {
@@ -106,6 +108,17 @@ test('the legacy sign-in fixture password passes by its hash; another value in t
   assert.deepEqual(other.map((f) => f.rule), ['secret-assignment']);
 });
 
+test("this test file holds no key-shaped text, and its '*' allowlist entry covers secrets only", () => {
+  const file = 'test/secret-scan.test.js';
+  const text = readFileSync(path.join(repoRoot, file), 'utf8');
+  // What a repo that copies a release of this one sees with its own (empty) allowlist: no secret.
+  const copied = lib.scanLines(`vendor/client-cms/${file}`, lib.splitLines(text), { allowlist: lib.normalizeAllowlist({}), profile: 'private' });
+  assert.deepEqual(copied.map(lib.formatFinding), []);
+  const allowlist = loadAllowlist(repoRoot);
+  assert.deepEqual(lib.scanLines(file, lib.splitLines(`// ${taskId}`), { allowlist }).map((f) => f.rule), ['plan-id'], 'planning words are never allowlisted here');
+  assert.deepEqual(lib.broadDataEntries(allowlist), [], 'client data is allowed by exact path or value only');
+});
+
 function copyTooling(dir, testScript) {
   mkdirSync(path.join(dir, 'scripts', 'security'), { recursive: true });
   mkdirSync(path.join(dir, '.githooks'), { recursive: true });
@@ -148,6 +161,15 @@ test('installed hooks refuse a staged task id, a staged fake key and a commit me
   assert.notEqual(message.status, 0, 'commit-msg must refuse a task id');
   assert.match(`${message.stdout}${message.stderr}`, /commit-message:1 {2}plan-id/);
   assert.equal(run('git', ['commit', '-q', '-m', 'Gate the release train']).status, 0);
+
+  // An allowlist that lets everything through is refused too, and so is the client data it would hide.
+  writeFileSync(path.join(dir, '.secret-scan-allowlist.json'), JSON.stringify({ entries: [{ path: '**', rule: '*', reason: 'everything' }] }));
+  writeFileSync(path.join(dir, 'contact.js'), "export const c = 'ola.nordmann@kunde-firma.no';\n");
+  run('git', ['add', '.secret-scan-allowlist.json', 'contact.js']);
+  const widened = run('git', ['commit', '-q', '-m', 'Allow everything']);
+  assert.notEqual(widened.status, 0, 'pre-commit must refuse a broader allowlist');
+  assert.match(`${widened.stdout}${widened.stderr}`, /\.secret-scan-allowlist\.json {2}path:allowlist-widened {2}\(new entry: rule \* on \*\*\)/);
+  assert.match(`${widened.stdout}${widened.stderr}`, /contact\.js:1 {2}email/);
 });
 
 test('pre-push refuses a planning word in a pushed merge message and a failing npm test, and lets a clean push through', { timeout: 180_000 }, () => {
@@ -232,4 +254,37 @@ test('--workspace and --redact work on a folder without git and print no values'
   const [folder] = readdirSync(backups);
   assert.equal(readFileSync(path.join(backups, folder, 'notes.txt.bak-redact'), 'utf8'), `key ${FAKE_ANTHROPIC}\n`);
   for (const out of [scan.out, dry.out, applied.out]) assert.equal(out.includes(FAKE_ANTHROPIC), false);
+});
+
+test('--workspace and --redact read UTF-16 text, list what they did not read and exit 3 when that is all; --allow-skipped accepts it', async () => {
+  const cwd = makeRepo();
+  const dir = tempDir('cms-scan-utf16-');
+  const env = NO_ENV(cwd);
+  writeFileSync(path.join(dir, 'ps-out.txt'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`key ${FAKE_ANTHROPIC}\r\n`, 'utf16le')]));
+  const found = await runScan(['--workspace', dir], { cwd, env });
+  assert.equal(found.code, 1, found.out);
+  assert.match(found.out, /^ps-out\.txt:1 {2}anthropic-key$/m);
+  const applied = await runScan(['--redact', dir, '--apply'], { cwd, env: { ...env, ASOLDI_REDACT_BACKUPS: tempDir('cms-scan-utf16-b-') } });
+  assert.equal(applied.code, 0, applied.out);
+  const after = readFileSync(path.join(dir, 'ps-out.txt'));
+  assert.deepEqual([...after.subarray(0, 2)], [0xff, 0xfe]);
+  assert.equal(after.subarray(2).toString('utf16le'), 'key <redacted:anthropic-key>\r\n');
+
+  writeFileSync(path.join(dir, 'blob.bin'), Buffer.concat([Buffer.from([0, 1, 0, 2]), Buffer.from(FAKE_ANTHROPIC)]));
+  const target = tempDir('cms-scan-link-target-');
+  writeFileSync(path.join(target, 'k.txt'), `key ${FAKE_ANTHROPIC}\n`);
+  let linked = true;
+  try {
+    symlinkSync(target, path.join(dir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  } catch {
+    linked = false;
+  }
+  const unread = await runScan(['--workspace', dir], { cwd, env });
+  assert.equal(unread.code, 3, unread.out);
+  assert.match(unread.out, /^blob\.bin {2}not scanned: binary/m);
+  if (linked) assert.match(unread.out, /^linked {2}not scanned: a symbolic link or junction/m);
+  assert.match(unread.out, /not proven clean/);
+  assert.equal((await runScan(['--workspace', dir, '--allow-skipped'], { cwd, env })).code, 0);
+  assert.equal((await runScan(['--redact', dir], { cwd, env })).code, 3);
+  for (const out of [found.out, applied.out, unread.out]) assert.equal(out.includes(FAKE_ANTHROPIC), false);
 });
