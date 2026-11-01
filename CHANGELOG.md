@@ -4,6 +4,12 @@
 
 - Website forms can bind a terms or privacy checkbox to the new `termsAccept` lead key: the lead records `termsAcceptedAt` and its marketing consent stays unchanged. Each bound form in `cms.site.json` may carry `consentEvidence` (the box, heading and button text the visitor saw). Existing seeds and forms work as before.
 - An inbox form whose field map names a consent or terms box keeps the answer as an extra field (`yes` or `no`) on the submission.
+- Hub config cache: the hub's site config is kept for 60 seconds and refreshed in the background, and the last good answer is saved, so a hub that is down never switches a site's features off. `dev-hub-config.json` is read only in local mode without a hub. See [docs/platform.md](docs/platform.md).
+- Event bus and scheduler: orders, checkouts, customers, forms, leads, reviews, bookings, stock and subscriptions emit events to a durable outbox with retrying subscribers. One scheduler runs timed work with catch-up after idle periods and a lock shared by all processes of a site; it sends the heartbeat at start and every 15 minutes and prunes backups daily.
+- Features: `GET /api/cms/features`, `GET /api/cms/features/public` and `PUT /api/cms/features` (owner; revision checked, Asoldi-managed keys locked). `GET /api/cms/config` adds the effective `featureTree`. On first start each site's toggles are written from its data; a site that existed before keeps new automatic email (welcome, win-back, checkout started) off.
+- Feature enforcement in log mode: every route is mapped to a feature, and requests a feature would block are counted per day for the hub. Responses do not change until the hub turns enforcement on for a site. Automatic local posts run only while `blog.autoPosts` is effective.
+- Settings spec: Asoldi's settings reach the CMS through one channel (the hub's `pendingSettings` or the site seed's `setup`), applied once per revision. Sections the owner changed in the admin are kept and reported as conflicts. Includes the `email` section (sender, reminder steps, notices, email toggles).
+- The heartbeat adds `effective`, `effectiveHash`, `featuresRev`, `clientFeaturesRev`, `featureBlocksDaily`, `settingsRevApplied` and `settingsConflicts`.
 
 ## 2.2.2 (2026-10-23)
 
