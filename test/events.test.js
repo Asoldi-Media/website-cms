@@ -232,19 +232,89 @@ test('events HTTP: shop, form and lead flows emit the 18 wired event types; a fa
   }
 });
 
-test('events HTTP: a durable subscriber that throws does not change the order flow', async () => {
-  await withShop(async ({ base, root, hub, admin }) => {
-    const { createEventBus: makeBus } = await import('../server/events.js');
-    // A second bus on the same folder stands in for a broken subscriber in the serving process.
-    const broken = makeBus({ dataPath: root, log: quiet });
-    broken.subscribe('broken', { durable: true, handle: () => { throw new Error('always'); } });
+test('events HTTP: a durable subscriber that throws in the serving process does not change the order flow', async () => {
+  const flow = async ({ base, hub, admin }) => {
     const coffee = await createProduct(base, admin, { name: 'Te', price: 99 });
     const v = browser(base);
-    await v.post('/cart/add', { product: coffee.id });
-    await v.post('/checkout', { provider: 'stripe', terms: '1', email: 'te@example.com' });
-    assert.equal((await payStripe(hub, v, 'cs_test_1')).status, 200);
-    await broken.dispatch();
-    assert.equal((await api(base, admin, 'GET', '/orders')).data.length, 1);
-    assert.ok(broken.readCursors().subscribers.broken.failing, 'the failure is kept for a retry');
+    const statuses = [];
+    statuses.push((await v.post('/cart/add', { product: coffee.id })).status);
+    statuses.push((await v.post('/checkout', { provider: 'stripe', terms: '1', email: 'te@example.com' })).status);
+    statuses.push((await payStripe(hub, v, 'cs_test_1')).status);
+    const orders = (await api(base, admin, 'GET', '/orders')).data;
+    return { statuses, orders: orders.map((o) => [o.paymentStatus, o.items?.length ?? null]) };
+  };
+  // The same flow without any durable subscriber (control).
+  let control;
+  await withShop(async (ctx) => {
+    control = await flow(ctx);
   });
+  await withShop(async (ctx) => {
+    const attempts = [];
+    // Subscribed on the bus of the router that serves the requests (dispatch wakes after each emit).
+    ctx.cms.events.subscribe('broken', { durable: true, handle: (evt) => { attempts.push(evt.id); throw new Error('always'); } });
+    const before = Date.now();
+    const result = await flow(ctx);
+    assert.deepEqual(result, control, 'the same answers and the same paid order as without the subscriber');
+    assert.equal(result.orders[0][0], 'paid');
+    for (let i = 0; i < 200 && !ctx.cms.events.readCursors().subscribers.broken?.failing; i += 1) await new Promise((r) => setTimeout(r, 25));
+    while (ctx.cms.events.running()) await ctx.cms.events.running();
+    const row = ctx.cms.events.readCursors().subscribers.broken;
+    assert.ok(row.failing, 'the failure is kept for a retry');
+    assert.equal(row.failing.attempts, 1);
+    assert.equal(row.failing.error, 'always');
+    const nextAt = Date.parse(row.failing.nextAt);
+    assert.ok(nextAt >= before + MINUTE - 1000, 'the first retry waits a minute');
+    assert.equal(new Set(attempts).size, 1, 'one failing event holds the queue; later events wait behind it');
+  });
+});
+
+test('events: compaction skips while this process dispatches, and the dispatch keeps its lock', async () => {
+  const root = tempData();
+  try {
+    const bus = createEventBus({ dataPath: root, log: quiet, autoDispatch: false, keepDays: 0 });
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    bus.subscribe('slow', { durable: true, handle: () => gate });
+    bus.emit('order.created', { orderId: 'o1' });
+    const running = bus.dispatch();
+    await new Promise((r) => setImmediate(r));
+    const lockFile = path.join(root, 'cms', 'private', 'state', 'events-dispatch.lock');
+    assert.ok(readFileSync(lockFile, 'utf8').includes('"token"'), 'the dispatch holds the lock');
+    assert.deepEqual(bus.compact(), { kept: 0, dropped: 0, skipped: 'dispatching' });
+    assert.ok(readFileSync(lockFile, 'utf8').includes('"token"'), 'still held after the compaction call');
+    release();
+    const stats = await running;
+    assert.equal(stats.delivered, 1);
+    assert.equal(bus.compact().skipped, null, 'after the dispatch the compaction runs');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('file lock: holds nest, so an inner release keeps the outer hold; a waiting acquire gives up after its time', async () => {
+  const { acquireWaiting, createFileLock } = await import('../server/file-lock.js');
+  const root = tempData();
+  try {
+    const file = path.join(root, 'x.lock');
+    // Two holders that see each other as running processes on this host.
+    const mine = createFileLock(file, { alive: () => true });
+    const other = createFileLock(file, { pid: 9_999_991, alive: () => true });
+    assert.equal(mine.tryAcquire(), true);
+    assert.equal(mine.tryAcquire(), true, 'the holder takes it again');
+    assert.equal(mine.holds, 2);
+    mine.release();
+    assert.equal(mine.held, true, 'the outer hold stays');
+    assert.equal(other.tryAcquire(), false, 'another process still cannot take it');
+    mine.release();
+    assert.equal(mine.held, false);
+    assert.equal(other.tryAcquire(), true, 'released for real after the last hold');
+    const started = Date.now();
+    assert.equal(acquireWaiting(mine, { waitMs: 120, stepMs: 20 }), false);
+    assert.ok(Date.now() - started >= 100, 'it waited before giving up');
+    other.release();
+    assert.equal(acquireWaiting(mine, { waitMs: 120 }), true);
+    mine.release();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -95,19 +95,24 @@ function readState(dataPath) {
 /**
  * Scheduler for one site. Options: dataPath, clock, log, tickMs, pokeGapMs (an idle gap after
  * which a request triggers a catch-up tick), lockStaleMs and lock (file-lock options: pid, host,
- * alive; tests simulate two processes with them), every/cancel (timer functions, for tests).
+ * alive; tests simulate two processes with them), every/cancel and later/cancelLater (timer
+ * functions, for tests).
  */
-export function createScheduler({ dataPath, clock = () => Date.now(), log = console, tickMs = SCHEDULER_TICK_MS, pokeGapMs = SCHEDULER_TICK_MS, lockStaleMs = 2 * 60 * 1000, lock: lockOptions = {}, every = setInterval, cancel = clearInterval } = {}) {
+export function createScheduler({ dataPath, clock = () => Date.now(), log = console, tickMs = SCHEDULER_TICK_MS, pokeGapMs = SCHEDULER_TICK_MS, lockStaleMs = 2 * 60 * 1000, lock: lockOptions = {}, every = setInterval, cancel = clearInterval, later = setTimeout, cancelLater = clearTimeout } = {}) {
     const jobs = new Map();
     const lock = createFileLock(schedulerLockPath(dataPath), { staleMs: lockStaleMs, clock, ...lockOptions });
     let timer = null;
+    let bootTimer = null;
     let ticking = null;
     let lastTickAt = null;
     let booted = false;
     const bootRan = new Set();
 
-    /** Add a job. `spec` is { id, everyMs } or { id, at: 'HH:MM', tz }. */
-    function register(spec, run, { catchUp = true, catchUpWindowHours = 24, atBoot = false } = {}) {
+    /**
+     * Add a job. `spec` is { id, everyMs } or { id, at: 'HH:MM', tz }. `when()` (optional) is asked
+     * before each run: while it returns false the job is not due and nothing is written for it.
+     */
+    function register(spec, run, { catchUp = true, catchUpWindowHours = 24, atBoot = false, when = null } = {}) {
         const id = String(spec?.id || '').trim();
         if (!id || typeof run !== 'function')
             throw new Error('A job needs an id and a run function.');
@@ -125,8 +130,21 @@ export function createScheduler({ dataPath, clock = () => Date.now(), log = cons
             tz: spec.tz || 'Europe/Oslo',
             windowMs: catchUp ? Math.max(1, Number(catchUpWindowHours) || 24) * HOUR_MS : 2 * tickMs,
             atBoot: atBoot === true,
+            when: typeof when === 'function' ? when : null,
             run,
         });
+    }
+
+    function wanted(job) {
+        if (!job.when)
+            return true;
+        try {
+            return job.when() !== false;
+        }
+        catch (error) {
+            log.warn?.(`[cms] Scheduled job ${job.id} could not tell whether it has work: ${error?.message || error}`);
+            return false;
+        }
     }
 
     function isDue(job, row, now, boot) {
@@ -153,6 +171,8 @@ export function createScheduler({ dataPath, clock = () => Date.now(), log = cons
             const failed = [];
             try {
                 for (const job of jobs.values()) {
+                    if (!wanted(job))
+                        continue;
                     const state = readState(dataPath);
                     const row = state.jobs[job.id] || {};
                     if (!isDue(job, row, clock(), boot))
@@ -210,17 +230,24 @@ export function createScheduler({ dataPath, clock = () => Date.now(), log = cons
         timer?.unref?.();
         if (!booted) {
             booted = true;
-            const boot = setTimeout(() => {
+            bootTimer = later(() => {
+                bootTimer = null;
                 void bootTick().catch((error) => log.warn?.(`[cms] Scheduler boot tick failed: ${error?.message || error}`));
             }, Math.max(0, Number(bootDelayMs) || 0));
-            boot.unref?.();
+            bootTimer?.unref?.();
         }
     }
 
+    /** Stop the minute timer and a boot tick that has not run yet (a later start() schedules it again). */
     function stop() {
         if (timer)
             cancel(timer);
         timer = null;
+        if (bootTimer) {
+            cancelLater(bootTimer);
+            bootTimer = null;
+            booted = false;
+        }
     }
 
     /**

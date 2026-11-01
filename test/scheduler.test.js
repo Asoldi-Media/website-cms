@@ -263,3 +263,127 @@ test('scheduler HTTP: without requests the first hub call waits for the boot del
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('scheduler: stop() before the boot delay cancels the boot tick; a later start() schedules it again', async () => {
+  const root = tempData();
+  try {
+    const timers = [];
+    const later = (fn, ms) => {
+      const t = { fn, ms, cancelled: false, unref() {} };
+      timers.push(t);
+      return t;
+    };
+    const cancelLater = (t) => { t.cancelled = true; };
+    const scheduler = createScheduler({ dataPath: root, log: quiet, every: () => ({ unref() {} }), cancel: () => {}, later, cancelLater });
+    const runs = [];
+    scheduler.register({ id: 'beat', everyMs: 15 * MINUTE }, () => runs.push('beat'), { atBoot: true });
+    scheduler.start({ bootDelayMs: 10_000 });
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].ms, 10_000);
+    scheduler.stop();
+    assert.equal(timers[0].cancelled, true, 'the boot timer is cleared');
+    assert.equal(existsSync(path.join(root, 'cms')), false, 'nothing is written after stop');
+    scheduler.start({ bootDelayMs: 10 });
+    assert.equal(timers.length, 2, 'a new start schedules the boot tick again');
+    timers[1].fn();
+    while (scheduler.running()) await scheduler.running();
+    await new Promise((r) => setImmediate(r));
+    while (scheduler.running()) await scheduler.running();
+    assert.deepEqual(runs, ['beat']);
+    scheduler.stop();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('scheduler: a job whose when() says false is not run and nothing is written for it', async () => {
+  const root = tempData();
+  const clock = { now: Date.parse('2026-11-01T10:00:00Z') };
+  try {
+    let work = false;
+    const runs = [];
+    const [s] = processes(root, clock, 1);
+    s.register({ id: 'deliver', everyMs: MINUTE }, () => runs.push('deliver'), { when: () => work });
+    await s.tick();
+    clock.now += 5 * MINUTE;
+    await s.tick();
+    assert.deepEqual(runs, []);
+    assert.equal(s.state().jobs.deliver, undefined, 'no state row while there is no work');
+    work = true;
+    clock.now += MINUTE;
+    await s.tick();
+    assert.deepEqual(runs, ['deliver']);
+    assert.ok(s.state().jobs.deliver.lastRunAt);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('scheduler HTTP: event delivery runs only while a durable subscriber exists', async () => {
+  const savedEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'test';
+  const { default: createCmsRoutes } = await import('../server/routes.js');
+  const root = tempData();
+  const app = express();
+  app.use(express.json());
+  const router = createCmsRoutes({ dataPath: root, siteKey: 'deliver-site', adminSecret: 'test-secret', hubEnroll: false, bootDelayMs: 60_000 });
+  app.use('/api/cms', router);
+  const server = await listen(app);
+  const base = `http://127.0.0.1:${server.address().port}/api/cms`;
+  const tick = (now) => fetch(`${base}/_test/tick`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ now }) }).then((r) => r.json());
+  try {
+    const start = Date.now();
+    const iso = (offsetMin) => new Date(start + offsetMin * MINUTE).toISOString();
+    assert.equal((await tick(iso(1))).ran.includes('events.dispatch'), false);
+    assert.equal((await tick(iso(3))).ran.includes('events.dispatch'), false);
+    assert.equal(router.cms.scheduler.state().jobs['events.dispatch'], undefined, 'no state writes for a no-op delivery');
+    router.cms.events.subscribe('mailer', { durable: true, handle: () => {} });
+    assert.equal((await tick(iso(5))).ran.includes('events.dispatch'), true);
+  } finally {
+    router.cms.scheduler.stop();
+    await new Promise((r) => server.close(r));
+    rmSync(root, { recursive: true, force: true });
+    if (savedEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = savedEnv;
+  }
+});
+
+test('scheduler HTTP: the test tick route refuses a caller that is not a direct loopback connection, whatever its Host (negative control)', async () => {
+  const savedEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'test';
+  const { default: createCmsRoutes } = await import('../server/routes.js');
+  const root = tempData();
+  const app = express();
+  app.use(express.json());
+  const router = createCmsRoutes({ dataPath: root, siteKey: 'tick-guard', adminSecret: 'test-secret', hubEnroll: false, bootDelayMs: 60_000 });
+  app.use('/api/cms', router);
+  const http = await import('node:http');
+  // The same app, but every connection looks like it comes from a public address.
+  const remote = http.createServer((req, res) => {
+    Object.defineProperty(req.socket, 'remoteAddress', { value: '203.0.113.7', configurable: true });
+    app(req, res);
+  });
+  await new Promise((r) => remote.listen(0, '127.0.0.1', r));
+  const local = await listen(app);
+  const post = (port, headers = {}) => fetch(`http://127.0.0.1:${port}/api/cms/_test/tick`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ now: '2099-01-01T00:00:00Z' }) });
+  try {
+    const fromPublic = await post(remote.address().port, { Host: '127.0.0.1' });
+    assert.equal(fromPublic.status, 404, 'a public address with a local Host is refused');
+    const viaProxy = await post(local.address().port, { 'X-Forwarded-For': '203.0.113.7' });
+    assert.equal(viaProxy.status, 404, 'a request through a proxy is refused');
+    await router.cms.scheduler.running();
+    const ranAt = Object.values(router.cms.scheduler.state().jobs).map((row) => row.lastRunAt);
+    assert.ok(ranAt.every((at) => !String(at).startsWith('2099')), 'the clock was not moved for them');
+    const direct = await post(local.address().port);
+    assert.equal(direct.status, 200, 'a direct loopback call works');
+    assert.equal((await direct.json()).now, '2099-01-01T00:00:00.000Z');
+  } finally {
+    router.cms.scheduler.stop();
+    remote.closeAllConnections();
+    await new Promise((r) => remote.close(r));
+    await new Promise((r) => local.close(r));
+    rmSync(root, { recursive: true, force: true });
+    if (savedEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = savedEnv;
+  }
+});

@@ -260,8 +260,14 @@ export function createEventBus({ dataPath, clock = () => Date.now(), log = conso
         return dispatching;
     }
 
-    /** Drop old events (see the top of this file). Returns { kept, dropped, skipped }. */
+    /**
+     * Drop old events (see the top of this file). Returns { kept, dropped, skipped }. While this
+     * process dispatches it skips ('dispatching'): the dispatch holds the lock and its cursors are
+     * not written yet. The daily job waits for a running dispatch first.
+     */
     function compact() {
+        if (dispatching)
+            return { kept: 0, dropped: 0, skipped: 'dispatching' };
         if (!lock.tryAcquire())
             return { kept: 0, dropped: 0, skipped: 'locked' };
         try {
@@ -309,5 +315,7 @@ export function createEventBus({ dataPath, clock = () => Date.now(), log = conso
         readCursors,
         /** Promise of the running dispatch, or null. */
         running: () => dispatching,
+        /** Whether a durable subscriber is registered in this process (the dispatch job runs only then). */
+        hasDurable: () => [...subscribers.values()].some((s) => s.durable),
     };
 }

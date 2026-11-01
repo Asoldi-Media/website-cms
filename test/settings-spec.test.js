@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { changedShopSections, createSeedSetupSource, createSettingsSpec, createSiteSettings, registerBuiltInSections, settingsSpecPath, siteSettingsPath } from '../server/settings-spec.js';
 import { createShopDb } from '../server/shop/db.js';
 import { featureRegistry } from '../server/features.js';
@@ -182,4 +184,79 @@ test('settings spec HTTP: the seed setup applies at boot, and its legacy flags s
     await cms.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('settings spec: a spec from one process waits for an owner save and its stamp in another, so the owner value stays', async () => {
+  const root = tempData();
+  try {
+    const { spec, shopDb } = setup(root);
+    spec.applySpec({ rev: 1, sections: { 'shop.shipping': zones(79) } }, { source: 'hub' });
+    const child = spawn(process.execPath, [fileURLToPath(new URL('./_settings-lock-child.js', import.meta.url)), root, '800'], { stdio: 'ignore' });
+    const exited = new Promise((r) => child.on('exit', r));
+    try {
+      const marker = path.join(root, 'child-holds-lock');
+      for (let i = 0; i < 400 && !existsSync(marker); i += 1) await new Promise((r) => setTimeout(r, 25));
+      assert.ok(existsSync(marker), 'the other process holds the lock');
+      const result = createSettingsSpec({ dataPath: root, registry: featureRegistry(), log: quiet, lockWaitMs: 15_000 });
+      registerBuiltInSections(result, { shopDb, siteSettings: createSiteSettings(root) });
+      const applied = result.applySpec({ rev: 2, sections: { 'shop.shipping': zones(99) } }, { source: 'hub' });
+      assert.deepEqual(applied.conflicts, ['shop.shipping'], 'the stamp written under the lock is seen');
+      assert.equal(shopDb.getSettings().shipping.zones[0].methods[0].price, 55, "the owner's shipping is kept");
+      assert.ok(spec.readState().editedAt['shop.shipping']);
+    } finally {
+      await exited;
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('settings spec: without the lock (busy too long) a write keeps the stamps another process wrote meanwhile', async () => {
+  const { createFileLock } = await import('../server/file-lock.js');
+  const { settingsSpecLockPath } = await import('../server/settings-spec.js');
+  const root = tempData();
+  try {
+    // A live holder that never lets go.
+    mkdirSync(path.dirname(settingsSpecLockPath(root)), { recursive: true });
+    const stuck = createFileLock(settingsSpecLockPath(root), { pid: 9_999_992, alive: () => true });
+    assert.equal(stuck.tryAcquire(), true);
+    const other = createSettingsSpec({ dataPath: root, registry: featureRegistry(), log: quiet, lockWaitMs: 0, lock: { alive: () => true } });
+    const spec = createSettingsSpec({ dataPath: root, registry: featureRegistry(), log: quiet, lockWaitMs: 0, lock: { alive: () => true } });
+    registerBuiltInSections(spec, { shopDb: createShopDb(root), siteSettings: createSiteSettings(root) });
+    // While this spec applies, the other process stamps an owner edit.
+    spec.registerSection('general', { apply: () => other.stampEdited('social') });
+    const result = spec.applySpec({ rev: 1, sections: { general: { siteName: 'Eksempel', currency: 'NOK' } } }, { source: 'seed' });
+    assert.deepEqual(result.applied, ['general']);
+    const state = spec.readState();
+    assert.ok(state.editedAt.social, 'the stamp written meanwhile is kept');
+    assert.equal(state.appliedRev, 1);
+    stuck.release();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('settings spec HTTP: the shop settings save and its stamp run inside one hold of the settings lock', async () => {
+  await withShop(async ({ base, admin, cms }) => {
+    const calls = [];
+    let inside = false;
+    const locked = cms.settingsSpec.locked;
+    const stamp = cms.settingsSpec.stampEdited;
+    cms.settingsSpec.locked = (fn) => locked(() => {
+      inside = true;
+      try {
+        return fn();
+      } finally {
+        inside = false;
+      }
+    });
+    cms.settingsSpec.stampEdited = (section, options) => {
+      calls.push({ section, inside });
+      return stamp(section, options);
+    };
+    const res = await api(base, admin, 'PUT', '/shop/admin/settings', { shipping: zones(65) });
+    assert.equal(res.status, 200);
+    assert.deepEqual(calls, [{ section: ['shop.shipping'], inside: true }]);
+    assert.ok(cms.settingsSpec.readState().editedAt['shop.shipping']);
+  });
 });

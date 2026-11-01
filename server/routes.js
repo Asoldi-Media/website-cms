@@ -609,9 +609,13 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.status(result.status).json(result.body);
     });
     if (testMode) {
-        // Tests only (NODE_ENV=test, local Host): move the clock to `now` and run the scheduler once.
+        // Tests only (NODE_ENV=test, a direct loopback connection with a local Host): move the clock to `now` and run
+        // the scheduler once. The Host header alone is the caller's to write, so the socket address decides, and a
+        // request through a proxy (X-Forwarded-For) is refused.
         router.post('/_test/tick', async (req, res) => {
-            if (!isLoopbackOrPrivateHostname(hostnameFromHostHeader(req.get('host') || ''))) {
+            const socket = String(req.socket?.remoteAddress || '').replace(/^::ffff:/i, '');
+            const loopback = (socket === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(socket)) && !req.get('x-forwarded-for');
+            if (!loopback || !isLoopbackOrPrivateHostname(hostnameFromHostHeader(req.get('host') || ''))) {
                 res.status(404).json({ message: 'Not found' });
                 return;
             }
@@ -1487,8 +1491,10 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         privateDir,
         // A section the owner saves is never overwritten by a later settings spec (unless it forces it).
         onSettingsSaved: (before, after, patch) => settingsSpec.stampEdited(changedShopSections(before, after, patch)),
+        settingsLock: (fn) => settingsSpec.locked(fn),
     });
-    // Timed work (scheduler.js): heartbeat, backup prune, event delivery and compaction, the seed's settings, local posts.
+    // Timed work (scheduler.js): heartbeat, backup prune, event delivery and compaction, the block log, the seed's
+    // settings, local posts.
     scheduler.register({ id: 'heartbeat', everyMs: HEARTBEAT_EVERY_MS }, () => sendHeartbeat(), { atBoot: true });
     scheduler.register({ id: 'backups.prune', everyMs: 24 * 60 * 60 * 1000 }, ({ now }) => {
         pruneBackupsUnderLock(resolvedDataPath, { now });

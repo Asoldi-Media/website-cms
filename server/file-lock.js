@@ -7,6 +7,13 @@
  * this host. A holder keeps it fresh with refresh() and gives it back with release(); both act
  * only while the file is still this holder's (compared by token), never on a lock another
  * process took over meanwhile.
+ *
+ * Holds nest: a tryAcquire() by the holder itself (for example a job that runs while a dispatch of
+ * the same process holds the lock) counts one more hold, and the file is removed only when the
+ * last hold is released, so an inner release never drops the outer hold.
+ *
+ * acquireWaiting(lock, { waitMs }) tries for up to waitMs, sleeping between tries (synchronous; for
+ * short critical sections such as one settings write).
  */
 import { closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'fs';
 import { randomBytes } from 'crypto';
@@ -63,6 +70,7 @@ function removeIfSame(path, seenText) {
 export function createFileLock(path, { staleMs = 2 * 60 * 1000, clock = () => Date.now(), pid = process.pid, host = hostname(), alive = processAlive } = {}) {
     const token = randomBytes(9).toString('hex');
     let held = null;
+    let holds = 0;
 
     function body() {
         return JSON.stringify({ pid, host, token, at: new Date(clock()).toISOString() });
@@ -97,6 +105,7 @@ export function createFileLock(path, { staleMs = 2 * 60 * 1000, clock = () => Da
                     closeSync(fd);
                 }
                 held = mine;
+                holds = 1;
                 return true;
             }
             catch (error) {
@@ -118,6 +127,7 @@ export function createFileLock(path, { staleMs = 2 * 60 * 1000, clock = () => Da
             }
             catch { /* unreadable */ }
             if (info?.token === token) {
+                holds = held ? holds + 1 : 1;
                 held = text;
                 refresh();
                 return true;
@@ -150,6 +160,11 @@ export function createFileLock(path, { staleMs = 2 * 60 * 1000, clock = () => Da
     function release() {
         if (!held)
             return;
+        if (holds > 1 && stillOurs()) {
+            holds -= 1;
+            return;
+        }
+        holds = 0;
         let text = null;
         try {
             text = readFileSync(path, 'utf8');
@@ -169,5 +184,19 @@ export function createFileLock(path, { staleMs = 2 * 60 * 1000, clock = () => Da
         }
     }
 
-    return { tryAcquire, refresh, release, holder, token, get held() { return Boolean(held); } };
+    return { tryAcquire, refresh, release, holder, token, get held() { return Boolean(held); }, get holds() { return held ? holds : 0; } };
+}
+
+const sleeper = new Int32Array(new SharedArrayBuffer(4));
+
+/** tryAcquire() until it succeeds or `waitMs` passed, sleeping `stepMs` between tries. Returns true when held. */
+export function acquireWaiting(lock, { waitMs = 3000, stepMs = 20 } = {}) {
+    const until = Date.now() + Math.max(0, Number(waitMs) || 0);
+    for (;;) {
+        if (lock.tryAcquire())
+            return true;
+        if (Date.now() >= until)
+            return false;
+        Atomics.wait(sleeper, 0, 0, stepMs);
+    }
 }

@@ -29,9 +29,10 @@ const PRIVATE_EXT = new Set(['.pdf', '.zip', '.epub', '.mp3', '.wav', '.mp4', '.
 
 /**
  * Shop admin API under /shop/*. Money-moving and settings routes need the owner.
- * `onSettingsSaved(before, after, patch, req)` is told after each shop settings save.
+ * `onSettingsSaved(before, after, patch, req)` is told after each shop settings save; `settingsLock(fn)`
+ * runs the save and that call together (the settings spec lock, so no spec lands in between).
  */
-export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privateDir, onSettingsSaved = null }) {
+export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privateDir, onSettingsSaved = null, settingsLock = (fn) => fn() }) {
   const { store, db, giftcards } = shop;
   const bus = shop.events || { emit: () => null };
   const actor = (req) => req.actor?.username || req.actor?.name || 'admin';
@@ -71,13 +72,16 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
 
   router.get('/shop/admin/settings', adminAuth, (_req, res) => res.json(db.getSettings()));
   router.put('/shop/admin/settings', ownerAuth, (req, res) => {
-    const before = db.getSettings();
-    const saved = db.saveSettings(req.body || {});
-    try {
-      onSettingsSaved?.(before, saved, req.body || {}, req);
-    } catch (err) {
-      console.warn(`[cms] Shop settings save hook failed: ${err?.message || err}`);
-    }
+    const saved = settingsLock(() => {
+      const before = db.getSettings();
+      const after = db.saveSettings(req.body || {});
+      try {
+        onSettingsSaved?.(before, after, req.body || {}, req);
+      } catch (err) {
+        console.warn(`[cms] Shop settings save hook failed: ${err?.message || err}`);
+      }
+      return after;
+    });
     db.audit({ action: 'settings', by: actor(req), sections: Object.keys(req.body || {}) });
     res.json(saved);
   });

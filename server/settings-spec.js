@@ -15,18 +15,32 @@
  *   { appliedRev, appliedSource, appliedAt, editedAt: { section: iso }, conflicts: [], rejected: [], history: [<=20] }
  * The heartbeat reports appliedRev and the conflicts; the hub stops sending pendingSettings once
  * the applied revision has caught up.
+ *
+ * Processes that serve the same site share a lock file (settings-spec.lock next to the state):
+ * applySpec, stampEdited and locked(fn) (an admin save together with its stamp) run one at a
+ * time, so a spec never writes a section between an owner's save and its stamp, and no write
+ * drops another process's stamp. When the lock stays busy for a few seconds the work goes on
+ * without it, and the edit map is merged with the file just before each write.
  */
 import { existsSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
 import { writeJsonAtomic } from './atomic-write.js';
+import { acquireWaiting, createFileLock } from './file-lock.js';
 import { isSectionName, validateSection } from './settings-spec-schema.js';
 import { NO_EVENTS } from './events.js';
 
 const HISTORY_MAX = 20;
+const LOCK_STALE_MS = 30_000;
+const LOCK_WAIT_MS = 3000;
 
 /** {dataPath}/cms/private/state/settings-spec.json */
 export function settingsSpecPath(dataPath) {
     return join(String(dataPath || ''), 'cms', 'private', 'state', 'settings-spec.json');
+}
+
+/** {dataPath}/cms/private/state/settings-spec.lock */
+export function settingsSpecLockPath(dataPath) {
+    return join(String(dataPath || ''), 'cms', 'private', 'state', 'settings-spec.lock');
 }
 
 /** {dataPath}/cms/site-settings.json: sections that have no store of their own yet. */
@@ -75,10 +89,50 @@ export function changedShopSections(before, after, patch) {
     return out;
 }
 
-/** Settings spec state and applier for one site. `registry` validates email feature toggles. */
-export function createSettingsSpec({ dataPath, clock = () => Date.now(), log = console, events = NO_EVENTS, registry = null } = {}) {
+/**
+ * Settings spec state and applier for one site. `registry` validates email feature toggles; `lock`
+ * passes file-lock options (tests simulate a second process with them) and `lockWaitMs` how long
+ * to wait for a busy lock.
+ */
+export function createSettingsSpec({ dataPath, clock = () => Date.now(), log = console, events = NO_EVENTS, registry = null, lock: lockOptions = {}, lockWaitMs = LOCK_WAIT_MS } = {}) {
     const file = settingsSpecPath(dataPath);
     const handlers = new Map();
+    const lock = createFileLock(settingsSpecLockPath(dataPath), { staleMs: LOCK_STALE_MS, ...lockOptions });
+    let warnedBusy = false;
+
+    /** Run fn while this process holds the settings lock (nested calls share the hold). */
+    function locked(fn) {
+        let held = false;
+        try {
+            held = acquireWaiting(lock, { waitMs: lockWaitMs });
+        }
+        catch (error) {
+            log.warn?.(`[cms] The settings lock could not be taken (${error?.code || 'error'}).`);
+        }
+        if (!held && !warnedBusy) {
+            warnedBusy = true;
+            log.warn?.('[cms] The settings lock stayed busy; going on without it (the edit map is merged before each write).');
+        }
+        try {
+            return fn();
+        }
+        finally {
+            if (held)
+                lock.release();
+        }
+    }
+
+    /** Stamps another process wrote after `state` was read are kept (only keys this write removed stay removed). */
+    function mergeEdited(state, removed) {
+        const fresh = readState();
+        for (const [name, at] of Object.entries(fresh.editedAt)) {
+            if (removed.has(name))
+                continue;
+            if (!state.editedAt[name] || String(at) > String(state.editedAt[name]))
+                state.editedAt[name] = at;
+        }
+        return state;
+    }
 
     function readState() {
         const raw = readJson(file, {}) || {};
@@ -111,11 +165,13 @@ export function createSettingsSpec({ dataPath, clock = () => Date.now(), log = c
         const names = (Array.isArray(section) ? section : [section]).map((name) => String(name || '').trim()).filter(Boolean);
         if (!names.length)
             return;
-        const state = readState();
-        const iso = new Date(at).toISOString();
-        for (const name of names)
-            state.editedAt[name] = iso;
-        writeState(state);
+        locked(() => {
+            const state = readState();
+            const iso = new Date(at).toISOString();
+            for (const name of names)
+                state.editedAt[name] = iso;
+            writeState(state);
+        });
     }
 
     /**
@@ -124,10 +180,14 @@ export function createSettingsSpec({ dataPath, clock = () => Date.now(), log = c
      * Invalid sections are left out (and reported); the revision still counts as applied, so
      * the rest of it is not sent again.
      */
-    function applySpec(spec, { source = 'hub', context = {} } = {}) {
+    function applySpec(spec, options = {}) {
         const rev = Number(spec?.rev);
         if (!Number.isInteger(rev) || rev <= 0)
             return { status: 'invalid', rev: spec?.rev ?? null, errors: [{ path: 'rev', message: 'Must be a whole number above 0' }] };
+        return locked(() => applyUnderLock(spec, rev, options));
+    }
+
+    function applyUnderLock(spec, rev, { source = 'hub', context = {} } = {}) {
         const state = readState();
         if (rev <= state.appliedRev)
             return { status: 'noop', rev, appliedRev: state.appliedRev, source };
@@ -179,6 +239,7 @@ export function createSettingsSpec({ dataPath, clock = () => Date.now(), log = c
             }
         }
         const at = new Date(clock()).toISOString();
+        mergeEdited(state, new Set(forced));
         state.appliedRev = rev;
         state.appliedSource = source;
         state.appliedAt = at;
@@ -198,7 +259,7 @@ export function createSettingsSpec({ dataPath, clock = () => Date.now(), log = c
         return { settingsRevApplied: state.appliedRev, settingsConflicts: [...state.conflicts] };
     }
 
-    return { registerSection, stampEdited, applySpec, readState, report, sections: () => [...handlers.keys()] };
+    return { registerSection, stampEdited, applySpec, locked, readState, report, sections: () => [...handlers.keys()] };
 }
 
 /** Site-settings store for the sections without a store of their own. */

@@ -126,14 +126,16 @@ export async function withShop(fn, { seed, siteConfig = null } = {}) {
   const hubUrl = `http://127.0.0.1:${hubServer.address().port}`;
   const app = express();
   app.use(express.json());
-  app.use('/api/cms', createCmsRoutes({ dataPath: root, hubUrl, siteKey: SITE_KEY, adminSecret: 'test-secret' }));
+  const router = createCmsRoutes({ dataPath: root, hubUrl, siteKey: SITE_KEY, adminSecret: 'test-secret' });
+  app.use('/api/cms', router);
   const server = await listen(app);
   const origin = `http://127.0.0.1:${server.address().port}`;
   const base = `${origin}/api/cms`;
   try {
     const admin = await login(base);
-    await fn({ base, origin, root, hub: hub.state, admin });
+    await fn({ base, origin, root, hub: hub.state, admin, cms: router.cms });
   } finally {
+    router.cms.scheduler.stop();
     await new Promise((r) => server.close(r));
     await new Promise((r) => hubServer.close(r));
     rmSync(root, { recursive: true, force: true });
