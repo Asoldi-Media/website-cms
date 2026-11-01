@@ -101,7 +101,10 @@ test('hub config: 100 sequential catalog requests within 60 s cause at most one 
   const hub = await stubHub();
   const root = tempData();
   const clock = { now: Date.parse('2026-11-01T10:00:00Z') };
-  const cms = await bootWithClock({ dataPath: root, hubUrl: hub.url, clock });
+  // The scheduler's boot run (10 s after start in real time) fetches a fresh answer for its heartbeat by design;
+  // it is kept out of this test, which a slow machine can stretch past 10 s. The first request's catch-up beat
+  // shares the one fetch.
+  const cms = await bootWithClock({ dataPath: root, hubUrl: hub.url, clock, options: { bootDelayMs: 3_600_000 } });
   try {
     for (let i = 0; i < 100; i += 1) {
       const res = await fetch(`${cms.base}/catalog`);
