@@ -105,6 +105,11 @@ test('hubPairStatus: the hub copy must be this features.js and its tree must bui
     assert.match(missing.problems[0], /cms-features\.js does not exist yet/);
     writeFileSync(path.join(dir, 'lib', 'cms-features.js'), readFileSync(new URL('../server/features.js', import.meta.url)));
     assert.deepEqual(hubPairStatus(dir), { ok: true, evidence: ['hub lib/cms-features.js matches server/features.js', 'hub data/cms-feature-tree.json builds a registry'], problems: [] });
+    const lf = readFileSync(new URL('../server/features.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+    writeFileSync(path.join(dir, 'lib', 'cms-features.js'), lf.replace(/\n/g, '\r\n'));
+    assert.equal(hubPairStatus(dir).ok, true, 'CRLF and LF copies of the same text match');
+    writeFileSync(path.join(dir, 'lib', 'cms-features.js'), lf);
+    assert.equal(hubPairStatus(dir).ok, true);
     writeFileSync(path.join(dir, 'lib', 'cms-features.js'), '// edited by hand\n');
     assert.match(hubPairStatus(dir).problems[0], /differs from server\/features\.js/);
     writeFileSync(path.join(dir, 'lib', 'cms-features.js'), readFileSync(new URL('../server/features.js', import.meta.url)));

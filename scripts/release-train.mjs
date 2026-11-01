@@ -128,7 +128,8 @@ export function hubPairStatus(hubRoot, { cmsModule = path.join(REPO, 'server', '
   const moduleFile = path.join(hubRoot, 'lib', 'cms-features.js');
   const treeFile = path.join(hubRoot, 'data', 'cms-feature-tree.json');
   if (!existsSync(moduleFile)) problems.push(`${moduleFile} does not exist yet (WS6.7 sync)`);
-  else if (!readFileSync(moduleFile).equals(readFileSync(cmsModule))) problems.push('hub lib/cms-features.js differs from server/features.js: run the hub sync script');
+  // Line endings are compared normalized: a Windows checkout has CRLF where the repository has LF.
+  else if (readFileSync(moduleFile, 'utf8').replace(/\r\n/g, '\n') !== readFileSync(cmsModule, 'utf8').replace(/\r\n/g, '\n')) problems.push('hub lib/cms-features.js differs from server/features.js: run the hub sync script');
   else evidence.push('hub lib/cms-features.js matches server/features.js');
   if (existsSync(treeFile)) {
     try {
