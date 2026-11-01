@@ -110,14 +110,18 @@ test('settings spec: the seed setup source reads the setup block and notices a c
   try {
     const file = path.join(root, 'cms.site.json');
     writeFileSync(file, JSON.stringify({ version: 2, setup: { rev: 3, sections: {} } }));
-    const source = createSeedSetupSource({ siteSeedPath: file, env: {} });
-    assert.deepEqual(source.read(), { setup: { rev: 3, sections: {} }, changed: true });
+    const source = createSeedSetupSource({ siteSeedPath: file, env: {}, recheckMs: 0 });
+    assert.deepEqual(source.current(), { rev: 3, sections: {} }, 'a lookup before the applier reads');
+    assert.deepEqual(source.read(), { setup: { rev: 3, sections: {} }, changed: true }, 'lookups never use up a change');
     assert.equal(source.read().changed, false);
     await new Promise((r) => setTimeout(r, 20));
     writeFileSync(file, JSON.stringify({ version: 2, setup: { rev: 4, sections: {} } }));
     const later = new Date(Date.now() + 5000);
     (await import('node:fs')).utimesSync(file, later, later);
+    assert.equal(source.current().rev, 4);
+    assert.equal(source.current().rev, 4);
     assert.deepEqual(source.read(), { setup: { rev: 4, sections: {} }, changed: true });
+    assert.equal(source.read().changed, false);
     const given = createSeedSetupSource({ siteSeed: { setup: { rev: 9 } } });
     assert.equal(given.read().changed, true);
     assert.equal(given.read().changed, false);

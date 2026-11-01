@@ -240,38 +240,54 @@ export function registerBuiltInSections(settingsSpec, { shopDb, siteSettings }) 
 }
 
 /**
- * The `setup` block of the site seed (cms.site.json), read again when the file changes. Prefers
- * the normalized seed's `setup` when the seed normalizer keeps it; otherwise reads the raw file
- * from the same places the seed loader looks.
+ * The `setup` block of the site seed (cms.site.json). Prefers the normalized seed's `setup` when
+ * the seed normalizer keeps it; otherwise reads the raw file from the same places the seed loader
+ * looks, again when the file changes. read() also says whether the block changed since the last
+ * read() (the applier's question); current() only returns it (any number of callers, looked up
+ * at most every `recheckMs`).
  */
-export function createSeedSetupSource({ siteSeed = null, siteSeedPath = null, normalizedSeed = null, env = process.env, cwd = process.cwd() } = {}) {
-    let last = { path: null, mtimeMs: null, setup: null, seen: false };
+export function createSeedSetupSource({ siteSeed = null, siteSeedPath = null, normalizedSeed = null, env = process.env, cwd = process.cwd(), recheckMs = 2000 } = {}) {
+    let cache = { stamp: null, setup: null, at: 0 };
+    let seen = null;
     function fromObject(value) {
         return isPlainObject(value?.setup) ? value.setup : null;
     }
-    function read() {
+    function load() {
         if (fromObject(normalizedSeed) || isPlainObject(siteSeed)) {
             // A seed passed in (or normalized with its setup) does not change while the process runs.
-            const setup = fromObject(normalizedSeed) || fromObject(siteSeed);
-            const changed = !last.seen;
-            last = { ...last, setup, seen: true };
-            return { setup, changed };
+            return { stamp: 'given', setup: fromObject(normalizedSeed) || fromObject(siteSeed) };
         }
         const candidates = [siteSeedPath, env.CMS_SITE_SEED, join(cwd, 'cms.site.json')].filter(Boolean);
         for (const candidate of candidates) {
             try {
                 if (!existsSync(candidate))
                     continue;
-                const mtimeMs = statSync(candidate).mtimeMs;
-                if (last.path === candidate && last.mtimeMs === mtimeMs)
-                    return { setup: last.setup, changed: false };
-                const setup = fromObject(JSON.parse(readFileSync(candidate, 'utf8')));
-                last = { path: candidate, mtimeMs, setup };
-                return { setup, changed: true };
+                const info = statSync(candidate);
+                const stamp = `${candidate}:${info.mtimeMs}:${info.size}`;
+                if (cache.stamp === stamp)
+                    return cache;
+                return { stamp, setup: fromObject(JSON.parse(readFileSync(candidate, 'utf8'))) };
             }
             catch { /* next candidate */ }
         }
-        return { setup: null, changed: false };
+        return { stamp: 'none', setup: null };
     }
-    return { read, current: () => read().setup };
+    function refresh() {
+        const next = load();
+        cache = { ...next, at: Date.now() };
+        return cache;
+    }
+    /** { setup, changed }: changed when the block differs from the last read(). */
+    function read() {
+        const { stamp, setup } = refresh();
+        const changed = stamp !== seen && setup !== null;
+        seen = stamp;
+        return { setup, changed };
+    }
+    function current() {
+        if (cache.stamp === null || Date.now() - cache.at >= recheckMs)
+            refresh();
+        return cache.setup;
+    }
+    return { read, current };
 }
