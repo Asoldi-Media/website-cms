@@ -481,7 +481,13 @@ export function checkCmsSeedCompatibility(seed, capabilities = cmsCapabilities()
     }
     const destOk = new Set(capabilities.seedDestinationTypes || SEED_DESTINATION_TYPES);
     const keyOk = new Set(capabilities.schemaKeys || SCHEMA_KEYS);
-    const kindOk = new Set(capabilities.pageKinds || PAGE_KINDS);
+    // The normalizer reads a version 1 seed with the version 1 kinds only (a later kind becomes 'other'), so the
+    // check holds a version 1 seed to the same list. A version 2 seed may use every kind the capabilities list.
+    const seedKindVersion = Number(seed.version) || 1;
+    const capabilityKinds = capabilities.pageKinds || PAGE_KINDS;
+    const versionOneKinds = new Set(pageKindsForSeedVersion(1));
+    const kindOk = new Set(seedKindVersion < 2 ? capabilityKinds.filter((kind) => versionOneKinds.has(kind)) : capabilityKinds);
+    const kindNeedsV2 = new Set(seedKindVersion < 2 ? capabilityKinds.filter((kind) => !versionOneKinds.has(kind)) : []);
     const slotOk = new Set(capabilities.slots || ALL_CMS_SLOTS);
     const routeKeyOk = new Set(capabilities.routeKeys || ROUTE_KEYS);
     const funnelOk = new Set(capabilities.funnelModes || FUNNEL_MODES);
@@ -501,7 +507,10 @@ export function checkCmsSeedCompatibility(seed, capabilities = cmsCapabilities()
     }
     for (const page of Array.isArray(seed.pages) ? seed.pages : []) {
         const kind = text(page?.kind);
-        if (kind && !kindOk.has(kind)) {
+        if (kind && kindNeedsV2.has(kind)) {
+            errors.push(`page ${text(page.route) || '?'} kind "${kind}" needs seed version 2; a version 1 seed reads it as "other"`);
+        }
+        else if (kind && !kindOk.has(kind)) {
             errors.push(`page ${text(page.route) || '?'} kind "${kind}" is not in this CMS`);
         }
         const slots = Array.isArray(page?.slots?.cmsSlots) ? page.slots.cmsSlots : [];

@@ -4,12 +4,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as capabilities from '../server/capabilities.js';
 import * as slotContract from '../server/cms-slot-contract.js';
+import { normalizeSiteSeed } from '../server/site-seed.js';
 
 const {
   ALL_CMS_SLOTS,
   CMS_ATTRIBUTES,
   CONTRACT_HISTORY,
   CONTRACT_VERSION,
+  PAGE_KINDS,
   ROUTE_KEYS,
   SEED_VERSION,
   checkCmsHtmlCompatibility,
@@ -18,6 +20,7 @@ const {
   cmsCapabilitiesPromptBlock,
   cmsPackageVersion,
   compareCmsVersions,
+  pageKindsForSeedVersion,
 } = capabilities;
 
 const V1 = JSON.parse(readFileSync(new URL('./fixtures/contract-v1.json', import.meta.url), 'utf8'));
@@ -204,8 +207,7 @@ test('the registry carries the names other areas asked for', () => {
   assert.ok(has('slot', 'listing.item.category', 'commerce'));
   for (const name of ['seo.contentHead', 'seo.sitemap', 'seo.robots', 'seo.hostGuard', 'seo.redirects']) assert.ok(has('seoFeeler', name, 'seo'), name);
   assert.ok(has('publicEndpoint', 'seo.sitemap', 'seo') && has('publicEndpoint', 'seo.robots', 'seo'));
-  assert.equal(REGISTRY.filter((r) => r.kind === 'pageKind' && r.requester === 'site-intelligence').length, 19);
-});
+  assert.equal(REGISTRY.filter((r) => r.kind === 'pageKind' && r.requester === 'site-intelligence').length, 19);});
 
 test('negative control: the search route key is reserved for a later release and is not live', () => {
   const row = REGISTRY.find((r) => r.kind === 'routeKey' && r.name === 'search');
@@ -384,4 +386,26 @@ test('negative control: a version 1 seed gets the same answer as from the versio
     ],
   });
   assert.deepEqual(checkCmsSeedCompatibility(null), { ok: true, errors: [], skipped: 'no-seed' });
+});
+
+test('a later page kind fails in a version 1 seed and passes in a version 2 seed, as the normalizer reads them', () => {
+  const pages = [{ route: '/kategori', kind: 'product-category' }, { route: '/team', kind: 'team' }, { route: '/', kind: 'home' }];
+  for (const version of [1, undefined, 0, '1']) {
+    const v1 = checkCmsSeedCompatibility({ version, pages });
+    assert.deepEqual(v1.errors, [
+      'page /kategori kind "product-category" needs seed version 2; a version 1 seed reads it as "other"',
+      'page /team kind "team" needs seed version 2; a version 1 seed reads it as "other"',
+    ], `version ${version}`);
+    const read = normalizeSiteSeed({ version, pages });
+    assert.deepEqual(read.pages.map((page) => page.kind), ['other', 'other', 'home'], 'the normalizer agrees');
+  }
+  assert.deepEqual(checkCmsSeedCompatibility({ version: 2, pages }), { ok: true, errors: [] });
+  assert.deepEqual(normalizeSiteSeed({ version: 2, pages }).pages.map((page) => page.kind), ['product-category', 'team', 'home']);
+  // Every kind the check accepts survives the normalizer unchanged, for both seed versions.
+  for (const version of [1, 2]) {
+    const all = PAGE_KINDS.map((kind, i) => ({ route: `/p${i}`, kind }));
+    const accepted = all.filter((page) => checkCmsSeedCompatibility({ version, pages: [page] }).ok);
+    assert.deepEqual(normalizeSiteSeed({ version, pages: accepted }).pages.map((page) => page.kind), accepted.map((page) => page.kind), `version ${version}`);
+    assert.deepEqual(accepted.map((page) => page.kind), [...pageKindsForSeedVersion(version)], `version ${version}`);
+  }
 });
