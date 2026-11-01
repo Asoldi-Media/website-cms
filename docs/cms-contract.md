@@ -68,10 +68,13 @@ The registry test checks, for the release the live lists describe (the package v
 
 `test/release-guard.test.js` checks that a name goes live only with its runtime. For the version in `package.json`,
 every live endpoint (a version 1 row, or one whose `since` is at or below that version) must be mounted on the site
-app, and every command and route key the registry has for that version must be handled by its runtime file
-(`server/commerce-runtime.js` for commands, `server/routes-map.js` for route keys). Rows of a later release are not
-checked, so the test fails exactly when the version is raised to a release whose runtime is not there yet. Its
-output lists what would still block the next release.
+app, and every command and route key the registry has for that version must be handled by its runtime. A runtime
+handles a name when its module exports a handler map with that name as its own key and a function as the value:
+`COMMAND_HANDLERS` in `server/commerce-runtime.js` for commands and `ROUTE_KEY_HANDLERS` in `server/routes-map.js` for
+route keys. The name appearing anywhere else in the file (a comment, a label, another object) does not count. Rows of
+a later release are not checked, so the test fails exactly when the version is raised to a release whose runtime is
+not there yet. Its output lists what would still block the next release. A runtime under another file or export name
+is added to `RUNTIMES` in that test.
 
 ## How to add a name
 
