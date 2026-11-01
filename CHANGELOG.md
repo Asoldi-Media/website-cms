@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.3-canary.1 (canary build, not a release)
+
+- 2.2.2 plus a removable hosting probe: once per process start and every 5 minutes it appends a line (process id, parent, uptime, memory) to `cms/private/tick-log.jsonl`, so the canary site shows whether the host keeps the app running without traffic and how many processes serve it. `scripts/tick-log-report.mjs <file>` prints the longest gap and the most processes at once. Nothing else changes.
+
 ## 2.2.2 (2026-10-23)
 
 - Hub calls carry a site credential next to the site key: 32 random bytes made once in `cms/private/secrets`, sent only to the configured hub. The site enrolls it on its own (the hub checks it by asking the site's domain for `/api/cms/hub-enroll-proof`), and makes a new one after the hub revokes it. Payments, the client admin password from the hub and heartbeat details need an Asoldi hub that accepts the credential. See [docs/security.md](docs/security.md#hub-calls).
