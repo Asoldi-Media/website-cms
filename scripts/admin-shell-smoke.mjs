@@ -12,7 +12,8 @@
  *  - the Stripe/PayPal return (/admin?payments=stripe) opens #/settings/payments;
  *  - without GET /api/cms/features the legacy menu shows; a writer never reaches owner-only
  *    routes; the language switch works and is remembered;
- *  - a shop module switched off shows "Ikke aktivert" with a link to Funksjoner;
+ *  - a shop module switched off shows "Ikke aktivert" with a link to Funksjoner; switching the
+ *    email view to the lists and back keeps an unsaved template name;
  *  - the ./ClientCMS export's stylesheet (admin-dist/client-cms.css) styles a host page only while
  *    the admin scope is on <html>.
  *
@@ -399,6 +400,22 @@ async function main() {
       const good = afterReload === `#${link}` && back === `#${link}` && reloadedTitle === first && (!title || first === title) && backTitle === first;
       check(good, `deep link #${link} survives reload and back ("${first || 'editor'}")`, `deep link #${link}: reload ${afterReload} "${reloadedTitle}", back ${back} "${backTitle}", title "${first}"`);
       await tab.close();
+    }
+
+    // Both email routes are one screen: moving to the lists and back keeps unsaved template work.
+    if (!expected.isOff(routes.find((r) => r.id === 'marketing.email.templates').route)) {
+      const { p: mail } = await open(desk, '/marketing/email/templates');
+      const draft = 'Utkast fra testen';
+      const name = mail.locator('main input[placeholder="Navn"]');
+      await name.fill(draft);
+      await mail.click('main button:has-text("Lists")');
+      await mail.waitForFunction(() => location.hash === '#/marketing/email', null, { timeout: 10000 }).catch(() => {});
+      const onLists = new URL(mail.url()).hash;
+      await mail.click('main button:has-text("Templates")');
+      await mail.waitForFunction(() => location.hash === '#/marketing/email/templates', null, { timeout: 10000 }).catch(() => {});
+      const kept = await name.inputValue({ timeout: 30000 }).catch(() => '');
+      check(onLists === '#/marketing/email' && kept === draft, 'email: switching to the lists and back keeps an unsaved template name', `email: lists at ${onLists}, template name after switching back "${kept}"`);
+      await mail.close();
     }
 
     // A module the site switched off itself shows "Ikke aktivert" with a link to Funksjoner (the hub
