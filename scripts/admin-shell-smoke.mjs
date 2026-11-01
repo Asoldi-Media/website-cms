@@ -294,8 +294,10 @@ async function main() {
         const overflow = await p.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
         if (overflow.scroll > overflow.client) fail(`${where}: horizontal scroll ${overflow.scroll} > ${overflow.client}`);
         for (const hit of await p.evaluate(rawEnums)) fail(`${where}: raw value on screen: ${hit}`);
-        const grapes = await p.evaluate(() => performance.getEntriesByType('resource').some((e) => /\/email-editor-[^/]+\.js$/.test(e.name)));
         const templates = r.path.startsWith('/marketing/email/templates');
+        // The editor is large: on its own routes, wait until it has drawn (a busy machine can take a while).
+        if (templates) await p.waitForSelector('.gjs-editor', { timeout: 60000 }).catch(() => {});
+        const grapes = await p.evaluate(() => performance.getEntriesByType('resource').some((e) => /\/email-editor-[^/]+\.js$/.test(e.name)));
         if (grapes !== templates) fail(`${where}: email editor ${grapes ? 'loaded' : 'not loaded'}`);
         // A panel that asks the API again and again (a render loop) shows up here.
         if (requests() > 150) fail(`${where}: ${requests()} requests on one load`);

@@ -9,14 +9,13 @@ const nbDict = JSON.parse(readFileSync(new URL('../client/i18n/nb.json', import.
 const enDict = JSON.parse(readFileSync(new URL('../client/i18n/en.json', import.meta.url), 'utf8'));
 const plain = (s) => s.replace(/\s/g, ' ');
 
-/** A fresh copy of client/i18n (its own language state), with the React helpers. */
-function loadI18n() {
-  return importJsx(`
-    export * from './client/i18n/index.js';
-    export { createElement as h } from 'react';
-    export { renderToStaticMarkup } from 'react-dom/server.node';
-  `);
+/** A fresh copy of client/i18n (its own language state); withReact adds the static renderer. */
+function loadI18n({ withReact = false } = {}) {
+  const react = "export { createElement as h } from 'react'; export { renderToStaticMarkup } from 'react-dom/server.node';";
+  return importJsx(`export * from './client/i18n/index.js';\n${withReact ? react : ''}`);
 }
+// One bundle serves the tests that only read texts (bundling is the slow part).
+const shared = loadI18n();
 
 function memoryStore(initial = {}) {
   const data = { ...initial };
@@ -24,7 +23,7 @@ function memoryStore(initial = {}) {
 }
 
 test('t(): Norwegian by default, {var} filled in, numbers formatted for the language', async () => {
-  const i18n = await loadI18n();
+  const i18n = await shared;
   assert.equal(i18n.getLang(), 'nb');
   assert.equal(i18n.t('nav.orders'), 'Ordrer');
   assert.equal(i18n.t('home.greeting', { name: 'Kari' }), 'Hei, Kari.');
@@ -37,7 +36,7 @@ test('t(): Norwegian by default, {var} filled in, numbers formatted for the lang
 });
 
 test('plurals pick one or other by count, per language', async () => {
-  const i18n = await loadI18n();
+  const i18n = await shared;
   assert.equal(i18n.translate('staff.count', { count: 1 }, 'nb'), '1 innlogging');
   assert.equal(i18n.translate('staff.count', { count: 2 }, 'nb'), '2 innlogginger');
   assert.equal(i18n.translate('staff.count', { count: 0 }, 'nb'), '0 innlogginger');
@@ -47,7 +46,7 @@ test('plurals pick one or other by count, per language', async () => {
 });
 
 test('language: the user choice, then this browser (cms.lang), then nb; storage errors are ignored', async () => {
-  const i18n = await loadI18n();
+  const i18n = await shared;
   assert.equal(i18n.initialLang({ userLang: 'en', store: memoryStore({ 'cms.lang': 'nb' }) }), 'en');
   assert.equal(i18n.initialLang({ userLang: '', store: memoryStore({ 'cms.lang': 'en' }) }), 'en');
   assert.equal(i18n.initialLang({ userLang: 'fr', store: memoryStore({ 'cms.lang': 'xx' }) }), 'nb');
@@ -65,7 +64,7 @@ test('a stored browser choice applies on load, and setLang updates <html lang>, 
   globalThis.localStorage = store;
   globalThis.document = { documentElement: { lang: 'nb' } };
   try {
-    const i18n = await loadI18n();
+    const i18n = await loadI18n({ withReact: true });
     assert.equal(i18n.getLang(), 'en', 'cms.lang from this browser');
     const Probe = () => {
       const { t, lang, fmt } = i18n.useT();
