@@ -13,7 +13,7 @@ import { DEFAULT_FEATURES, normalizeFeatures, publicCategory, publicProduct, res
 import { filterOrders, summarizeOrders, rangeFromPreset } from './orders.js';
 import { publicLead } from './leads.js';
 import { isPostPublic, publicPost } from './blog.js';
-import { canDeleteUsers, normalizeRank, requireOwner } from './ranks.js';
+import { canDeleteUsers, normalizeRank, normalizeUserLang, requireOwner } from './ranks.js';
 import { publicAnalyticsSnippet, verifyAnalyticsDns } from './analytics.js';
 import { createAnalyticsEventStore } from './analytics-events.js';
 import { analyticsTrackerScript, rangeFromPreset as analyticsRangeFromPreset, summarizeTrafficEvents } from './analytics-tracker.js';
@@ -386,6 +386,14 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             res.status(401).json({ message: 'Unauthorized' });
             return;
         };
+    }
+    /** The stored admin language of the signed-in user ('' for Asoldi support and until a choice is saved). */
+    async function actorLang(req) {
+        if (req.admin?.sso)
+            return '';
+        if (req.actor?.role === 'admin')
+            return normalizeUserLang((await store.getAdmin())?.lang);
+        return normalizeUserLang(store.getUserById(req.actor?.userId)?.lang);
     }
     const adminAuth = allow('employee');
     const blogAuth = allow('employee', 'writer');
@@ -795,7 +803,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             attempt.fail();
         }
     });
-    router.get('/admin/me', anyAuth, (req, res) => {
+    router.get('/admin/me', anyAuth, async (req, res) => {
         res.json({
             username: req.actor.username,
             rank: req.actor.rank,
@@ -803,7 +811,28 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             name: req.actor.name || req.actor.username,
             // Asoldi support (SSO) or a local session: may see support-only tools such as #/__ui.
             support: Boolean(req.admin?.sso || req.admin?.local),
+            // The admin language this user chose ('' until they pick one; the admin then uses the browser's choice or nb).
+            lang: await actorLang(req),
         });
+    });
+    // The signed-in user's admin language: { lang: 'nb' | 'en' }. Asoldi support sessions are not a
+    // stored user, so their choice stays in their browser (saved: false).
+    router.put('/admin/me', anyAuth, async (req, res) => {
+        const lang = normalizeUserLang(req.body?.lang);
+        if (!lang) {
+            res.status(400).json({ message: 'lang must be nb or en' });
+            return;
+        }
+        if (req.admin?.sso) {
+            res.json({ lang, saved: false });
+            return;
+        }
+        const result = req.actor.role === 'admin' ? store.setAdminLang(lang) : await store.updateUser(req.actor.userId, { lang });
+        if (!result.ok) {
+            res.status(404).json({ message: 'User not found' });
+            return;
+        }
+        res.json({ lang, saved: true });
     });
     router.get('/admin/users', adminAuth, (_req, res) => {
         res.json(store.getPublicUsers());

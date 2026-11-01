@@ -4,7 +4,8 @@
  *  - 401 -> clears the session and calls onUnauthorized (back to sign-in);
  *  - 403 { code: "feature_off" } -> toast "Ikke aktivert" and onFeatureOff (refresh features);
  *  - any other error -> toast with the server's message, then throws ApiError.
- * Pass { quiet: true } to handle errors yourself without a toast.
+ * Pass { quiet: true } to handle errors yourself without a toast. Messages are Norwegian until the
+ * shell sets configureApi({ text }) to its translator (client/i18n), which knows the keys below.
  */
 import { notify } from './ui/toast-bus.js';
 
@@ -38,9 +39,35 @@ const config = {
   onUnauthorized: () => {},
   onFeatureOff: () => {},
   toast: notify,
+  /** (key, vars) -> message in the admin's language; '' (or the key itself) keeps the Norwegian default. */
+  text: () => '',
 };
 
-/** Override hooks (the shell sets onUnauthorized and onFeatureOff; tests inject fetch and storage). */
+const DEFAULT_TEXT = {
+  'error.network': 'Fikk ikke kontakt med serveren. Sjekk nettet og prøv igjen.',
+  'api.notFound': 'Fant ikke det du ba om.',
+  'api.conflict': 'Noen andre har endret dette. Last inn siden på nytt.',
+  'api.tooLarge': 'Filen er for stor.',
+  'error.tooMany': 'For mange forsøk. Vent litt og prøv igjen.',
+  'error.server': 'Noe gikk galt hos oss. Prøv igjen om litt.',
+  'api.failed': 'Forespørselen feilet ({status}).',
+  'api.signedOut': 'Du er logget ut.',
+  'api.featureOff': 'Denne funksjonen er ikke aktivert for nettsiden.',
+};
+
+function text(key, vars = {}) {
+  let value;
+  try {
+    value = config.text(key, vars) || '';
+  }
+  catch {
+    value = '';
+  }
+  if (value && value !== key) return value;
+  return DEFAULT_TEXT[key].replace(/\{(\w+)\}/g, (match, name) => (vars[name] === undefined ? match : String(vars[name])));
+}
+
+/** Override hooks (the shell sets onUnauthorized, onFeatureOff and text; tests inject fetch and storage). */
 export function configureApi(options = {}) {
   for (const key of Object.keys(options)) {
     if (key in config && options[key] !== undefined) config[key] = options[key];
@@ -70,16 +97,16 @@ export function setToken(token) {
   }
 }
 
-/** Plain-language message for a failed request (Norwegian; the shell's i18n replaces it later). */
+/** Plain-language message for a failed request, in the admin's language. */
 export function errorMessage(status, body) {
   if (body && typeof body.message === 'string' && body.message.trim()) return body.message.trim();
-  if (status === 0) return 'Fikk ikke kontakt med serveren. Sjekk nettet og prøv igjen.';
-  if (status === 404) return 'Fant ikke det du ba om.';
-  if (status === 409) return 'Noen andre har endret dette. Last inn siden på nytt.';
-  if (status === 413) return 'Filen er for stor.';
-  if (status === 429) return 'For mange forsøk. Vent litt og prøv igjen.';
-  if (status >= 500) return 'Noe gikk galt hos oss. Prøv igjen om litt.';
-  return `Forespørselen feilet (${status}).`;
+  if (status === 0) return text('error.network');
+  if (status === 404) return text('api.notFound');
+  if (status === 409) return text('api.conflict');
+  if (status === 413) return text('api.tooLarge');
+  if (status === 429) return text('error.tooMany');
+  if (status >= 500) return text('error.server');
+  return text('api.failed', { status });
 }
 
 /**
@@ -123,10 +150,10 @@ export async function apiRequest(method, path, body, options = {}) {
   if (res.status === 401) {
     setToken('');
     config.onUnauthorized({ path });
-    throw new ApiError(json?.message || 'Du er logget ut.', { status: 401, code: 'unauthorized', body: json });
+    throw new ApiError(json?.message || text('api.signedOut'), { status: 401, code: 'unauthorized', body: json });
   }
   if (res.status === 403 && code === 'feature_off') {
-    const message = 'Denne funksjonen er ikke aktivert for nettsiden.';
+    const message = text('api.featureOff');
     if (!options.quiet) config.toast({ tone: 'warning', message });
     config.onFeatureOff({ key: json?.key || '', path });
     throw new ApiError(message, { status: 403, code, body: json });

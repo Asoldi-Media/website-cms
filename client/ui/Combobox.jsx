@@ -4,6 +4,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, X } from 'lucide-react';
+import { t } from '../i18n/index.js';
 import { cx } from './cx.js';
 import { useFieldIds } from './Field.jsx';
 import { comboboxKey } from './keys.js';
@@ -101,7 +102,7 @@ export function Combobox({ label, options = [], value, onChange, multiple = fals
         {multiple ? chosen.map((v) => (
           <span key={v} className="inline-flex items-center gap-1 rounded-full bg-surface-2 py-0.5 pl-2 pr-1 text-xs text-neutral-text">
             {labelOf(v)}
-            <button type="button" onClick={() => remove(v)} aria-label={`Fjern ${labelOf(v)}`} className="cms-focus inline-flex h-4 w-4 items-center justify-center rounded-full hover:bg-surface">
+            <button type="button" onClick={() => remove(v)} aria-label={t('ui.remove', { name: labelOf(v) })} className="cms-focus inline-flex h-4 w-4 items-center justify-center rounded-full hover:bg-surface">
               <X size={12} aria-hidden="true" />
             </button>
           </span>
@@ -143,8 +144,8 @@ export function Combobox({ label, options = [], value, onChange, multiple = fals
         <ChevronDown size={16} className="pointer-events-none mr-1 text-muted" aria-hidden="true" />
         {open ? (
           <ul id={listId} role="listbox" aria-label={label} aria-multiselectable={multiple || undefined} className="absolute left-0 right-0 top-full z-40 mt-1 max-h-64 overflow-y-auto rounded-cms border border-subtle bg-surface py-1 shadow-cms-raised">
-            {loading ? <li role="presentation" className="px-3 py-2 text-sm text-muted">Søker …</li> : null}
-            {!loading && !filtered.length ? <li role="presentation" className="px-3 py-2 text-sm text-muted">Ingen treff</li> : null}
+            {loading ? <li role="presentation" className="px-3 py-2 text-sm text-muted">{t('ui.searching')}</li> : null}
+            {!loading && !filtered.length ? <li role="presentation" className="px-3 py-2 text-sm text-muted">{t('ui.noMatches')}</li> : null}
             {filtered.map((o, i) => {
               const selected = chosen.includes(o.value);
               return (
@@ -158,7 +159,7 @@ export function Combobox({ label, options = [], value, onChange, multiple = fals
                   onMouseEnter={() => setActive(i)}
                   className={cx('flex cursor-pointer items-center gap-2 px-3 py-2 text-sm text-fg', i === active && 'bg-surface-2')}
                 >
-                  {renderOption ? renderOption(o) : <span className="min-w-0 flex-1 truncate">{o.created ? `Legg til «${o.label}»` : o.label}</span>}
+                  {renderOption ? renderOption(o) : <span className="min-w-0 flex-1 truncate">{o.created ? t('ui.addNew', { name: o.label }) : o.label}</span>}
                   {selected ? <Check size={14} className="text-accent-text" aria-hidden="true" /> : null}
                 </li>
               );
@@ -186,7 +187,7 @@ export function normalizeTag(text) {
  * @param {string[]} [props.suggestions] existing tags
  * @param {boolean} [props.allowNew] default true
  */
-export function TagPicker({ label, value = [], onChange, suggestions = [], allowNew = true, hint, placeholder = 'Skriv en tagg', className }) {
+export function TagPicker({ label, value = [], onChange, suggestions = [], allowNew = true, hint, placeholder = t('ui.tagPlaceholder'), className }) {
   const options = useMemo(() => [...new Set([...suggestions, ...value])].map((t) => ({ value: t, label: t })), [suggestions, value]);
   return (
     <Combobox
@@ -247,7 +248,7 @@ export function ProductPicker({ label, value = [], onChange, search, known = [],
       id={`pp${listId.replace(/[^a-zA-Z0-9_-]/g, '')}`}
       label={label}
       hint={hint}
-      placeholder="Søk etter produkt"
+      placeholder={t('ui.productSearch')}
       multiple={multiple}
       options={options}
       value={multiple ? ids : ids[0] ?? null}

@@ -3,6 +3,7 @@
  * bulk bar, and a card layout below 768 px. Pagination and FilterChips are exported too.
  */
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight } from 'lucide-react';
+import { t } from '../i18n/index.js';
 import { cx } from './cx.js';
 import { Button, IconButton } from './Button.jsx';
 import { Checkbox } from './Choice.jsx';
@@ -51,15 +52,15 @@ export function FilterChips({ label, chips = [], value, onChange, multiple = fal
  * @param {(page: number) => void} props.onPageChange
  * @param {string} [props.label] accessible name, default "Sider"
  */
-export function Pagination({ page, pageSize, total, onPageChange, label = 'Sider', className }) {
+export function Pagination({ page, pageSize, total, onPageChange, label = t('ui.pages'), className }) {
   const info = pageInfo({ page, pageSize, total });
   return (
     <nav aria-label={label} className={cx('flex flex-wrap items-center justify-between gap-2 text-sm text-muted', className)}>
-      <p aria-live="polite">{info.total ? `${info.from}–${info.to} av ${info.total}` : '0 treff'}</p>
+      <p aria-live="polite">{info.total ? t('ui.range', { from: info.from, to: info.to, total: info.total }) : t('ui.zeroMatches')}</p>
       <div className="flex items-center gap-1">
-        <IconButton label="Forrige side" icon={ChevronLeft} size="sm" variant="secondary" disabled={!info.hasPrev} onClick={() => onPageChange?.(info.page - 1)} />
-        <span className="px-2 text-fg">{`Side ${info.page} av ${info.pages}`}</span>
-        <IconButton label="Neste side" icon={ChevronRight} size="sm" variant="secondary" disabled={!info.hasNext} onClick={() => onPageChange?.(info.page + 1)} />
+        <IconButton label={t('ui.prevPage')} icon={ChevronLeft} size="sm" variant="secondary" disabled={!info.hasPrev} onClick={() => onPageChange?.(info.page - 1)} />
+        <span className="px-2 text-fg">{t('ui.pageOf', { page: info.page, pages: info.pages })}</span>
+        <IconButton label={t('ui.nextPage')} icon={ChevronRight} size="sm" variant="secondary" disabled={!info.hasNext} onClick={() => onPageChange?.(info.page + 1)} />
       </div>
     </nav>
   );
@@ -133,23 +134,23 @@ export function DataTable({
     <div className={cx('rounded-cms border border-subtle bg-surface shadow-cms', className)}>
       {search || filters ? (
         <div className="flex flex-col gap-2 border-b border-subtle p-3 md:flex-row md:items-center md:justify-between">
-          {search ? <SearchInput label={search.label || 'Søk'} value={search.value} onChange={search.onChange} placeholder={search.placeholder} className="md:max-w-xs md:flex-1" /> : null}
+          {search ? <SearchInput label={search.label || t('ui.search')} value={search.value} onChange={search.onChange} placeholder={search.placeholder} className="md:max-w-xs md:flex-1" /> : null}
           {filters ? <FilterChips label={filters.label} chips={filters.chips} value={filters.value} onChange={filters.onChange} multiple={filters.multiple} /> : null}
         </div>
       ) : null}
       {selectable && selected.length ? (
-        <div role="region" aria-label="Valgte rader" className="flex flex-wrap items-center gap-2 border-b border-subtle bg-surface-2 px-3 py-2 text-sm">
-          <span className="font-medium text-fg">{`${selected.length} valgt`}</span>
+        <div role="region" aria-label={t('ui.selectedRows')} className="flex flex-wrap items-center gap-2 border-b border-subtle bg-surface-2 px-3 py-2 text-sm">
+          <span className="font-medium text-fg">{t('ui.selectedCount', { count: selected.length })}</span>
           {bulkActions.map((a) => (
             <Button key={a.id} size="sm" variant={a.tone === 'danger' ? 'danger-soft' : 'secondary'} onClick={() => a.onSelect?.(selected)}>{a.label}</Button>
           ))}
-          <Button size="sm" variant="plain" onClick={() => onSelectedChange?.([])}>Fjern valg</Button>
+          <Button size="sm" variant="plain" onClick={() => onSelectedChange?.([])}>{t('ui.clearSelection')}</Button>
         </div>
       ) : null}
       {loading ? (
         <div className="p-4"><Skeleton lines={5} /></div>
       ) : !rows.length ? (
-        empty || <EmptyState title="Ingen treff" text="Prøv et annet søk eller filter." />
+        empty || <EmptyState title={t('ui.noMatches')} text={t('ui.tryOtherSearch')} />
       ) : (
         <>
           <table className="hidden w-full border-collapse text-sm md:table">
@@ -158,7 +159,7 @@ export function DataTable({
               <tr className="border-b border-subtle text-xs text-muted">
                 {selectable ? (
                   <th scope="col" className="w-10 px-3 py-2">
-                    <Checkbox label="Velg alle på siden" hideLabel checked={selState === 'all'} indeterminate={selState === 'some'} onChange={() => onSelectedChange?.(toggleAll(selected, keys))} />
+                    <Checkbox label={t('ui.selectAll')} hideLabel checked={selState === 'all'} indeterminate={selState === 'some'} onChange={() => onSelectedChange?.(toggleAll(selected, keys))} />
                   </th>
                 ) : null}
                 {columns.map((c) => (
@@ -176,7 +177,7 @@ export function DataTable({
                   <tr key={key} className={cx('border-b border-subtle last:border-0', isSelected ? 'bg-accent-soft' : 'hover:bg-surface-2')}>
                     {selectable ? (
                       <td className="px-3 py-2.5">
-                        <Checkbox label={`Velg ${String(cellContent(primary, row))}`} hideLabel checked={isSelected} onChange={() => onSelectedChange?.(toggleRow(selected, key))} />
+                        <Checkbox label={t('ui.selectRow', { name: String(cellContent(primary, row)) })} hideLabel checked={isSelected} onChange={() => onSelectedChange?.(toggleRow(selected, key))} />
                       </td>
                     ) : null}
                     {columns.map((c) => (
@@ -196,7 +197,7 @@ export function DataTable({
               return (
                 <li key={key} className={cx('flex gap-3 px-3 py-3', isSelected && 'bg-accent-soft')}>
                   {selectable ? (
-                    <Checkbox label={`Velg ${String(cellContent(primary, row))}`} hideLabel checked={isSelected} onChange={() => onSelectedChange?.(toggleRow(selected, key))} />
+                    <Checkbox label={t('ui.selectRow', { name: String(cellContent(primary, row)) })} hideLabel checked={isSelected} onChange={() => onSelectedChange?.(toggleRow(selected, key))} />
                   ) : null}
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="text-sm">{primaryCell(row)}</div>

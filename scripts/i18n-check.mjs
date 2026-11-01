@@ -1,0 +1,277 @@
+#!/usr/bin/env node
+/**
+ * Admin text check (npm run test:ui-lint). Parses every admin source file under client/ with the
+ * Babel parser (a Vite dependency) and reports:
+ *  - jsx-text        visible JSX text with letters that does not come from t();
+ *  - attr-literal    a label, placeholder, title or aria-label given as a literal with letters;
+ *  - jsx-literal     a string with letters rendered from a JSX expression ({'Hei'}, {ok ? 'Ja' : 'Nei'});
+ *  - locale-missing  toLocaleString(), toLocaleDateString() or toLocaleTimeString() without a locale
+ *                    (use fmt from client/i18n, which formats in nb-NO or en-GB, Europe/Oslo);
+ *  - unknown-key     t('key') with a key that nb.json does not have;
+ *  - missing-en      a nb.json key, or one of its plural forms, that en.json does not have;
+ *  - extra-en        an en.json key that nb.json does not have.
+ * Brand names in client/i18n/allowlist.json may stand alone. Files listed in
+ * scripts/i18n-check.pending.json are panels moved into the admin shell unchanged: their counts may
+ * only go down, and a file leaves the list when its panel is rebuilt. Every other file must be clean.
+ *
+ *   node scripts/i18n-check.mjs [--json] [--report] [--shrink-pending] [file ...]
+ *
+ * Exit 0 = clean, 1 = violations, 2 = cannot run.
+ */
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PENDING_FILE = path.join(ROOT, 'scripts', 'i18n-check.pending.json');
+const TEXT_ATTRS = new Set(['label', 'placeholder', 'title', 'aria-label']);
+const LOCALE_METHODS = new Set(['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']);
+/** Support-only sample screens, not shown to clients. */
+const IGNORED = new Set(['client/ui/UiGallery.jsx']);
+const LETTER = /\p{L}/u;
+
+function loadParser() {
+  try {
+    return createRequire(path.join(ROOT, 'package.json'))('@babel/parser');
+  }
+  catch {
+    return null;
+  }
+}
+
+const readJson = (file, fallback) => {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'));
+  }
+  catch {
+    return fallback;
+  }
+};
+
+/** True when the text has letters left after brand names from the allowlist are taken out. */
+export function needsTranslation(text, allow = []) {
+  let rest = String(text ?? '');
+  for (const word of allow) rest = rest.split(word).join(' ');
+  return LETTER.test(rest);
+}
+
+function literalText(node) {
+  if (node.type === 'StringLiteral') return node.value;
+  if (node.type === 'TemplateLiteral') return node.quasis.map((q) => q.value.cooked ?? q.value.raw).join(' ');
+  return null;
+}
+
+/** Literals a JSX expression puts on screen: branches of ?:, && / || / ??, + and arrays. Calls (t(), fmt) are not followed. */
+function renderedLiterals(node, out = []) {
+  if (!node) return out;
+  switch (node.type) {
+    case 'StringLiteral':
+    case 'TemplateLiteral':
+      out.push(node);
+      if (node.type === 'TemplateLiteral') node.expressions.forEach((e) => renderedLiterals(e, out));
+      break;
+    case 'ConditionalExpression':
+      renderedLiterals(node.consequent, out);
+      renderedLiterals(node.alternate, out);
+      break;
+    case 'LogicalExpression':
+      if (node.operator !== '&&') renderedLiterals(node.left, out);
+      renderedLiterals(node.right, out);
+      break;
+    case 'BinaryExpression':
+      if (node.operator === '+') {
+        renderedLiterals(node.left, out);
+        renderedLiterals(node.right, out);
+      }
+      break;
+    case 'SequenceExpression':
+      renderedLiterals(node.expressions[node.expressions.length - 1], out);
+      break;
+    case 'ArrayExpression':
+      node.elements.forEach((e) => renderedLiterals(e, out));
+      break;
+    case 'ParenthesizedExpression':
+      renderedLiterals(node.expression, out);
+      break;
+    default:
+      break;
+  }
+  return out;
+}
+
+function attrName(node) {
+  const name = node.name;
+  if (!name) return '';
+  return name.type === 'JSXNamespacedName' ? `${name.namespace.name}:${name.name.name}` : name.name;
+}
+
+function isTranslateCall(node) {
+  const callee = node.callee;
+  if (!callee) return false;
+  if (callee.type === 'Identifier') return callee.name === 't';
+  return callee.type === 'MemberExpression' && !callee.computed && callee.property?.name === 't';
+}
+
+/** Keys of a flat dictionary, with plural entries as one key. */
+function keysOf(dict) {
+  return new Set(Object.keys(dict && typeof dict === 'object' ? dict : {}));
+}
+
+/**
+ * Violations in one source file: [{ file, line, column, rule, text }].
+ * @param {string} code file contents
+ * @param {string} file repo-relative path (for messages)
+ * @param {{ parser: object, nbKeys: Set<string>, allow: string[] }} options
+ */
+export function checkSource(code, file, { parser, nbKeys = new Set(), allow = [] }) {
+  const ast = parser.parse(code, { sourceType: 'module', plugins: ['jsx'], errorRecovery: false });
+  const out = [];
+  const add = (node, rule, text) => out.push({ file, line: node.loc?.start.line ?? 0, column: (node.loc?.start.column ?? 0) + 1, rule, text: String(text).replace(/\s+/g, ' ').trim().slice(0, 80) });
+  const visit = (node, parent) => {
+    if (!node || typeof node.type !== 'string') return;
+    if (node.type === 'JSXText') {
+      if (needsTranslation(node.value, allow)) add(node, 'jsx-text', node.value);
+    }
+    else if (node.type === 'JSXAttribute' && TEXT_ATTRS.has(attrName(node)) && node.value) {
+      const literals = node.value.type === 'JSXExpressionContainer' ? renderedLiterals(node.value.expression) : [node.value];
+      for (const lit of literals) {
+        const text = literalText(lit);
+        if (text !== null && needsTranslation(text, allow)) add(lit, 'attr-literal', `${attrName(node)}="${text}"`);
+      }
+    }
+    else if (node.type === 'JSXExpressionContainer' && (parent?.type === 'JSXElement' || parent?.type === 'JSXFragment')) {
+      for (const lit of renderedLiterals(node.expression)) {
+        const text = literalText(lit);
+        if (text !== null && needsTranslation(text, allow)) add(lit, 'jsx-literal', text);
+      }
+    }
+    else if (node.type === 'CallExpression') {
+      const callee = node.callee;
+      if (callee?.type === 'MemberExpression' && !callee.computed && LOCALE_METHODS.has(callee.property?.name)) {
+        const first = node.arguments[0];
+        if (!first || (first.type === 'Identifier' && first.name === 'undefined')) add(node, 'locale-missing', `${callee.property.name}()`);
+      }
+      if (isTranslateCall(node) && node.arguments[0]) {
+        const arg = node.arguments[0];
+        if (arg.type === 'StringLiteral' && !nbKeys.has(arg.value)) add(arg, 'unknown-key', arg.value);
+        if (arg.type === 'TemplateLiteral') {
+          const prefix = arg.quasis[0]?.value.cooked ?? '';
+          if (prefix && ![...nbKeys].some((key) => key.startsWith(prefix))) add(arg, 'unknown-key', `${prefix}…`);
+        }
+      }
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'extra' || key.endsWith('Comments')) continue;
+      const value = node[key];
+      if (Array.isArray(value)) value.forEach((child) => visit(child, node));
+      else if (value && typeof value.type === 'string') visit(value, node);
+    }
+  };
+  visit(ast.program, null);
+  return out;
+}
+
+/** Dictionary drift: missing-en and extra-en, plus the share of nb keys that en covers. */
+export function checkDictionaries(nb, en) {
+  const out = [];
+  const nbKeys = keysOf(nb);
+  const enKeys = keysOf(en);
+  let covered = 0;
+  for (const key of nbKeys) {
+    const a = nb[key];
+    const b = en[key];
+    let ok = enKeys.has(key);
+    if (ok && a && typeof a === 'object') ok = Boolean(b && typeof b === 'object' && Object.keys(a).every((form) => typeof b[form] === 'string' || (form !== 'other' && typeof b.other === 'string')));
+    if (ok) covered += 1;
+    else out.push({ file: 'client/i18n/en.json', line: 0, column: 0, rule: 'missing-en', text: key });
+  }
+  for (const key of enKeys) if (!nbKeys.has(key)) out.push({ file: 'client/i18n/en.json', line: 0, column: 0, rule: 'extra-en', text: key });
+  return { violations: out, coverage: nbKeys.size ? covered / nbKeys.size : 1, keys: nbKeys.size };
+}
+
+function walk(dir, list = []) {
+  for (const name of readdirSync(dir)) {
+    const full = path.join(dir, name);
+    if (statSync(full).isDirectory()) walk(full, list);
+    else if (/\.(jsx?|mjs)$/.test(name)) list.push(full);
+  }
+  return list;
+}
+
+/**
+ * Check the admin. Returns { violations, byFile, strict, pending, coverage, keys, failures }:
+ * failures are the violations that fail the run (any in a file not on the pending list, a pending
+ * file over its count, and dictionary drift).
+ */
+export function runCheck({ root = ROOT, files, parser = loadParser(), pending = readJson(PENDING_FILE, {}) } = {}) {
+  const nb = readJson(path.join(root, 'client/i18n/nb.json'), {});
+  const en = readJson(path.join(root, 'client/i18n/en.json'), {});
+  const allow = readJson(path.join(root, 'client/i18n/allowlist.json'), []);
+  const nbKeys = keysOf(nb);
+  const rel = (f) => path.relative(root, path.resolve(root, f)).split(path.sep).join('/');
+  const targets = (files?.length ? files.map((f) => path.resolve(root, f)) : walk(path.join(root, 'client'))).filter((f) => !IGNORED.has(rel(f)));
+  const violations = [];
+  const byFile = {};
+  for (const file of targets) {
+    const name = rel(file);
+    const found = checkSource(readFileSync(file, 'utf8'), name, { parser, nbKeys, allow });
+    byFile[name] = found.length;
+    violations.push(...found);
+  }
+  const dict = checkDictionaries(nb, en);
+  const failures = [...dict.violations];
+  for (const [name, count] of Object.entries(byFile)) {
+    const limit = Object.prototype.hasOwnProperty.call(pending, name) ? Number(pending[name]) : 0;
+    if (count > limit) failures.push(...violations.filter((v) => v.file === name).map((v) => ({ ...v, limit })));
+  }
+  if (!files?.length) {
+    for (const name of Object.keys(pending)) {
+      if (!existsSync(path.join(root, name))) failures.push({ file: 'scripts/i18n-check.pending.json', line: 0, column: 0, rule: 'stale-pending', text: name });
+    }
+  }
+  const strictFiles = Object.keys(byFile).filter((name) => !Object.prototype.hasOwnProperty.call(pending, name));
+  return {
+    violations: [...violations, ...dict.violations],
+    byFile,
+    strict: { files: strictFiles.length, violations: strictFiles.reduce((n, name) => n + byFile[name], 0) },
+    pending: { files: Object.keys(pending).length, violations: Object.keys(pending).reduce((n, name) => n + (byFile[name] || 0), 0), limit: Object.values(pending).reduce((n, v) => n + Number(v), 0) },
+    coverage: dict.coverage,
+    keys: dict.keys,
+    failures,
+  };
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  const flags = new Set(args.filter((a) => a.startsWith('--')));
+  const files = args.filter((a) => !a.startsWith('--'));
+  const parser = loadParser();
+  if (!parser) {
+    console.error('i18n-check: @babel/parser is not installed (it comes with the Vite React plugin; run npm ci).');
+    process.exit(2);
+  }
+  const result = runCheck({ files, parser });
+  if (flags.has('--shrink-pending') && !files.length) {
+    const pending = readJson(PENDING_FILE, {});
+    const next = Object.fromEntries(Object.entries(pending)
+      .filter(([name]) => existsSync(path.join(ROOT, name)) && result.byFile[name] > 0)
+      .map(([name, count]) => [name, Math.min(Number(count), result.byFile[name])])
+      .sort(([a], [b]) => a.localeCompare(b)));
+    writeFileSync(PENDING_FILE, `${JSON.stringify(next, null, 2)}\n`);
+    console.log(`i18n-check: pending list now has ${Object.keys(next).length} file(s).`);
+  }
+  if (flags.has('--json')) {
+    console.log(JSON.stringify(result, null, 2));
+  }
+  else {
+    const shown = flags.has('--report') ? result.violations : result.failures;
+    for (const v of shown) console.log(`${v.file}:${v.line}:${v.column} ${v.rule} ${v.text}${v.limit !== undefined ? ` (pending limit ${v.limit})` : ''}`);
+    console.log(`i18n-check: ${result.strict.violations} violation(s) in ${result.strict.files} checked file(s); `
+      + `${result.pending.violations} left in ${result.pending.files} unchanged panel file(s) (limit ${result.pending.limit}); `
+      + `en.json covers ${(result.coverage * 100).toFixed(1)}% of ${result.keys} nb.json keys.`);
+  }
+  process.exit(result.failures.length ? 1 : 0);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

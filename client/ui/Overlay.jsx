@@ -5,6 +5,7 @@
 import { cloneElement, useCallback, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { t } from '../i18n/index.js';
 import { cx } from './cx.js';
 import { Button, IconButton } from './Button.jsx';
 import { useEscape, useOutsidePress, useOverlayFocus } from './focus.js';
@@ -49,7 +50,7 @@ export function Modal({ open, title, onClose, footer, size = 'md', role = 'dialo
         >
           <div className="flex items-start justify-between gap-3 border-b border-subtle px-4 py-3">
             <h2 id={titleId} className="text-base font-semibold">{title}</h2>
-            <IconButton label="Lukk" icon={X} size="sm" onClick={onClose} />
+            <IconButton label={t('ui.close')} icon={X} size="sm" onClick={onClose} />
           </div>
           <div className="overflow-y-auto px-4 py-4">
             {description ? <p id={descId} className="mb-3 text-sm text-muted">{description}</p> : null}
@@ -90,7 +91,7 @@ export function Drawer({ open, title, onClose, side = 'right', footer, children 
         >
           <div className="flex items-center justify-between gap-3 border-b border-subtle px-4 py-3">
             <h2 id={titleId} className="text-base font-semibold">{title}</h2>
-            <IconButton label="Lukk" icon={X} size="sm" onClick={onClose} />
+            <IconButton label={t('ui.close')} icon={X} size="sm" onClick={onClose} />
           </div>
           <div className="flex-1 overflow-y-auto px-4 py-4">{children}</div>
           {footer ? <div className="flex flex-wrap justify-end gap-2 border-t border-subtle px-4 py-3">{footer}</div> : null}
@@ -113,7 +114,7 @@ export function Drawer({ open, title, onClose, side = 'right', footer, children 
  * @param {() => void} props.onConfirm
  * @param {() => void} props.onCancel
  */
-export function ConfirmDialog({ open, title, message, confirmLabel = 'Bekreft', cancelLabel = 'Avbryt', tone = 'primary', busy = false, onConfirm, onCancel }) {
+export function ConfirmDialog({ open, title, message, confirmLabel = t('ui.confirm'), cancelLabel = t('common.cancel'), tone = 'primary', busy = false, onConfirm, onCancel }) {
   return (
     <Modal
       open={open}

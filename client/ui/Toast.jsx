@@ -1,6 +1,7 @@
 /** Toasts: ToastProvider renders messages from useToast() and from api.js (toast-bus.js). */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import { t } from '../i18n/index.js';
 import { cx, toneClasses } from './cx.js';
 import { notify, subscribeToasts } from './toast-bus.js';
 
@@ -49,7 +50,7 @@ function ToastItem({ toast, onDismiss }) {
   return (
     <div className={cx('pointer-events-auto flex items-start gap-3 rounded-cms border border-subtle px-3 py-2.5 text-sm shadow-cms-raised', toneClasses(toast.tone === 'info' ? 'neutral' : toast.tone))}>
       <p className="min-w-0 flex-1">{toast.message}</p>
-      <button type="button" onClick={() => onDismiss(toast.id)} aria-label="Lukk melding" className="cms-focus -mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-cms-sm hover:bg-surface">
+      <button type="button" onClick={() => onDismiss(toast.id)} aria-label={t('ui.closeMessage')} className="cms-focus -mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-cms-sm hover:bg-surface">
         <X size={14} aria-hidden="true" />
       </button>
     </div>

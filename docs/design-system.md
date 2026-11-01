@@ -32,6 +32,8 @@ Import from `client/ui/index.js`:
 
 Pure helpers behind them are tested on their own: `money.js`, `table-model.js`, `calendar-model.js`, `dirty.js`, `keys.js`, `focus.js`, `toast-bus.js`, `color.js`.
 
+Built-in texts of the primitives (close buttons, pagination, empty tables, calendar controls) come from `client/i18n`, so they follow the admin language; Norwegian is the default. The shell, routes and language are described in [admin-shell.md](admin-shell.md).
+
 ## API calls
 
 `client/api.js` is the only place that calls `fetch`:

@@ -5,29 +5,33 @@ import { cx } from './cx.js';
 /**
  * Page: one admin screen with a heading, optional back link and actions.
  * @param {object} props
- * @param {string} props.title page heading (h1)
+ * @param {string} [props.title] page heading (h1). Leave it out only when the content renders its own h1.
  * @param {string} [props.subtitle] short line under the title
  * @param {{href: string, label: string}} [props.back] back link (hash route)
  * @param {import('react').ReactNode} [props.actions] buttons on the right (wrap below 768 px)
  * @param {boolean} [props.narrow] max width for forms
+ * @param {boolean} [props.bleed] full width, no padding (an editor with its own layout)
  */
-export function Page({ title, subtitle, back, actions, narrow = false, children, className }) {
+export function Page({ title, subtitle, back, actions, narrow = false, bleed = false, children, className }) {
+  const width = narrow ? 'max-w-3xl' : 'max-w-6xl';
   return (
-    <main className={cx('mx-auto w-full px-4 py-5 md:px-6 md:py-6 text-fg font-cms', narrow ? 'max-w-3xl' : 'max-w-6xl', className)}>
-      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex items-start gap-2">
-          {back ? (
-            <a href={back.href} className="cms-focus mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-cms-sm text-muted hover:bg-surface-2" aria-label={back.label}>
-              <ArrowLeft size={18} aria-hidden="true" />
-            </a>
-          ) : null}
-          <div className="min-w-0">
-            <h1 className="text-xl font-semibold leading-tight break-words">{title}</h1>
-            {subtitle ? <p className="mt-1 text-sm text-muted">{subtitle}</p> : null}
+    <main className={cx('w-full min-w-0 text-fg font-cms', bleed ? null : `mx-auto px-4 py-5 md:px-6 md:py-6 ${width}`, className)}>
+      {title || back || actions ? (
+        <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex items-start gap-2">
+            {back ? (
+              <a href={back.href} className="cms-focus mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-cms-sm text-muted hover:bg-surface-2" aria-label={back.label}>
+                <ArrowLeft size={18} aria-hidden="true" />
+              </a>
+            ) : null}
+            <div className="min-w-0">
+              {title ? <h1 className="text-xl font-semibold leading-tight break-words">{title}</h1> : null}
+              {subtitle ? <p className="mt-1 text-sm text-muted">{subtitle}</p> : null}
+            </div>
           </div>
+          {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
         </div>
-        {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
-      </div>
+      ) : null}
       {children}
     </main>
   );

@@ -74,6 +74,10 @@ import { ClientCMS } from '@damianhch/client-cms/ClientCMS';
 
 Optionally hide the main site nav/footer when `pathname === '/admin'`.
 
+The admin routes inside `/admin` with the URL hash (`/admin#/orders`, `/admin#/settings/payments`), so the host app needs only the one `/admin` route. See [docs/admin-shell.md](docs/admin-shell.md).
+
+The component brings its own stylesheet (`admin-dist/client-cms.css`, imported by `ClientCMS.jsx`, so the host bundler picks it up). Its rules apply only while the admin is mounted: `ClientCMS` puts the class `cms-admin-scope` on `<html>` and takes it off again when the admin unmounts. The host needs no Tailwind setup for the admin (an older `@source` line for the package can stay or go), and its other pages keep their own look.
+
 ---
 
 ## 4. Env on the client host

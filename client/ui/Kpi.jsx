@@ -1,4 +1,5 @@
 /** KpiTile (a number with label and change) and Sparkline (a tiny trend line). */
+import { t } from '../i18n/index.js';
 import { cx } from './cx.js';
 
 /** SVG path points for a sparkline: values scaled into width x height (2 px padding). */
@@ -46,7 +47,7 @@ export function KpiTile({ label, value, delta, hint, trend, href, className }) {
       <p className="text-[13px] text-muted">{label}</p>
       <div className="mt-1 flex items-end justify-between gap-2">
         <p className="text-2xl font-semibold tabular-nums text-fg">{value}</p>
-        {trend?.length ? <Sparkline values={trend} label={`${label}: utvikling`} /> : null}
+        {trend?.length ? <Sparkline values={trend} label={t('ui.trend', { label })} /> : null}
       </div>
       {delta ? <p className={cx('mt-1 text-xs font-medium', deltaTone)}>{delta.text}</p> : null}
       {hint ? <p className="mt-1 text-xs text-muted">{hint}</p> : null}

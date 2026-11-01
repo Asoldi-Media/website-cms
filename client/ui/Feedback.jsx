@@ -1,5 +1,6 @@
 /** Feedback: EmptyState, Skeleton and Banner. */
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
+import { t } from '../i18n/index.js';
 import { cx, toneClasses } from './cx.js';
 
 /**
@@ -31,7 +32,7 @@ export function EmptyState({ title, text, icon: Icon, action, className }) {
  * @param {number} [props.lines] default 3
  * @param {string} [props.label] read by screen readers, default "Laster"
  */
-export function Skeleton({ lines = 3, label = 'Laster', className }) {
+export function Skeleton({ lines = 3, label = t('ui.loading'), className }) {
   return (
     <div role="status" aria-busy="true" aria-label={label} className={cx('space-y-2', className)}>
       {Array.from({ length: lines }, (_, i) => (
@@ -63,7 +64,7 @@ export function Banner({ tone = 'info', title, action, onDismiss, children, clas
         {action ? <div className="mt-2">{action}</div> : null}
       </div>
       {onDismiss ? (
-        <button type="button" onClick={onDismiss} aria-label="Lukk" className="cms-focus -mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-cms-sm hover:bg-surface">
+        <button type="button" onClick={onDismiss} aria-label={t('ui.close')} className="cms-focus -mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-cms-sm hover:bg-surface">
           <X size={14} aria-hidden="true" />
         </button>
       ) : null}

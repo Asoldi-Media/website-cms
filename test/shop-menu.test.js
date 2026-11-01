@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { normalizeShopSettings, SHOP_MODULES } from '../server/shop/settings.js';
 import { NO_SHOP_MODULES, SHOP_EXTRA_PAGES, shopModulesFrom, shopPageBlocked, visibleShopPages } from '../client/shop-modules.js';
+import { effectiveFromLegacy, navGroups, resolvePath } from '../client/app/access.js';
 
 const ALL_LABELS = ['Timer', 'Rabatter', 'Gavekort', 'Abonnement', 'Omtaler', 'Forlatte kasser'];
 const labels = (modules) => visibleShopPages(modules).map((page) => page.label);
@@ -33,10 +34,22 @@ test('before settings load the menu shows no optional page', () => {
   assert.deepEqual(labels(NO_SHOP_MODULES), []);
 });
 
-test('the admin shell builds its shop menu from these helpers', () => {
-  const source = readFileSync(new URL('../client/ClientCMS.jsx', import.meta.url), 'utf8');
-  assert.match(source, /from '\.\/shop-modules\.js'/);
-  assert.match(source, /visibleShopPages\(modules\)\.map\(/);
-  assert.match(source, /shopPageBlocked\(shopPage, modules\)/);
-  assert.equal((source.match(/setModules\(/g) || []).length, (source.match(/setModules\(shopModulesFrom\(/g) || []).length, 'every settings load goes through shopModulesFrom');
+test('the admin shell reads shop modules through these helpers', () => {
+  const source = readFileSync(new URL('../client/app/Shell.jsx', import.meta.url), 'utf8');
+  assert.match(source, /from '\.\.\/shop-modules\.js'/);
+  const loads = (source.match(/setModules\(/g) || []).length;
+  const viaHelper = (source.match(/setModules\((?:data && typeof data === 'object' \? )?shopModulesFrom\(/g) || []).length;
+  const none = (source.match(/setModules\(NO_SHOP_MODULES\)/g) || []).length;
+  assert.equal(loads, viaHelper + none, 'every settings load goes through shopModulesFrom (or shows no optional page)');
+});
+
+test('without the features endpoint, the shop menu follows the shop modules', () => {
+  const ctx = (modules) => ({ rank: 'admin', effective: effectiveFromLegacy({ ecommerce: true }, modules) });
+  const labels = (modules) => navGroups(ctx(modules)).flatMap((g) => g.items.map((r) => r.id));
+  const all = labels(shopModulesFrom(undefined));
+  for (const id of ['bookings', 'reviews', 'marketing.discounts', 'marketing.giftcards', 'marketing.subscriptions', 'orders.abandoned']) assert.ok(all.includes(id), id);
+  const noReviews = labels(shopModulesFrom({ reviews: false }));
+  assert.ok(!noReviews.includes('reviews'), 'a module switched off leaves the menu');
+  assert.equal(resolvePath('/reviews', ctx(shopModulesFrom({ reviews: false }))).access, 'off', 'and its page shows "Ikke aktivert"');
+  assert.deepEqual(labels(NO_SHOP_MODULES).filter((id) => ['bookings', 'reviews', 'orders.abandoned'].includes(id)), [], 'before settings load no optional page shows');
 });

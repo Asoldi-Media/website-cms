@@ -20,7 +20,9 @@
     "test": "node --test test/*.test.js",
     "lint": "eslint server client",
     "build:admin": "vite build",
-    "test:ui-gallery": "node scripts/ui-gallery-smoke.mjs --dist admin-dist"
+    "test:ui-gallery": "node scripts/ui-gallery-smoke.mjs --dist admin-dist",
+    "test:ui-lint": "node scripts/i18n-check.mjs",
+    "test:admin-shell": "node scripts/admin-shell-smoke.mjs"
   },
   "peerDependencies": {
     "express": "^4",

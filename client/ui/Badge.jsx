@@ -1,5 +1,6 @@
 /** Badges: Badge (tone + text), StatusBadge (enum -> label and tone), LockBadge (feature locks). */
 import { Lock } from 'lucide-react';
+import { t } from '../i18n/index.js';
 import { cx, toneClasses } from './cx.js';
 
 /**
@@ -24,7 +25,7 @@ export function Badge({ tone = 'neutral', dot = false, children, className, ...r
  * @param {Record<string, {label: string, tone?: string}>} props.map value -> label and tone
  * @param {string} [props.fallback] label for an unknown value (default 'Ukjent')
  */
-export function StatusBadge({ status, map, fallback = 'Ukjent', className }) {
+export function StatusBadge({ status, map, fallback = t('ui.unknown'), className }) {
   const entry = map?.[status];
   return (
     <Badge tone={entry?.tone || 'neutral'} dot className={className} data-status={status}>
