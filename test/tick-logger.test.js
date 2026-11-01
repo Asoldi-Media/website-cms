@@ -85,3 +85,37 @@ test('tick report: the longest gap and the most processes alive at once', () => 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('tick report: a pid used again after a gap is a new process; a hand-over at the same moment is not an overlap', () => {
+  const at = (m) => new Date(Date.parse('2026-11-01T00:00:00Z') + m * MINUTE).toISOString();
+  const rows = parseTickLog([
+    { kind: 'boot', at: at(0), pid: 7, ppid: 1, execArgv: [], isWorker: false },
+    { kind: 'tick', at: at(5), pid: 7, uptime: 300 },
+    { kind: 'tick', at: at(10), pid: 7, uptime: 600 },
+    // The host stops the app; 50 minutes later a new process gets the same pid.
+    { kind: 'boot', at: at(60), pid: 7, ppid: 1, execArgv: [], isWorker: false },
+    { kind: 'tick', at: at(65), pid: 7, uptime: 300 },
+    // pid 7 is replaced by pid 8 at the same moment it stops.
+    { kind: 'boot', at: at(65), pid: 8, ppid: 1, execArgv: [], isWorker: false },
+    { kind: 'tick', at: at(70), pid: 8, uptime: 300 },
+    // A restart of pid 8 whose boot line is missing: its uptime starts again.
+    { kind: 'tick', at: at(140), pid: 8, uptime: 120 },
+  ].map((l) => JSON.stringify(l)).join('\n')).rows;
+  const report = analyzeTickLog(rows);
+  assert.equal(report.processes, 4, 'two processes with pid 7 and two with pid 8');
+  assert.deepEqual(report.pids.map((p) => [p.pid, p.first, p.last]), [
+    [7, at(0), at(10)],
+    [7, at(60), at(65)],
+    [8, at(65), at(70)],
+    [8, at(140), at(140)],
+  ]);
+  assert.equal(report.maxSimultaneousPids, 1, 'never two at once: the gap is not one long process, the hand-over is not an overlap');
+  assert.deepEqual(report.longestGap, { minutes: 70, from: at(70), to: at(140) });
+  // Two processes that really overlap are still counted, also one that wrote a single line.
+  const overlap = analyzeTickLog(parseTickLog([
+    { kind: 'boot', at: at(0), pid: 20, ppid: 1, execArgv: [], isWorker: false },
+    { kind: 'boot', at: at(3), pid: 21, ppid: 1, execArgv: [], isWorker: true },
+    { kind: 'tick', at: at(5), pid: 20, uptime: 300 },
+  ].map((l) => JSON.stringify(l)).join('\n')).rows);
+  assert.equal(overlap.maxSimultaneousPids, 2);
+});
