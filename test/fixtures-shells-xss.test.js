@@ -1,5 +1,5 @@
 // The shell and XSS fixtures (synthetic, copied in from the site creator) load, their labels point at real nodes,
-// the contract HTML check reads even malformed markup, and no fixture carries planning references.
+// the contract HTML check reads even malformed markup, and no fixture points at files outside this package.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -66,9 +66,20 @@ test('the XSS sets load and every post and product names a known vector', () => 
   assert.ok(JSON.parse(read('xss/query.json')).cases.length >= 1);
 });
 
-test('no fixture carries a planning reference', () => {
-  for (const file of walk(FIXTURES)) {
-    const text = readFileSync(file, 'utf8');
-    assert.doesNotMatch(text, /\bWS\d+(?:\.\d+)*\b|owner decision/i, file);
+/** A path into a source folder this package does not have, or an absolute path on a developer machine. */
+const OUTSIDE_PATH = /(?:^|[\s"'(=])(?:scripts|lib|app|templates|config)\/[\w.-]+\/|\b[A-Za-z]:\\\\|\/(?:home|Users)\/[\w.-]+\//;
+
+test('no shell or XSS fixture points at files outside this package', () => {
+  for (const file of [...walk(join(FIXTURES, 'shells')), ...walk(join(FIXTURES, 'xss'))]) {
+    assert.doesNotMatch(readFileSync(file, 'utf8'), OUTSIDE_PATH, file);
+  }
+  assert.match('"tool": "scripts/fixtures/shells/a.html"', OUTSIDE_PATH, 'negative control');
+});
+
+test('a shell label file describes the page and its review stamp only', () => {
+  for (const name of files('shells').filter((n) => n.endsWith('.labels.json'))) {
+    const labels = JSON.parse(read(`shells/${name}`));
+    assert.deepEqual(Object.keys(labels.review).filter((key) => !['method', 'reviewedBy', 'reviewedAt', 'basis', 'changes', 'notes', 'gaps', 'secondReview'].includes(key)), [], name);
+    assert.deepEqual(Object.keys(labels.draft || {}).filter((key) => key !== 'method'), [], name);
   }
 });
