@@ -1,0 +1,273 @@
+/**
+ * Hub config cache for one site: the answer of the hub's GET /api/hub/site-config, kept in memory
+ * and on disk.
+ *
+ *  - In memory for `ttlMs` (60 s). After that the cached answer is still served while one fetch
+ *    runs in the background (stale-while-revalidate); concurrent callers share that one fetch.
+ *  - Last known good: every valid answer (status 200, a JSON object) is written atomically to
+ *    {dataPath}/cms/private/state/hub-config.json, without the one-shot fields (pendingAdmin,
+ *    pendingSettings, clientAdmin). When the hub fails, the last good answer is served and marked
+ *    stale, also after a restart. `fallback()` is used only when there is no last good answer.
+ *  - A failed fetch is retried at most once per `ttlMs`, so a hub that is down is not asked on
+ *    every request.
+ *  - Local source: {dataPath}/cms/dev-hub-config.json stands in for the hub only when there is no
+ *    hub address and the CMS runs in local mode (CMS_LOCAL_OPEN=1 or the dev server). On any other
+ *    start the file is ignored with a warning, so a stray file on a server cannot grant features.
+ *  - onChange(fn): fn({ config, raw, previous, changed, source }) runs after every good answer,
+ *    before it is served. `raw` still has the one-shot fields; `changed` says whether the answer
+ *    differs from the last one. A failing listener is logged and never stops the answer.
+ */
+import { existsSync, readFileSync, statSync } from 'fs';
+import { join } from 'path';
+import { writeJsonAtomic } from './atomic-write.js';
+
+export const HUB_CONFIG_TTL_MS = 60_000;
+const FETCH_TIMEOUT_MS = 10_000;
+const LKG_VERSION = 1;
+/** Fields of a hub answer that are acted on once and never written to disk. */
+export const ONE_SHOT_FIELDS = Object.freeze(['pendingAdmin', 'pendingSettings', 'clientAdmin']);
+
+/** {dataPath}/cms/private/state/hub-config.json: the last good hub answer. */
+export function hubConfigPath(dataPath) {
+    return join(String(dataPath || ''), 'cms', 'private', 'state', 'hub-config.json');
+}
+
+/** {dataPath}/cms/dev-hub-config.json: the local stand-in for the hub (local mode only). */
+export function devHubConfigPath(dataPath) {
+    return join(String(dataPath || ''), 'cms', 'dev-hub-config.json');
+}
+
+function isPlainObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** The answer without the one-shot fields. */
+export function withoutOneShotFields(raw) {
+    const out = { ...raw };
+    for (const field of ONE_SHOT_FIELDS)
+        delete out[field];
+    return out;
+}
+
+function stableKey(value) {
+    const seen = (v) => {
+        if (Array.isArray(v))
+            return v.map(seen);
+        if (isPlainObject(v))
+            return Object.fromEntries(Object.keys(v).sort().map((k) => [k, seen(v[k])]));
+        return v;
+    };
+    return JSON.stringify(seen(value));
+}
+
+/**
+ * Hub config cache. `prepare(raw)` turns a hub answer into the config the routes use;
+ * `fallback()` gives the config without any hub answer. `clock` and `fetchImpl` are for tests.
+ * Returns { get, refresh, onChange, status, current, linked }.
+ */
+export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_TTL_MS, localMode = false, fetchImpl = fetch, fallback = () => ({}), prepare = (raw) => raw, clock = () => Date.now(), log = console, timeoutMs = FETCH_TIMEOUT_MS } = {}) {
+    const linked = Boolean(hubUrl && siteKey);
+    const base = String(hubUrl || '').replace(/\/$/, '');
+    const lkgFile = hubConfigPath(dataPath);
+    const devFile = devHubConfigPath(dataPath);
+    const listeners = [];
+    /** { config, at, source: 'hub'|'lkg'|'local', stale, key, savedAt } */
+    let current = null;
+    let inFlight = null;
+    let attempted = false;
+    let nextAttemptAt = 0;
+    let lastError = null;
+    let warnedDevFile = false;
+    let local = null; // { mtimeMs, config }
+
+    async function notify(event) {
+        for (const fn of listeners) {
+            try {
+                await fn(event);
+            }
+            catch (error) {
+                log.warn?.(`[cms] A hub config listener failed: ${error?.message || error}`);
+            }
+        }
+    }
+
+    function readLkg() {
+        try {
+            if (!existsSync(lkgFile))
+                return null;
+            const saved = JSON.parse(readFileSync(lkgFile, 'utf8'));
+            if (!isPlainObject(saved?.config))
+                return null;
+            return { config: prepare(saved.config), at: clock(), source: 'lkg', stale: true, key: stableKey(saved.config), savedAt: saved.savedAt || null };
+        }
+        catch (error) {
+            log.warn?.(`[cms] The saved hub config could not be read (${error?.code || error?.message || 'error'}).`);
+            return null;
+        }
+    }
+
+    function writeLkg(kept) {
+        try {
+            const savedAt = new Date(clock()).toISOString();
+            writeJsonAtomic(lkgFile, { v: LKG_VERSION, savedAt, config: kept });
+            return savedAt;
+        }
+        catch (error) {
+            log.warn?.(`[cms] The hub config could not be saved (${error?.code || 'error'}).`);
+            return null;
+        }
+    }
+
+    async function fetchAnswer() {
+        const url = `${base}/api/hub/site-config?site_key=${encodeURIComponent(siteKey)}`;
+        // x-site-key is the preferred channel; ?site_key= stays for hubs that only read the query.
+        const response = await fetchImpl(url, {
+            headers: { Accept: 'application/json', 'x-site-key': siteKey },
+            signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (response.status !== 200) {
+            await response.body?.cancel?.().catch?.(() => { });
+            throw Object.assign(new Error(`hub answered ${response.status}`), { status: response.status });
+        }
+        let raw;
+        try {
+            raw = await response.json();
+        }
+        catch {
+            throw Object.assign(new Error('hub answer is not JSON'), { status: 200 });
+        }
+        if (!isPlainObject(raw))
+            throw Object.assign(new Error('hub answer is not an object'), { status: 200 });
+        return raw;
+    }
+
+    function serve() {
+        if (current)
+            return current.config;
+        const lkg = readLkg();
+        if (lkg) {
+            current = lkg;
+            return current.config;
+        }
+        return fallback();
+    }
+
+    /** One fetch at a time; resolves to the config to serve (never rejects). */
+    function refresh() {
+        if (!linked)
+            return Promise.resolve(localConfig());
+        if (inFlight)
+            return inFlight;
+        attempted = true;
+        inFlight = (async () => {
+            try {
+                const raw = await fetchAnswer();
+                const kept = withoutOneShotFields(raw);
+                const key = stableKey(kept);
+                const config = prepare(raw);
+                const previous = current?.config || null;
+                const changed = !current || current.source !== 'hub' || current.key !== key;
+                await notify({ config, raw, previous, changed, source: 'hub' });
+                const savedAt = changed || !existsSync(lkgFile) ? writeLkg(kept) : current.savedAt;
+                current = { config, at: clock(), source: 'hub', stale: false, key, savedAt };
+                lastError = null;
+                nextAttemptAt = 0;
+                return config;
+            }
+            catch (error) {
+                lastError = { at: new Date(clock()).toISOString(), status: error?.status ?? null, message: String(error?.message || error).slice(0, 200) };
+                nextAttemptAt = clock() + ttlMs;
+                if (current)
+                    current = { ...current, stale: true };
+                return serve();
+            }
+            finally {
+                inFlight = null;
+            }
+        })();
+        return inFlight;
+    }
+
+    async function localConfig() {
+        if (!existsSync(devFile))
+            return fallback();
+        if (hubUrl || !localMode) {
+            if (!warnedDevFile) {
+                warnedDevFile = true;
+                log.warn?.(`[cms] Ignoring ${devFile}: it is used only in local mode without a hub address.`);
+            }
+            return fallback();
+        }
+        let mtimeMs;
+        try {
+            mtimeMs = statSync(devFile).mtimeMs;
+        }
+        catch {
+            return fallback();
+        }
+        if (local && local.mtimeMs === mtimeMs)
+            return local.config;
+        try {
+            const raw = JSON.parse(readFileSync(devFile, 'utf8'));
+            if (!isPlainObject(raw))
+                throw new Error('not an object');
+            const config = prepare(raw);
+            const previous = local?.config || null;
+            await notify({ config, raw, previous, changed: true, source: 'local' });
+            local = { mtimeMs, config };
+            return config;
+        }
+        catch (error) {
+            log.warn?.(`[cms] ${devFile} could not be read (${error?.message || 'error'}); using the built-in defaults.`);
+            local = null;
+            return fallback();
+        }
+    }
+
+    /**
+     * The config to use now. Fresh enough: from memory. Older: from memory while one fetch runs in
+     * the background. The first call waits for the hub, and so does every call that comes while
+     * that first fetch runs. `fresh: true` waits for a new answer (one fetch shared by concurrent
+     * callers), and still gets the last good one when the hub fails.
+     */
+    async function get({ fresh = false } = {}) {
+        if (!linked)
+            return localConfig();
+        if (fresh || !attempted)
+            return refresh();
+        if (!current && inFlight)
+            return inFlight;
+        const now = clock();
+        if (current && !current.stale && now - current.at < ttlMs)
+            return current.config;
+        if (now >= nextAttemptAt && (!current || now - current.at >= ttlMs || current.stale))
+            void refresh();
+        return serve();
+    }
+
+    return {
+        linked,
+        get,
+        refresh,
+        /** The cached config without asking the hub (null before the first answer). */
+        current: () => (linked ? current?.config || null : local?.config || null),
+        onChange(fn) {
+            if (typeof fn === 'function')
+                listeners.push(fn);
+        },
+        /** { source, stale, at, savedAt, lastError } for diagnostics and tests. */
+        status() {
+            return {
+                linked,
+                source: linked ? current?.source || (attempted ? 'fallback' : null) : local ? 'local' : 'fallback',
+                stale: linked ? Boolean(current?.stale) || (attempted && !current) : false,
+                at: current ? new Date(current.at).toISOString() : null,
+                savedAt: current?.savedAt || null,
+                lastError,
+            };
+        },
+        get lastError() {
+            return lastError;
+        },
+    };
+}
