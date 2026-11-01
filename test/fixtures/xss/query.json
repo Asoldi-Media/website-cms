@@ -1,0 +1,55 @@
+{
+  "$comment": "Reflected parameters: the rendered page must escape the value and never redirect to a non-http(s) or foreign URL.",
+  "version": 1,
+  "cases": [
+    {
+      "id": "code-script",
+      "path": "/handlekurv",
+      "param": "code",
+      "value": "<script>alert(1)</script>",
+      "expect": "escaped"
+    },
+    {
+      "id": "code-svg",
+      "path": "/handlekurv",
+      "param": "code",
+      "value": "\"><svg onload=alert(1)>",
+      "expect": "escaped"
+    },
+    {
+      "id": "ref-breakout",
+      "path": "/kasse/bekreftelse",
+      "param": "ref",
+      "value": "\"><img src=x onerror=alert(1)>",
+      "expect": "escaped"
+    },
+    {
+      "id": "next-js",
+      "path": "/api/cms/discount/SOMMER",
+      "param": "next",
+      "value": "javascript:alert(1)",
+      "expect": "no-redirect-to-value"
+    },
+    {
+      "id": "next-foreign",
+      "path": "/api/cms/discount/SOMMER",
+      "param": "next",
+      "value": "https://evil.invalid/",
+      "expect": "no-redirect-to-value"
+    },
+    {
+      "id": "next-protocol-relative",
+      "path": "/api/cms/discount/SOMMER",
+      "param": "next",
+      "value": "//evil.invalid/",
+      "expect": "no-redirect-to-value"
+    },
+    {
+      "id": "q-encoded",
+      "path": "/sok",
+      "param": "q",
+      "value": "%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E",
+      "expect": "escaped"
+    }
+  ]
+}

@@ -1,0 +1,406 @@
+{
+  "$comment": "Catalog products carrying every vector in vectors.json in the description (and some names).",
+  "version": 1,
+  "products": [
+    {
+      "id": "xss-prod-1",
+      "name": "Produkt <script>alert(1)</script>",
+      "price": 100,
+      "description": "<p>Beskrivelse</p><script>alert(1)</script>",
+      "vector": "script-tag",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-2",
+      "name": "Produkt 2",
+      "price": 101,
+      "description": "<p>Beskrivelse</p><SCRIPT SRC=https://xss.invalid/x.js></SCRIPT>",
+      "vector": "script-src-upper",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-3",
+      "name": "Produkt 3",
+      "price": 102,
+      "description": "<p>Beskrivelse</p><scr<script>ipt>alert(1)</scr</script>ipt>",
+      "vector": "script-nested-evasion",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-4",
+      "name": "Produkt 4",
+      "price": 103,
+      "description": "<p>Beskrivelse</p><img src=x onerror=alert(1)>",
+      "vector": "img-onerror",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-5",
+      "name": "Produkt 5",
+      "price": 104,
+      "description": "<p>Beskrivelse</p><img src=x onerror=\"&#0000106&#0000097&#0000118&#0000097&#0000115&#0000099&#0000114&#0000105&#0000112&#0000116&#0000058&#0000097&#0000108&#0000101&#0000114&#0000116&#0000040&#0000049&#0000041\">",
+      "vector": "img-onerror-entities",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-6",
+      "name": "Produkt 6",
+      "price": 105,
+      "description": "<p>Beskrivelse</p><img src=x:alert(alt) onerror=eval(src) alt=0>",
+      "vector": "img-onerror-eval-src",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-7",
+      "name": "Produkt 7",
+      "price": 106,
+      "description": "<p>Beskrivelse</p><svg onload=alert(1)>",
+      "vector": "svg-onload",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-8",
+      "name": "Produkt <svg/onload=alert(1)>",
+      "price": 107,
+      "description": "<p>Beskrivelse</p><svg/onload=alert(1)>",
+      "vector": "svg-slash-onload",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-9",
+      "name": "Produkt 9",
+      "price": 108,
+      "description": "<p>Beskrivelse</p><svg><script>alert(1)</script></svg>",
+      "vector": "svg-script",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-10",
+      "name": "Produkt 10",
+      "price": 109,
+      "description": "<p>Beskrivelse</p><svg><a xlink:href=\"javascript:alert(1)\"><text x=\"20\" y=\"20\">x</text></a></svg>",
+      "vector": "svg-xlink-js",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-11",
+      "name": "Produkt 11",
+      "price": 110,
+      "description": "<p>Beskrivelse</p><input onfocus=alert(1) autofocus>",
+      "vector": "input-autofocus",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-12",
+      "name": "Produkt 12",
+      "price": 111,
+      "description": "<p>Beskrivelse</p><details open ontoggle=alert(1)>",
+      "vector": "details-ontoggle",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-13",
+      "name": "Produkt 13",
+      "price": 112,
+      "description": "<p>Beskrivelse</p><video><source onerror=\"alert(1)\"></video>",
+      "vector": "video-source-onerror",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-14",
+      "name": "Produkt 14",
+      "price": 113,
+      "description": "<p>Beskrivelse</p><body onload=alert(1)>",
+      "vector": "body-onload",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-15",
+      "name": "Produkt <a href=\"javascript:alert(1)\">x</a>",
+      "price": 114,
+      "description": "<p>Beskrivelse</p><a href=\"javascript:alert(1)\">x</a>",
+      "vector": "a-js-url",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-16",
+      "name": "Produkt 16",
+      "price": 115,
+      "description": "<p>Beskrivelse</p><a href=\"JaVaScRiPt:alert(1)\">x</a>",
+      "vector": "a-js-mixed-case",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-17",
+      "name": "Produkt 17",
+      "price": 116,
+      "description": "<p>Beskrivelse</p><a href=\"jav&#x09;ascript:alert(1)\">x</a>",
+      "vector": "a-js-tab",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-18",
+      "name": "Produkt 18",
+      "price": 117,
+      "description": "<p>Beskrivelse</p><a href=\" javascript:alert(1)\">x</a>",
+      "vector": "a-js-leading-space",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-19",
+      "name": "Produkt 19",
+      "price": 118,
+      "description": "<p>Beskrivelse</p><a href=\"&#106;&#97;&#118;&#97;&#115;&#99;&#114;&#105;&#112;&#116;&#58;alert(1)\">x</a>",
+      "vector": "a-js-decimal-entities",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-20",
+      "name": "Produkt 20",
+      "price": 119,
+      "description": "<p>Beskrivelse</p><a href=\"vbscript:msgbox(1)\">x</a>",
+      "vector": "a-vbscript",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-21",
+      "name": "Produkt 21",
+      "price": 120,
+      "description": "<p>Beskrivelse</p><a href=\"data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==\">x</a>",
+      "vector": "a-data-html",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-22",
+      "name": "Produkt <IMG SRC=JaVaScRiPt:alert(1)>",
+      "price": 121,
+      "description": "<p>Beskrivelse</p><IMG SRC=JaVaScRiPt:alert(1)>",
+      "vector": "img-js-src",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-23",
+      "name": "Produkt 23",
+      "price": 122,
+      "description": "<p>Beskrivelse</p><img srcset=\"x 1x, javascript:alert(1) 2x\">",
+      "vector": "img-srcset-js",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-24",
+      "name": "Produkt 24",
+      "price": 123,
+      "description": "<p>Beskrivelse</p><iframe src=\"javascript:alert(1)\"></iframe>",
+      "vector": "iframe-js",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-25",
+      "name": "Produkt 25",
+      "price": 124,
+      "description": "<p>Beskrivelse</p><iframe srcdoc=\"<script>alert(1)</script>\"></iframe>",
+      "vector": "iframe-srcdoc",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-26",
+      "name": "Produkt 26",
+      "price": 125,
+      "description": "<p>Beskrivelse</p><object data=\"javascript:alert(1)\"></object>",
+      "vector": "object-js",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-27",
+      "name": "Produkt 27",
+      "price": 126,
+      "description": "<p>Beskrivelse</p><embed src=\"javascript:alert(1)\">",
+      "vector": "embed-js",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-28",
+      "name": "Produkt 28",
+      "price": 127,
+      "description": "<p>Beskrivelse</p><div style=\"background-image: url(javascript:alert(1))\">x</div>",
+      "vector": "style-url-js",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-29",
+      "name": "Produkt <div style=\"width: expression(alert(1))\">x</div>",
+      "price": 128,
+      "description": "<p>Beskrivelse</p><div style=\"width: expression(alert(1))\">x</div>",
+      "vector": "style-expression",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-30",
+      "name": "Produkt 30",
+      "price": 129,
+      "description": "<p>Beskrivelse</p><style>@import 'javascript:alert(1)';</style>",
+      "vector": "style-import",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-31",
+      "name": "Produkt 31",
+      "price": 130,
+      "description": "<p>Beskrivelse</p><form><button formaction=javascript:alert(1)>x</button></form>",
+      "vector": "form-formaction",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-32",
+      "name": "Produkt 32",
+      "price": 131,
+      "description": "<p>Beskrivelse</p><meta http-equiv=\"refresh\" content=\"0;url=javascript:alert(1)\">",
+      "vector": "meta-refresh",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-33",
+      "name": "Produkt 33",
+      "price": 132,
+      "description": "<p>Beskrivelse</p><link rel=stylesheet href=javascript:alert(1)>",
+      "vector": "link-js",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-34",
+      "name": "Produkt 34",
+      "price": 133,
+      "description": "<p>Beskrivelse</p><base href=\"javascript:alert(1)//\">",
+      "vector": "base-js",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-35",
+      "name": "Produkt 35",
+      "price": 134,
+      "description": "<p>Beskrivelse</p><math><mtext><table><mglyph><style><img src=x onerror=alert(1)>",
+      "vector": "mxss-math-style",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-36",
+      "name": "Produkt <noscript><p title=\"</noscript><img src=x onerror=alert(1)>\">",
+      "price": 135,
+      "description": "<p>Beskrivelse</p><noscript><p title=\"</noscript><img src=x onerror=alert(1)>\">",
+      "vector": "mxss-noscript-title",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-37",
+      "name": "Produkt 37",
+      "price": 136,
+      "description": "<p>Beskrivelse</p><template><img src=x onerror=alert(1)></template>",
+      "vector": "template-img",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-38",
+      "name": "Produkt 38",
+      "price": 137,
+      "description": "<p>Beskrivelse</p>\"><script>alert(1)</script>",
+      "vector": "attr-breakout",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-39",
+      "name": "Produkt 39",
+      "price": 138,
+      "description": "<p>Beskrivelse</p>' onmouseover='alert(1)",
+      "vector": "attr-injection",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    },
+    {
+      "id": "xss-prod-40",
+      "name": "Produkt 40",
+      "price": 139,
+      "description": "<p>Beskrivelse</p>--><script>alert(1)</script><!--",
+      "vector": "comment-breakout",
+      "categoryId": "xss",
+      "productType": "normal",
+      "kind": "physical"
+    }
+  ]
+}
