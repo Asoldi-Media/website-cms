@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -71,20 +72,27 @@ test('tracked files: no secret or blocked path, and planning words and client da
   }
 });
 
-test('the scan finds keys, client data and planning words, and its output never holds a value', async () => {
+test('the scan finds keys, retired secrets, client data and planning words, and its output never holds a value', async () => {
   const dir = makeRepo();
+  const retiredFile = path.join(tempDir('cms-scan-retired-'), 'retired.json');
+  const retiredValue = `old-${randomBytes(8).toString('hex')}`;
+  const salt = randomBytes(16).toString('hex');
+  writeFileSync(retiredFile, JSON.stringify({ salt, entries: [{ label: 'old site secret', length: retiredValue.length, hash: lib.retiredHash(salt, retiredValue) }] }));
   writeFileSync(path.join(dir, 'a.js'), [
     `export const k = '${FAKE_ANTHROPIC}';`,
     '// kontakt: ola.nordmann@kunde-firma.no, +47 958 61 302',
     `// ${taskId}: release trains`,
     'export const ok = "post@example.com";',
+    `export const hub = 'https://hub.test/api?token=${retiredValue}';`,
   ].join('\n'));
   git(dir, ['add', 'a.js']);
-  const result = await runScan(['--staged'], { cwd: dir, env: NO_ENV(dir) });
+  const result = await runScan(['--staged'], { cwd: dir, env: { ...NO_ENV(dir), ASOLDI_RETIRED_SECRETS: retiredFile } });
   assert.equal(result.code, 1);
-  for (const expected of [/a\.js:1 {2}anthropic-key/, /a\.js:2 {2}email/, /a\.js:2 {2}phone/, /a\.js:3 {2}plan-id/]) assert.match(result.out, expected);
+  for (const expected of [/a\.js:1 {2}anthropic-key/, /a\.js:2 {2}email/, /a\.js:2 {2}phone/, /a\.js:3 {2}plan-id/, /a\.js:5 {2}retired-secret {2}\(old site secret\)/]) {
+    assert.match(result.out, expected);
+  }
   assert.doesNotMatch(result.out, /a\.js:4/);
-  for (const value of [FAKE_ANTHROPIC, 'ola.nordmann', '958 61 302']) assert.equal(result.out.includes(value), false);
+  for (const value of [FAKE_ANTHROPIC, 'ola.nordmann', '958 61 302', retiredValue]) assert.equal(result.out.includes(value), false);
 });
 
 test('the legacy sign-in fixture password passes by its hash; another value in that file is still reported', () => {
