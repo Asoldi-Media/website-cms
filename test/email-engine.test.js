@@ -7,11 +7,11 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import express from 'express';
-import { SITE_KEY, api, emailBlock, employee, fakeHub, hubSignature, listen, login, withShop } from './_shop-harness.js';
+import { SITE_KEY, api, emailBlock, employee, fakeHub, hubSignature, hubSignedHeaders, listen, login, withShop } from './_shop-harness.js';
 import createCmsRoutes from '../server/routes.js';
 import { createEmailEngine, decideMode, emailMetaPath } from '../server/email/index.js';
 import { emailIntentsPath, readIntents } from '../server/email/jobs.js';
-import { emailKeyPath } from '../server/email/key.js';
+import { createEmailKey, emailKeyPath } from '../server/email/key.js';
 import { hubTarget } from '../server/hub-credential.js';
 import { cmsSecretsDir } from '../server/secret.js';
 
@@ -82,6 +82,7 @@ async function withSite(fn, { siteConfig = { ...SHOP_CONFIG, email: emailBlock()
   if (provisioned) {
     hub.state.email.key = KEY;
     hub.state.email.keyId = 'ek_1';
+    hub.state.email.seq = 1;
     writeKey(dataPath, hubUrl);
   }
   const app = express();
@@ -103,7 +104,11 @@ async function withSite(fn, { siteConfig = { ...SHOP_CONFIG, email: emailBlock()
 
 function signedPost(url, key, payload, at = Date.now()) {
   const body = JSON.stringify(payload);
-  return fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-asoldi-signature': hubSignature(key, body, at) }, body });
+  return fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...hubSignedHeaders(key, url, { body, now: at }) }, body });
+}
+
+function signedGet(url, key, at = Date.now()) {
+  return fetch(url, { headers: hubSignedHeaders(key, url, { method: 'GET', now: at }) });
 }
 
 test('decideMode: local, unknown, legacy after two missing blocks, explicit off, paused states and the 24 h limit', () => {
@@ -233,16 +238,31 @@ test('(c) hub calls need a signature made with the emailKey: none, another key, 
   await withSite(async ({ base, cms }) => {
     await cms.hubConfig.get({ fresh: true });
     const body = JSON.stringify({ type: 'suppression', siteId: 'site_1', at: new Date().toISOString() });
+    const path = '/api/cms/email/hub-event';
     const post = (headers) => fetch(`${base}/email/hub-event`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body });
     assert.equal((await post({})).status, 401, 'no signature');
-    assert.equal((await post({ 'x-asoldi-signature': hubSignature(OTHER_KEY, body) })).status, 401, 'another key');
-    assert.equal((await post({ 'x-asoldi-signature': hubSignature(SITE_KEY, body) })).status, 401, 'the site key');
-    assert.equal((await post({ 'x-asoldi-signature': hubSignature(KEY, body, Date.now() - 301_000) })).status, 401, 'older than 300 s');
-    assert.equal((await post({ 'x-asoldi-signature': hubSignature(KEY, `${body} `) })).status, 401, 'another body');
-    assert.equal((await post({ 'x-asoldi-signature': hubSignature(KEY, body) })).status, 200, 'the emailKey');
+    assert.equal((await post({ 'x-asoldi-signature': hubSignature(OTHER_KEY, body, Date.now(), { path }) })).status, 401, 'another key');
+    assert.equal((await post({ 'x-asoldi-signature': hubSignature(SITE_KEY, body, Date.now(), { path }) })).status, 401, 'the site key');
+    assert.equal((await post({ 'x-asoldi-signature': hubSignature(KEY, body, Date.now() - 301_000, { path }) })).status, 401, 'older than 300 s');
+    assert.equal((await post({ 'x-asoldi-signature': hubSignature(KEY, `${body} `, Date.now(), { path }) })).status, 401, 'another body');
+    assert.equal((await post({ 'x-asoldi-signature': hubSignature(KEY, body, Date.now(), { path: '/api/cms/email/tick' }) })).status, 401, 'signed for another path');
+    assert.equal((await post({ 'x-asoldi-signature': hubSignature(KEY, body, Date.now(), { method: 'PUT', path }) })).status, 401, 'signed for another method');
+    assert.equal((await post({ 'x-asoldi-signature': hubSignature(KEY, body, Date.now(), { path }) })).status, 200, 'the emailKey');
     assert.equal((await signedPost(`${base}/email/tick`, SITE_KEY, {})).status, 401, 'a wake signed with the site key');
     assert.equal((await fetch(`${base}/email/suppressions`)).status, 401, 'the mirror needs a signature');
-    assert.equal((await fetch(`${base}/email/suppressions`, { headers: { 'x-asoldi-signature': hubSignature(SITE_KEY, '') } })).status, 401);
+    assert.equal((await signedGet(`${base}/email/suppressions`, SITE_KEY)).status, 401);
+  });
+});
+
+test('(c) a signature seen on one hub call opens no other path or query: a replayed GET of the mirror gets 401', async () => {
+  await withSite(async ({ base, cms }) => {
+    await cms.hubConfig.get({ fresh: true });
+    const seen = hubSignedHeaders(KEY, `${base}/email/suppressions?since=2026-11-04T08%3A00%3A00.000Z`, { method: 'GET' });
+    assert.equal((await fetch(`${base}/email/suppressions?since=2026-11-04T08%3A00%3A00.000Z`, { headers: seen })).status, 200, 'the call it was made for');
+    assert.equal((await fetch(`${base}/email/suppressions`, { headers: seen })).status, 401, 'the same signature without the query');
+    assert.equal((await fetch(`${base}/email/suppressions?since=2000-01-01T00%3A00%3A00.000Z`, { headers: seen })).status, 401, 'another since');
+    const tick = hubSignedHeaders(KEY, `${base}/email/tick`, { body: '{}' });
+    assert.equal((await fetch(`${base}/email/hub-event`, { method: 'POST', headers: { 'content-type': 'application/json', ...tick }, body: '{}' })).status, 401, 'a wake signature on the hint path');
   });
 });
 
@@ -256,7 +276,7 @@ test('(c) a hint signed with the emailKey pulls the opt-outs; the hub reads the 
     assert.equal(cms.emailEngine.isSuppressed('avmeldt@example.com', 'campaign'), true);
     assert.equal(cms.emailEngine.isSuppressed('Avmeldt@Example.com', 'cart-recovery'), true);
     assert.equal(cms.emailEngine.isSuppressed('avmeldt@example.com', 'test'), false, 'a marketing opt-out does not stop a test send');
-    const mirror = await fetch(`${base}/email/suppressions`, { headers: { 'x-asoldi-signature': hubSignature(KEY, '') } });
+    const mirror = await signedGet(`${base}/email/suppressions`, KEY);
     assert.equal(mirror.status, 200);
     assert.deepEqual((await mirror.json()).items.map((row) => [row.email, row.scope]), [['avmeldt@example.com', 'marketing']]);
     assert.ok(email.calls.includes('GET /suppressions'), 'pulled with the emailKey');
@@ -326,22 +346,104 @@ test('a key-rotation hint pulls the new key; the old one still verifies hub call
     assert.equal((await rotation.json()).provisioned, true);
     assert.equal(engine.key.current().keyId, 'ek_2');
     assert.notEqual(engine.key.current().key, KEY);
-    assert.equal(engine.verifySignature({ header: hubSignature(KEY, 'x'), body: 'x' }), true, 'the previous key inside its grace time');
-    assert.equal(engine.verifySignature({ header: hubSignature(KEY, 'x', Date.now() + 11 * 60_000), body: 'x', now: Date.now() + 11 * 60_000 }), false, 'not after it');
+    const signed = (key, now) => ({ header: hubSignature(key, 'x', now, { path: '/api/cms/email/tick' }), path: '/api/cms/email/tick', body: 'x', now });
+    assert.equal(engine.verifySignature(signed(KEY, Date.now())), true, 'the previous key inside its grace time');
+    assert.equal(engine.verifySignature(signed(KEY, Date.now() + 11 * 60_000)), false, 'not after it');
     assert.equal(readKeyFile(dataPath).previous.keyId, 'ek_1');
 
     const emp = await employee(base, admin);
     assert.equal((await api(base, emp, 'POST', '/email/reconnect', {})).status, 403);
+  });
+});
+
+test('"Koble til e-post på nytt" on a working site: the key in use stays until a new one is confirmed on both sides, and mail keeps going', async () => {
+  await withSite(async ({ base, dataPath, email, cms, admin }) => {
+    const engine = cms.emailEngine;
+    await cms.hubConfig.get({ fresh: true });
+    assert.equal(engine.mode().mode, 'engine');
+
+    // The hub gives no key (the site left the rollout for a moment): nothing changes here.
     email.offerKey = false;
-    const again = await api(base, admin, 'POST', '/email/reconnect', {});
-    assert.equal(again.status, 202, JSON.stringify(again.data));
-    assert.equal(again.data.code, 'no-key');
-    assert.equal(engine.key.current(), null, 'the local key is gone');
-    assert.equal(again.data.status.mode, 'paused');
+    const refused = await api(base, admin, 'POST', '/email/reconnect', {});
+    assert.equal(refused.status, 202, JSON.stringify(refused.data));
+    assert.equal(refused.data.code, 'no-key');
+    assert.deepEqual(engine.key.current(), { keyId: 'ek_1', key: KEY }, 'the key in use is kept');
+    assert.equal(refused.data.status.mode, 'engine', 'email keeps working');
+    assert.equal((await api(base, admin, 'POST', '/email/test', { to: 'eier@example.com' })).status, 200, 'a test send still goes out');
+
+    // The hub hands out a new key (a rotation for a site that has one): pulled, confirmed, swapped.
     email.offerKey = true;
     const back = await api(base, admin, 'POST', '/email/reconnect', {});
     assert.equal(back.status, 200, JSON.stringify(back.data));
     assert.equal(back.data.status.mode, 'engine');
+    assert.notEqual(email.keyId, 'ek_1');
+    assert.equal(back.data.status.key.keyId, email.keyId, 'the CMS holds the key id the hub confirmed');
+    assert.equal(engine.key.current().key, email.key, 'and the same key');
+    assert.notEqual(engine.key.current().key, KEY);
+    assert.equal(readKeyFile(dataPath).previous.keyId, 'ek_1', 'the old key still verifies hub calls for its grace time');
+    const sends = email.sends.length;
+    assert.equal((await api(base, admin, 'POST', '/email/test', { to: 'eier@example.com' })).status, 200, 'a test send works with the new key');
+    assert.equal(email.sends.length, sends + 1);
+    assert.equal(JSON.stringify(back.data).includes(email.key), false, 'the answer never shows the key');
+
+    // The hub's daily allowance is used up: the button answers 202 and the key stays.
+    email.requestsToday = email.dailyLimit;
+    const limited = await api(base, admin, 'POST', '/email/reconnect', {});
+    assert.equal(limited.status, 202);
+    assert.equal(engine.key.current().key, email.key);
+  });
+});
+
+test('provision requests are rationed: at most two automatic ones per Oslo day, a hint may add a third, the owner always asks; a new day starts over', async () => {
+  const dataPath = tempDir();
+  let now = Date.parse('2026-11-04T07:00:00Z');
+  const requests = [];
+  const hubFetch = async (url) => {
+    requests.push(new URL(url).pathname);
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const key = createEmailKey({ dataPath, hubUrl: 'https://hub.example.com', siteKey: SITE_KEY, hubFetch, clock: () => now, log: { log() {}, warn() {} } });
+    const auto = async () => (await key.provision()).code;
+    assert.equal(await auto(), 'no-key', 'the first automatic request goes out');
+    assert.equal(await auto(), 'waiting', 'the next one waits 10 minutes');
+    now += 10 * 60_000;
+    assert.equal(await auto(), 'no-key', 'the second automatic request of the day');
+    for (let i = 0; i < 20; i += 1) {
+      now += 10 * 60_000;
+      assert.equal(await auto(), 'daily-budget', 'no third automatic request that day');
+    }
+    assert.equal(requests.length, 2);
+    assert.equal((await key.provision({ source: 'hint' })).code, 'no-key', 'a hint may use the third');
+    assert.equal((await key.provision({ source: 'hint' })).code, 'daily-budget', 'not a fourth');
+    assert.equal((await key.provision({ force: true })).code, 'no-key', 'the owner\'s button always asks');
+    assert.equal(requests.length, 4);
+    assert.equal(key.status().requestsToday, 4);
+    now = Date.parse('2026-11-05T00:30:00Z'); // 01:30 in Oslo: a new day
+    assert.equal(await auto(), 'no-key', 'a new Oslo day starts over');
+    assert.equal(requests.length, 5);
+    assert.ok(requests.every((p) => p === '/api/hub/email/provision-request'));
+  } finally {
+    rmSync(dataPath, { recursive: true, force: true });
+  }
+});
+
+test('a 401 to a call made with the key keeps the key and makes the next tick pull a new one', async () => {
+  await withSite(async ({ email, cms }) => {
+    const engine = cms.emailEngine;
+    await cms.hubConfig.get({ fresh: true });
+    // The hub no longer knows the CMS's key (its record was restored from an older copy).
+    email.key = 'R'.repeat(43);
+    email.keyId = 'ek_7';
+    email.seq = 7;
+    const sent = await engine.sendTest({ to: 'eier@example.com' });
+    assert.equal(sent.status, 401);
+    assert.deepEqual(engine.key.current(), { keyId: 'ek_1', key: KEY }, 'a refusal never drops the key here');
+    const tick = await engine.tick({ now: Date.now() });
+    assert.equal(tick.ran, true, JSON.stringify(tick));
+    assert.equal(engine.key.current().keyId, 'ek_8', 'the next tick pulled and confirmed a new key');
+    assert.equal(engine.key.current().key, email.key);
+    assert.equal((await engine.sendTest({ to: 'eier@example.com' })).status, 200);
   });
 });
 

@@ -133,28 +133,43 @@ export function emailBlock(over = {}) {
   };
 }
 
-/** x-asoldi-signature for `body` signed with `key` (what the hub sends with its calls to the CMS). */
-export function hubSignature(key, body = '', now = Date.now()) {
+/**
+ * x-asoldi-signature for a hub call to the CMS, signed with `key` the way the hub signs: over
+ * t + "." + METHOD + " " + path (with its query) + "\n" + body. `path` is the CMS path the call
+ * goes to (for example /api/cms/email/hub-event).
+ */
+export function hubSignature(key, body = '', now = Date.now(), { method = 'POST', path = '' } = {}) {
   const t = Math.floor(now / 1000);
-  return `t=${t},v1=${createHmac('sha256', String(key)).update(`${t}.${body}`).digest('hex')}`;
+  return `t=${t},v1=${createHmac('sha256', String(key)).update(`${t}.${method.toUpperCase()} ${path}\n${body}`).digest('hex')}`;
+}
+
+/** The headers of a signed hub call to `url` (method, body and the URL's path with its query). */
+export function hubSignedHeaders(key, url, { method = 'POST', body = '', now = Date.now() } = {}) {
+  const target = new URL(url);
+  return { 'x-asoldi-signature': hubSignature(key, body, now, { method, path: `${target.pathname}${target.search}` }) };
 }
 
 /**
  * The hub's /api/hub/email/* routes as the CMS sees them (the real ones are in asoldi-website
  * lib/routes/email-hub-routes.js and email-site-routes.js):
  *  - provision-request gives the pending key only to a call with the site credential when
- *    `requireCredential` is set (state.credential), and only while `offerKey` is on;
+ *    `requireCredential` is set (state.credential), and only while `offerKey` is on (the site is in
+ *    the rollout). Like the real hub it issues a new pending key when there is none, also for a site
+ *    that already has a key (a rotation), and counts at most `dailyLimit` requests (then { ok: true });
+ *    `requestsToday = 0` starts a new day;
  *  - provision/confirm commits the pending key; anything else gets 401;
  *  - every other route needs x-email-key = the committed key (else 401) and is recorded;
  *  - send dedupes kind:ref:step like the relay (409 duplicate) and answers `sendStatus` when set.
  * The returned state is the fake's memory: keys, sends, calls, suppressions, erased.
  */
 export function mountFakeEmailHub(app) {
-  const email = { requireCredential: false, credential: '', offerKey: true, seq: 0, pendingKey: '', pendingKeyId: '', key: '', keyId: '', previousKey: '', sends: [], calls: [], suppressions: [], erased: [], sendStatus: null, provisionRequests: 0, confirms: 0, seen: new Set() };
+  const email = { requireCredential: false, credential: '', offerKey: true, dailyLimit: 3, requestsToday: 0, seq: 0, pendingKey: '', pendingKeyId: '', key: '', keyId: '', previousKey: '', sends: [], calls: [], suppressions: [], erased: [], sendStatus: null, eraseStatus: null, provisionRequests: 0, confirms: 0, seen: new Set() };
   const newKey = () => randomBytes(32).toString('base64url');
   app.post('/api/hub/email/provision-request', (req, res) => {
     email.provisionRequests += 1;
     if (email.requireCredential && (!email.credential || req.get('x-site-credential') !== email.credential)) return res.json({ ok: true });
+    email.requestsToday += 1;
+    if (email.requestsToday > email.dailyLimit) return res.json({ ok: true });
     if (!email.offerKey) return res.json({ ok: true });
     if (!email.pendingKey) {
       email.seq += 1;

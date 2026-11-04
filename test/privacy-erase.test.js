@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import express from 'express';
-import { SITE_KEY, api, browser, createProduct, emailBlock, employee, fakeHub, hubSignature, listen, login, payStripe } from './_shop-harness.js';
+import { SITE_KEY, api, browser, createProduct, emailBlock, employee, fakeHub, hubSignedHeaders, listen, login, payStripe } from './_shop-harness.js';
 import createCmsRoutes from '../server/routes.js';
 import { createTokenSigner } from '../server/admin-token.js';
 import { emailIntentsPath } from '../server/email/jobs.js';
@@ -111,7 +111,7 @@ async function everyFlow({ base, hub, admin, root, cms }) {
   await cms.hubConfig.get({ fresh: true });
   hub.email.suppressions.push({ email: ERASE, scope: 'marketing', source: 'unsubscribe-link', at: '2026-11-04T08:00:00.000Z', updatedAt: '2026-11-04T08:00:00.000Z' });
   const hint = JSON.stringify({ type: 'suppression', siteId: 'site_1', at: new Date().toISOString() });
-  assert.equal((await fetch(`${base}/email/hub-event`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-asoldi-signature': hubSignature(KEY, hint) }, body: hint })).status, 200);
+  assert.equal((await fetch(`${base}/email/hub-event`, { method: 'POST', headers: { 'content-type': 'application/json', ...hubSignedHeaders(KEY, `${base}/email/hub-event`, { body: hint }) }, body: hint })).status, 200);
   mkdirSync(path.dirname(emailIntentsPath(root)), { recursive: true });
   writeFileSync(emailIntentsPath(root), JSON.stringify({ version: 1, items: [{ id: 'int_1', kind: 'cart-recovery', email: ERASE, status: 'open', steps: [] }, { id: 'int_2', kind: 'cart-recovery', email: 'other@example.no', status: 'open', steps: [] }] }));
 }

@@ -5,28 +5,41 @@
  * Provisioning is a pull (the hub's docs/email-credential.md):
  *  1. POST <hub>/api/hub/email/provision-request with x-site-key; the site credential goes along
  *     (server/hub-credential.js hubFetch). Without a valid credential the hub answers { ok: true }
- *     and nothing else, so no key is ever issued to a caller that only knows the site key.
+ *     and nothing else, so no key is ever issued to a caller that only knows the site key. With
+ *     one, the hub hands out its pending key, or issues one (the first key, or a new key for a site
+ *     that has one: a rotation), within its limit of 3 counted requests per site and Oslo day.
  *  2. A key in the answer is stored as pending.
  *  3. POST <hub>/api/hub/email/provision/confirm with x-email-key = the pending key. On 200 the key
  *     is committed (the earlier key stays valid for hub signatures for 10 minutes, the hub's grace
  *     time); on 401 the pending key is dropped and the committed one stays as it was.
+ * The committed key is only ever replaced by a newly confirmed one: a hub that refuses it (401)
+ * makes the engine ask for a new key, and "Koble til e-post på nytt" (reconnect) asks for one too,
+ * but the old key stays in use, and keeps verifying hub calls, until the new one is confirmed.
+ *
+ * Requests are rationed so the hub's daily allowance is never used up by retries: an automatic
+ * request (no key yet, a 401, the hub's block says not provisioned) goes out at most once per
+ * PROVISION_GAP_MS and at most AUTO_REQUESTS_PER_DAY times per Oslo day; a key-rotation hint may add
+ * one more (at most once a minute, at most 3 a day in all); the owner's button always asks.
  *
  * {dataPath}/cms/private/secrets/email-key.json (mode 0600):
  *   { version, hubOrigin, committed: { keyId, key, committedAt } | null,
  *     previous: { keyId, key, until } | null, pending: { keyId, key, receivedAt } | null,
- *     lastRequestAt }
- * A key made for another hub address is never sent to this one. reconnect() ("Koble til e-post på
- * nytt") deletes the local key and asks for a new one. No key is logged or returned by a route.
+ *     lastRequestAt, requests: { day, auto, total } }
+ * A key made for another hub address is never sent to this one. No key is logged or returned by a
+ * route.
  *
- * verify() checks x-asoldi-signature: t=<unix seconds>,v1=<hex HMAC-SHA256(key, t + "." + body)>
- * against the committed key (and the previous one inside its grace time), within ±300 s. A
- * signature made with anything else, the site key included, is refused.
+ * verify() checks x-asoldi-signature: t=<unix seconds>,v1=<hex HMAC-SHA256(key, t + "." + METHOD +
+ * " " + path with query + "\n" + body)> against the committed key (and the previous one inside its
+ * grace time), within ±300 s. The method and path are signed, so a signature seen on one call does
+ * not open another path or query. A signature made with anything else, the site key included, is
+ * refused.
  */
 import { createHash, createHmac, timingSafeEqual } from 'crypto';
 import { existsSync, mkdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { writeJsonAtomic } from '../atomic-write.js';
 import { hubTarget } from '../hub-credential.js';
+import { zonedDate } from '../scheduler.js';
 import { cmsSecretsDir } from '../secret.js';
 
 export const EMAIL_KEY_FILE = 'email-key.json';
@@ -34,10 +47,18 @@ export const EMAIL_KEY_HEADER = 'x-email-key';
 export const EMAIL_SIGNATURE_HEADER = 'x-asoldi-signature';
 export const SIGNATURE_TOLERANCE_SEC = 300;
 export const PREVIOUS_KEY_GRACE_MS = 10 * 60_000;
-/** A provision request goes out at most this often unless forced (the hub counts 3 a day). */
+/** An automatic provision request goes out at most this often. */
 export const PROVISION_GAP_MS = 10 * 60_000;
+/** Automatic provision requests per Oslo day (the hub counts 3; one is kept for a hint or the owner). */
+export const AUTO_REQUESTS_PER_DAY = 2;
+/** The hub's count of provision requests per site and Oslo day. */
+export const HUB_REQUESTS_PER_DAY = 3;
+/** A key-rotation hint asks at most this often. */
+export const HINT_GAP_MS = 60_000;
 const KEY_RE = /^[A-Za-z0-9_-]{43}$/;
 const KEY_ID_RE = /^ek_\d{1,9}$/;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SOURCES = new Set(['auto', 'hint', 'owner']);
 
 function clean(value, max = 300) {
     return String(value ?? '').trim().slice(0, max);
@@ -62,10 +83,18 @@ function hmacHex(key, text) {
     return createHmac('sha256', String(key)).update(text).digest('hex');
 }
 
-/** The x-asoldi-signature value for a body (what the hub sends; tests and local tools use it). */
-export function signEmailBody(key, body = '', { now = Date.now() } = {}) {
+/**
+ * The text a hub → CMS signature covers: t + "." + METHOD + " " + path (with its query) + "\n" +
+ * body. GET calls sign an empty body.
+ */
+export function signedText(t, { method = 'POST', path = '', body = '' } = {}) {
+    return `${t}.${String(method || 'POST').toUpperCase()} ${String(path ?? '')}\n${String(body ?? '')}`;
+}
+
+/** The x-asoldi-signature value for a call (what the hub sends; tests and local tools use it). */
+export function signEmailCall(key, { method = 'POST', path = '', body = '' } = {}, { now = Date.now() } = {}) {
     const t = Math.floor(now / 1000);
-    return `t=${t},v1=${hmacHex(key, `${t}.${String(body ?? '')}`)}`;
+    return `t=${t},v1=${hmacHex(key, signedText(t, { method, path, body }))}`;
 }
 
 function parseSignature(header) {
@@ -81,8 +110,11 @@ function parseSignature(header) {
     return out;
 }
 
-/** True when `header` signs exactly `body` with `key` and its time is within ±toleranceSec of now. */
-export function verifySignature({ header, body = '', key, now = Date.now(), toleranceSec = SIGNATURE_TOLERANCE_SEC }) {
+/**
+ * True when `header` signs exactly this method, path and body with `key` and its time is within
+ * ±toleranceSec of now.
+ */
+export function verifySignature({ header, method = 'POST', path = '', body = '', key, now = Date.now(), toleranceSec = SIGNATURE_TOLERANCE_SEC }) {
     if (!key)
         return false;
     const parsed = parseSignature(header);
@@ -90,7 +122,7 @@ export function verifySignature({ header, body = '', key, now = Date.now(), tole
         return false;
     if (Math.abs(Math.floor(now / 1000) - parsed.t) > toleranceSec)
         return false;
-    const expected = Buffer.from(hmacHex(key, `${parsed.t}.${String(body ?? '')}`), 'utf8');
+    const expected = Buffer.from(hmacHex(key, signedText(parsed.t, { method, path, body })), 'utf8');
     return parsed.v1.some((candidate) => {
         const given = Buffer.from(candidate, 'utf8');
         return given.length === expected.length && timingSafeEqual(given, expected);
@@ -108,11 +140,17 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
     let inFlight = null;
 
     function empty() {
-        return { version: 1, hubOrigin: hub?.origin || '', committed: null, previous: null, pending: null, lastRequestAt: '' };
+        return { version: 1, hubOrigin: hub?.origin || '', committed: null, previous: null, pending: null, lastRequestAt: '', requests: null };
     }
 
     function validEntry(entry) {
         return entry && KEY_RE.test(clean(entry.key, 100)) && KEY_ID_RE.test(clean(entry.keyId, 40)) ? entry : null;
+    }
+
+    function validRequests(value) {
+        if (!value || typeof value !== 'object' || !DAY_RE.test(clean(value.day, 20)))
+            return null;
+        return { day: clean(value.day, 20), auto: Math.max(0, Number(value.auto) || 0), total: Math.max(0, Number(value.total) || 0) };
     }
 
     /** The stored record; a record made for another hub address reads as empty. */
@@ -132,6 +170,7 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
                 previous: validEntry(raw.previous),
                 pending: validEntry(raw.pending),
                 lastRequestAt: clean(raw.lastRequestAt, 40),
+                requests: validRequests(raw.requests),
             };
         }
         catch {
@@ -157,9 +196,16 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
         return record.committed ? { keyId: record.committed.keyId, key: record.committed.key } : null;
     }
 
+    /** Today's request counts ({ day, auto, total }) at `now`. */
+    function requestsToday(record, now) {
+        const day = zonedDate(now, 'Europe/Oslo');
+        return record.requests?.day === day ? record.requests : { day, auto: 0, total: 0 };
+    }
+
     /** Ids and times only, for the admin and the heartbeat. */
     function status() {
         const record = read();
+        const today = requestsToday(record, clock());
         return {
             linked,
             provisioned: Boolean(record.committed),
@@ -167,6 +213,7 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
             committedAt: record.committed?.committedAt || '',
             pendingKeyId: record.pending?.keyId || '',
             lastRequestAt: record.lastRequestAt || '',
+            requestsToday: today.total,
         };
     }
 
@@ -176,14 +223,17 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
         return key ? { [EMAIL_KEY_HEADER]: key.key } : {};
     }
 
-    /** True when the signature was made with the committed key, or the previous one inside its grace time. */
-    function verify({ header, body = '', now = clock() } = {}) {
+    /**
+     * True when the signature was made for this method, path and body with the committed key, or
+     * the previous one inside its grace time.
+     */
+    function verify({ header, method = 'POST', path = '', body = '', now = clock() } = {}) {
         const record = read();
         const keys = [record.committed?.key];
         const until = Date.parse(record.previous?.until || '');
         if (record.previous?.key && Number.isFinite(until) && until > now)
             keys.push(record.previous.key);
-        return keys.filter(Boolean).some((key) => verifySignature({ header, body, key, now }));
+        return keys.filter(Boolean).some((key) => verifySignature({ header, method, path, body, key, now }));
     }
 
     async function post(path, extraHeaders = {}) {
@@ -225,16 +275,37 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
         return { ok: false, code: response.status === 404 ? 'hub-email-off' : 'hub-error', status: response.status };
     }
 
-    async function runProvision({ force }) {
+    /** Whether a request from `source` may go out now: null, or the code that holds it back. */
+    function heldBack(record, source, now) {
+        if (source === 'owner')
+            return null;
+        const today = requestsToday(record, now);
+        const last = Date.parse(record.lastRequestAt || '');
+        const since = Number.isFinite(last) && now >= last ? now - last : Infinity;
+        if (source === 'hint') {
+            if (today.total >= HUB_REQUESTS_PER_DAY)
+                return 'daily-budget';
+            return since < HINT_GAP_MS ? 'waiting' : null;
+        }
+        if (today.auto >= AUTO_REQUESTS_PER_DAY || today.total >= HUB_REQUESTS_PER_DAY)
+            return 'daily-budget';
+        return since < provisionGapMs ? 'waiting' : null;
+    }
+
+    async function runProvision({ source }) {
         if (!linked)
             return { ok: false, code: 'not-linked' };
         let record = read();
         if (record.pending)
             return confirm(record.pending);
-        const last = Date.parse(record.lastRequestAt || '');
-        if (!force && Number.isFinite(last) && clock() - last < provisionGapMs)
-            return { ok: false, code: 'waiting' };
-        update((r) => ({ ...r, lastRequestAt: new Date(clock()).toISOString() }));
+        const now = clock();
+        const held = heldBack(record, source, now);
+        if (held)
+            return { ok: false, code: held };
+        update((r) => {
+            const today = requestsToday(r, now);
+            return { ...r, lastRequestAt: new Date(now).toISOString(), requests: { day: today.day, auto: today.auto + (source === 'auto' ? 1 : 0), total: today.total + 1 } };
+        });
         let response;
         try {
             response = await post('/api/hub/email/provision-request');
@@ -259,12 +330,15 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
     }
 
     /**
-     * Pull and confirm a key (at most once per provisionGapMs unless `force`). One run at a time
-     * per process. Resolves { ok, code, keyId? } and never throws.
+     * Pull and confirm a key. `source` is 'auto' (default; rationed), 'hint' (a key-rotation hint)
+     * or 'owner' (the owner's button; `force: true` means the same). A pending key is confirmed
+     * without a new request. One run at a time per process. Resolves { ok, code, keyId? } and never
+     * throws.
      */
-    function provision({ force = false } = {}) {
+    function provision({ force = false, source = force ? 'owner' : 'auto' } = {}) {
+        const from = SOURCES.has(source) ? source : 'auto';
         if (!inFlight) {
-            inFlight = runProvision({ force }).catch((error) => {
+            inFlight = runProvision({ source: from }).catch((error) => {
                 log.warn?.(`[cms] Email key provisioning failed (${error?.code || 'error'}).`);
                 return { ok: false, code: 'error' };
             }).finally(() => {
@@ -274,12 +348,14 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
         return inFlight;
     }
 
-    /** "Koble til e-post på nytt": delete the local key, then ask the hub for a new one. */
+    /**
+     * "Koble til e-post på nytt": ask the hub for a new key and confirm it. The key in use stays
+     * until the new one is confirmed, so a refused or empty answer leaves email as it was.
+     */
     async function reconnect() {
         if (!linked)
             return { ok: false, code: 'not-linked' };
-        write({ ...empty() });
-        return provision({ force: true });
+        return provision({ source: 'owner' });
     }
 
     return { linked, current, status, headers, verify, provision, reconnect, path: file };

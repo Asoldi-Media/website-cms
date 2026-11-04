@@ -17,7 +17,9 @@
  *   1. negative control: while the hub does not know the site credential, no key is issued;
  *   2. once the hub knows it, the CMS pulls the key and confirms it, and its mode is engine;
  *   3. a test send from the CMS lands in the hub's safe-mode outbox;
- *   4. the hub's wake runs the CMS tick.
+ *   4. the hub's wake runs the CMS tick (a hub call signed over its method, path and body);
+ *   5. "Koble til e-post på nytt" on the working site gets a new key, confirmed on both sides, and a
+ *      test send and the hub's wake still work with it.
  * Exit 0 when every check passes, 1 otherwise, 2 when it could not run. Nothing leaves this machine.
  */
 import { spawn } from 'node:child_process';
@@ -253,6 +255,19 @@ async function main() {
     const woke = await call(hubBase, `/api/admin/email/sites/${SITE_ID}/wake`, { method: 'POST', headers: hub.admin, body: {} });
     const tickAfter = (await call(cmsBase, '/email/status', { headers: owner })).data?.lastTickAt || '';
     check('the hub wakes the CMS tick', woke.status === 200 && woke.data?.ok === true && woke.data?.answer?.ran === true && tickAfter && tickAfter !== tickBefore, `wake ${woke.status} ${JSON.stringify(woke.data?.answer || woke.data)}`);
+
+    // 5. "Koble til e-post på nytt" on the working site: a new key, confirmed on both sides, and mail keeps going.
+    const keyBefore = (await call(cmsBase, '/email/status', { headers: owner })).data?.key?.keyId || '';
+    const again = await call(cmsBase, '/email/reconnect', { method: 'POST', headers: owner, body: {} });
+    const statusAgain = (await call(cmsBase, '/email/status', { headers: owner })).data || {};
+    const rowAgain = ((await call(hubBase, '/api/admin/email/status', { headers: hub.admin })).data?.sites || []).find((s) => s.siteId === SITE_ID);
+    check('reconnect on a working site: a new key confirmed on both sides', again.status === 200 && statusAgain.mode === 'engine' && statusAgain.key?.keyId && statusAgain.key.keyId !== keyBefore && rowAgain?.key?.confirmed === true && rowAgain.key.keyId === statusAgain.key.keyId, `${keyBefore} -> cms ${statusAgain.key?.keyId || '-'}, hub ${rowAgain?.key?.keyId || '-'} (${again.status} ${again.data?.code || ''})`);
+    const subjectAgain = `Lokal test etter ny nøkkel ${randomBytes(4).toString('hex')}`;
+    const sentAgain = await call(cmsBase, '/email/test', { method: 'POST', headers: owner, body: { to: TEST_TO, subject: subjectAgain } });
+    const outboxAgain = await call(hubBase, '/api/admin/system/outbox?limit=50', { headers: hub.admin });
+    const hitAgain = (Array.isArray(outboxAgain.data?.items) ? outboxAgain.data.items : []).find((item) => String(item.subject || '').includes(subjectAgain));
+    const wokeAgain = await call(hubBase, `/api/admin/email/sites/${SITE_ID}/wake`, { method: 'POST', headers: hub.admin, body: {} });
+    check('mail and the wake keep working with the new key', sentAgain.status === 200 && Boolean(hitAgain) && wokeAgain.status === 200 && wokeAgain.data?.ok === true, `send ${sentAgain.status}, outbox ${hitAgain ? 'hit' : 'miss'}, wake ${wokeAgain.status} ${JSON.stringify(wokeAgain.data?.answer || wokeAgain.data)}`);
   }
   catch (error) {
     console.error(`could not run: ${error?.message || error}`);

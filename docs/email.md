@@ -44,26 +44,39 @@ never logged, never in a heartbeat body). It is fetched by pull (the hub's
 1. `POST <hub>/api/hub/email/provision-request` with `x-site-key` and the site credential
    (`x-site-credential`, server/hub-credential.js). Without a valid credential the hub answers
    `{ "ok": true }` and nothing else, so a caller that only knows the site key never gets a key.
+   With one, the hub hands out its pending key, or issues one: the first key, or a new key for a site
+   that already has one (a rotation). The hub counts at most 3 such requests per site and Oslo day.
 2. The key in the answer is stored as pending.
 3. `POST <hub>/api/hub/email/provision/confirm` with `x-email-key: <pending key>`. On 200 the key
-   is committed; on 401 the pending key is dropped and the committed one stays.
+   is committed and the one before it still verifies the hub's calls for 10 minutes; on 401 the
+   pending key is dropped and the committed one stays.
 
-The CMS asks when a block says `provisioned: false` or the CMS has no key, at most every 10 minutes
-(the hub also limits it to 3 a day). A `key-rotation` hint from the hub pulls the new key at once;
-the old key still verifies the hub's calls for 10 minutes. "Koble til e-post på nytt"
-(`POST /api/cms/email/reconnect`, owner) deletes the local key and asks again; the hub hands out a
-new key after a superadmin rotation.
+The committed key is only ever replaced by a newly confirmed one; the CMS never deletes it. It asks
+for a key:
+
+- automatically, when a block says `provisioned: false`, when it has no key, or after the hub
+  answered 401 to a call made with its key: at most once every 10 minutes and at most twice per
+  Oslo day, so retries never use up the hub's allowance;
+- on a `key-rotation` hint from the hub (signed with the current key): at once, at most once a
+  minute and at most 3 requests that day in all;
+- when the owner presses "Koble til e-post på nytt" (`POST /api/cms/email/reconnect`): always. The
+  key in use stays, and mail keeps going, until the new key is confirmed; an answer without a key
+  changes nothing.
+
+`GET /api/cms/email/status` shows `key.requestsToday`.
 
 Every CMS → hub email call carries `x-email-key`. The heartbeat carries it too once the site has a key.
 
 ## Calls from the hub
 
 The hub signs its calls with the emailKey:
-`x-asoldi-signature: t=<unix seconds>,v1=<hex HMAC-SHA256(emailKey, t + "." + body)>`. The CMS
-accepts a signature within ±300 seconds made with its committed key (or the previous key inside its
-grace time); anything else, a signature made with the site key included, gets 401. The body is the
-exact request body (the empty string for a GET); when the host app already parsed JSON, the CMS
-checks the compact JSON form, which is what the hub sends.
+`x-asoldi-signature: t=<unix seconds>,v1=<hex HMAC-SHA256(emailKey, t + "." + METHOD + " " + path + "\n" + body)>`,
+where `path` is the request path with its query as the CMS receives it (for example
+`/api/cms/email/suppressions?since=2026-11-04T08%3A00%3A00.000Z`). The CMS accepts a signature within
+±300 seconds made with its committed key (or the previous key inside its grace time) for exactly
+that method, path and body; anything else, a signature made with the site key or seen on another
+call included, gets 401. The body is the exact request body (the empty string for a GET); when the
+host app already parsed JSON, the CMS checks the compact JSON form, which is what the hub sends.
 
 | Route | Answer |
 |---|---|
@@ -125,7 +138,7 @@ shows the stamps.
 | `GET /api/cms/email/status` | staff | mode, reason, key id and times (never the key), last tick, due steps |
 | `GET /api/cms/email/quota` | staff | `{ mode, quota }`: the hub's quota view for the site (engine mode) |
 | `POST /api/cms/email/test` | owner | `{ to, subject?, text? }`: a test mail (kind `test`, subject `[TEST] …`); the hub delivers it only to a confirmed owner or a listed test address |
-| `POST /api/cms/email/reconnect` | owner | delete the local key and pull a new one |
+| `POST /api/cms/email/reconnect` | owner | pull and confirm a new key; the key in use stays until then. 200 with the new key id, 202 when the hub gave none (`no-key`, `daily-budget`) |
 | `GET /api/cms/email/outbox` | staff | the local outbox (local mode) |
 
 The route feature table guards these routes like every other: the engine's routes need `email`,
@@ -152,4 +165,6 @@ mode from an empty folder (no `.env`, outbound calls to this machine only) and t
 `dev-server.mjs` (`CMS_HUB_URL`, `CMS_SITE_KEY`), links them with a local site credential, switches
 email on for the test site with `devCmsTargets` pointing at the CMS, then checks: the key is pulled
 and confirmed, a test send lands in the hub's safe-mode outbox, and the hub's wake runs the CMS tick.
-It also checks that no key is issued before the site credential is in place.
+It also checks that no key is issued before the site credential is in place, and that "Koble til
+e-post på nytt" on the working site gets a new key confirmed on both sides while a test send still
+goes out.

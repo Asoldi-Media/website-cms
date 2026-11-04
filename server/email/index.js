@@ -443,7 +443,7 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
     async function handleHubEvent(event = {}, { now = clock() } = {}) {
         const type = clean(event.type, 40);
         if (type === 'key-rotation') {
-            const result = await key.provision({ force: true });
+            const result = await key.provision({ source: 'hint' });
             return { ok: true, type, provisioned: result.ok === true, code: result.code };
         }
         if (type === 'suppression') {

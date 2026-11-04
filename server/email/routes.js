@@ -1,8 +1,9 @@
 /**
  * /api/cms/email/* routes of the email engine.
  *
- * Signed by the hub with this site's emailKey (x-asoldi-signature, server/email/key.js); anything
- * else, a signature made with the site key included, gets 401:
+ * Signed by the hub with this site's emailKey over the method, the path with its query and the body
+ * (x-asoldi-signature, server/email/key.js); anything else, a signature made with the site key or
+ * for another path included, gets 401:
  *   POST /email/tick          the hub's wake: run the tick (at most once a minute) -> { ran, dueSteps }
  *   POST /email/hub-event     { type: 'suppression' | 'key-rotation' }
  *   GET  /email/suppressions  this site's opt-out mirror (the hub reads it to rebuild its record)
@@ -10,7 +11,8 @@
  *   GET  /email/settings      owner: the email settings with meta.editedAt
  *   PUT  /email/settings      owner: change parts; each changed part is stamped as edited, so a
  *                             later settings spec leaves it alone
- *   POST /email/reconnect     owner: "Koble til e-post på nytt" (delete the local key, pull a new one)
+ *   POST /email/reconnect     owner: "Koble til e-post på nytt" (pull and confirm a new key; the key
+ *                             in use stays until the new one is confirmed)
  *   POST /email/test          owner: { to, subject?, text? } a test mail (kind test)
  *   GET  /email/status        staff: mode, key ids, last tick, due steps (no key, no address)
  *   GET  /email/quota         staff: the hub's quota view for this site
@@ -47,6 +49,11 @@ export function signedBodyText(req) {
     return JSON.stringify(body);
 }
 
+/** The path the hub signed: the request's own path with its query, as it arrived (before any mount). */
+export function signedPath(req) {
+    return String(req.originalUrl || req.url || '');
+}
+
 function parsedBody(req) {
     const body = req.body;
     if (isPlainObject(body))
@@ -69,7 +76,7 @@ export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAut
 
     function signedByHub(req, res, next) {
         res.set('Cache-Control', 'no-store');
-        const ok = engine.verifySignature({ header: req.get(EMAIL_SIGNATURE_HEADER), body: signedBodyText(req), now: clock() });
+        const ok = engine.verifySignature({ header: req.get(EMAIL_SIGNATURE_HEADER), method: req.method, path: signedPath(req), body: signedBodyText(req), now: clock() });
         if (!ok) {
             res.status(401).json({ ok: false, code: 'unauthorized' });
             return;
