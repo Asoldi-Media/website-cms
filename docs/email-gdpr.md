@@ -5,6 +5,13 @@ handles the data. The client shop is the controller; Asoldi is the processor and
 through its hub. The registry of stores, retention and the export and erase routes are in
 [personal-data.md](personal-data.md).
 
+**What is built today.** The engine core sends owner test mail and holds the opt-out record; the
+purchase documents and owner notices of the shop are sent as before. The kinds below (reminders,
+sign-ups, review requests, win-back, campaigns) are added by later versions, each with the safeguards
+listed for it. Everything marked *(planned: …)* is the rule that version must build; it is not
+active until that version is released, and a site's privacy text must not describe it as active
+before then.
+
 ## Lawful basis per kind of mail
 
 | Kind | What it is | Basis | Opt-out in the mail |
@@ -34,9 +41,12 @@ For each processing that does not rest on consent or the contract:
   address and the cart are shown.
 - Balancing: the buyer expects the shop to see the purchase; nothing is sent to the buyer; the notice
   goes only to the shop's confirmed owner addresses.
-- Safeguards: masked address in checkout notices, a daily cap per site, no tracking.
+- Safeguards: no tracking; *(planned: the version that adds checkout-started notices)* a masked
+  address in checkout notices and a daily cap per site.
 
-**Abandonment statistics and rows without consent.**
+**Abandonment statistics and rows without consent** *(planned: the version that adds cart
+reminders; today a checkout row is kept as before, and finished checkouts are removed 90 days after
+they started)*.
 - Purpose: the shop sees how many checkouts were left, without contacting anyone.
 - Necessity: counts and cart values need no address; a row without reminder consent keeps only a
   salted hash of the address once the cart is left.
@@ -50,8 +60,9 @@ For each processing that does not rest on consent or the contract:
 - Safeguards: the hub and the site keep only scope, source and time; the hub never uses the provider's
   account-wide block for one shop's opt-out.
 
-**Review requests and win-back mail under the existing-customer exception** (off unless the owner
-switches it on).
+**Review requests and win-back mail under the existing-customer exception** *(planned: the version
+that adds review requests and win-back mail, with the owner's switch for the exception, off by
+default; until then no such mail is sent)*.
 - Purpose: ask a customer about similar products they bought.
 - Necessity: limited to customers of a paid order who were told at checkout and did not object.
 - Balancing: the customer chose to buy and was offered a simple way to say no at checkout and in
@@ -67,9 +78,10 @@ switches it on).
 
 | Data | Kept |
 |---|---|
-| step rows with consent (reminders and the like) | 90 days after they close |
-| rows without consent | a hash only once the cart is left; deleted after 30 days |
-| unconfirmed sign-ups | 30 days after the last confirmation mail |
+| step rows with consent (reminders and the like) | 90 days after they close (the daily retention job) |
+| finished checkouts | 90 days after they started (the daily retention job) |
+| rows without consent | *(planned: cart reminders)* a hash only once the cart is left; deleted after 30 days |
+| unconfirmed sign-ups | *(planned: double opt-in)* 30 days after the last confirmation mail |
 | the opt-out record | while the site exists (as a hash after an erase) |
 | the hub's message log | 400 days, as evidence of what was sent on what basis |
 
