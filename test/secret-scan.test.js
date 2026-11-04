@@ -291,3 +291,15 @@ test('--workspace and --redact read UTF-16 text, list what they did not read and
   assert.equal((await runScan(['--redact', dir], { cwd, env })).code, 3);
   for (const out of [found.out, applied.out, unread.out]) assert.equal(out.includes(FAKE_ANTHROPIC), false);
 });
+
+test('--redact keeps every byte of a Latin-1 file it does not replace', async () => {
+  const cwd = makeRepo();
+  const dir = tempDir('cms-scan-latin1-');
+  // 'Bjørn Ærlig' in Latin-1: 0xF8 and 0xC6 are not UTF-8.
+  const latin1 = (text) => Buffer.from(text, 'latin1');
+  const original = latin1(`Bjørn Ærlig;key ${FAKE_ANTHROPIC}\r\n`);
+  writeFileSync(path.join(dir, 'export.csv'), original);
+  const applied = await runScan(['--redact', dir, '--apply'], { cwd, env: { ...NO_ENV(cwd), ASOLDI_REDACT_BACKUPS: tempDir('cms-scan-latin1-b-') } });
+  assert.equal(applied.code, 0, applied.out);
+  assert.deepEqual(readFileSync(path.join(dir, 'export.csv')), latin1('Bjørn Ærlig;key <redacted:anthropic-key>\r\n'));
+});
