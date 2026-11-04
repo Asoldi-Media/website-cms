@@ -1,0 +1,5 @@
+{
+  "shopUi.ownerOnly": "Bare eier (admin) kan endre dette. Du kan se, men ikke lagre.",
+  "shopUi.requestFailed": "Feil {status}",
+  "shopUi.failed": "Noe gikk galt."
+}

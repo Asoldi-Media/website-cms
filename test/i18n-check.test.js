@@ -56,13 +56,18 @@ test('the admin passes: 0 findings outside the unchanged panels, and en.json cov
   assert.deepEqual(result.failures, []);
   assert.equal(result.strict.violations, 0);
   assert.equal(result.coverage, 1);
-  // The shell, the settings frame and the landing page are among the clean files.
-  for (const file of ['client/app/Shell.jsx', 'client/app/AdminApp.jsx', 'client/panels/settings/screens.jsx', 'client/panels/settings/StaffPanel.jsx', 'client/panels/home/screens.jsx', 'client/ui/DataTable.jsx']) {
-    assert.equal(result.byFile[file], 0, file);
-  }
+  // The shell, every settings page, the landing page with its shop overview, and the shop pages
+  // and shared pieces they use are among the clean files, and none of them may go back on the list.
+  const clean = [
+    'client/app/Shell.jsx', 'client/app/AdminApp.jsx', 'client/ui/DataTable.jsx',
+    'client/panels/settings/screens.jsx', 'client/panels/settings/StaffPanel.jsx', 'client/panels/settings/ShopSettingsPanel.jsx', 'client/panels/settings/PaymentsPanel.jsx',
+    'client/panels/home/screens.jsx', 'client/panels/shop/ShopOpsPanels.jsx', 'client/panels/shared/shop-ui.jsx',
+  ];
+  for (const file of clean) assert.equal(result.byFile[file], 0, file);
   const pending = JSON.parse(readFileSync(path.join(ROOT, 'scripts/i18n-check.pending.json'), 'utf8'));
   for (const file of Object.keys(pending)) assert.match(file, /^client\/panels\//, `${file}: only unchanged panels may wait`);
-  for (const file of ['client/app/Shell.jsx', 'client/panels/settings/screens.jsx', 'client/panels/home/screens.jsx']) assert.ok(!(file in pending), file);
+  for (const file of clean) assert.ok(!(file in pending), file);
+  for (const file of Object.keys(pending)) assert.doesNotMatch(file, /^client\/panels\/(settings|home)\//, `${file}: the settings and home pages are translated`);
 });
 
 test('negative control: a new literal, a grown pending count or a stale entry fails the run', () => {
