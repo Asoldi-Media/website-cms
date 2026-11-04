@@ -152,6 +152,8 @@ export function normalizeOrder(raw) {
         stripeCustomerId: text(raw.stripeCustomerId, 80),
         createdAt,
         updatedAt: raw.updatedAt || createdAt,
+        // Set by a personal-data erase: the row stays for bookkeeping without the buyer's address.
+        ...(raw.gdprErasedAt ? { gdprErasedAt: text(raw.gdprErasedAt, 40) } : {}),
     };
 }
 /** Resolve a dashboard range preset to concrete from/to dates. */

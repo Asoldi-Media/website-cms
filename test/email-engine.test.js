@@ -221,6 +221,7 @@ test('(b) a hub without the email block on two good answers: legacy mode and no 
     await cms.hubConfig.get({ fresh: true });
     assert.deepEqual(cms.emailEngine.mode(), { mode: 'legacy', reason: 'no_email_block' });
     assert.equal(cms.emailEngine.wantsTick(), false, 'the tick does not run');
+    await cms.privacy.applyRetention(Date.now());
     assert.equal(existsSync(path.join(root, 'cms', 'email')), false);
     assert.equal(existsSync(emailKeyPath(root)), false);
     const state = path.join(root, 'cms', 'private', 'state');

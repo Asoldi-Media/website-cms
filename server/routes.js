@@ -58,6 +58,9 @@ import { changedShopSections, createSeedSetupSource, createSettingsSpec, createS
 import { registerEmailSection } from './email/settings.js';
 import { createEmailEngine } from './email/index.js';
 import { mountEmailRoutes } from './email/routes.js';
+import { createPrivacyRegistry } from './privacy/registry.js';
+import { registerBuiltInStores } from './privacy/stores.js';
+import { mountPrivacyRoutes } from './privacy/routes.js';
 import { emitStockChanges } from './shop/stock.js';
 export { resolveCmsDataPath } from './data-path.js';
 export { loadSiteSeed, normalizeSiteSeed } from './site-seed.js';
@@ -1599,6 +1602,21 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         settingsLock: (fn) => settingsSpec.locked(fn),
     });
     mountEmailRoutes(router, { engine: emailEngine, dataPath: resolvedDataPath, adminAuth, ownerAuth: allow(), settingsSpec, clock });
+    /** The personal-data registry (server/privacy/registry.js): one export and one erase over every store. */
+    const privacy = createPrivacyRegistry({ dataPath: resolvedDataPath, clock });
+    registerBuiltInStores(privacy, { store, shop, events, emailEngine, clock });
+    mountPrivacyRoutes(router, {
+        registry: privacy,
+        ownerAuth: allow(),
+        supportAudit: (entry) => {
+            try {
+                sso.audit(entry);
+            }
+            catch (error) {
+                console.warn(`[cms] A personal-data action by Asoldi support could not be written to the sign-in audit log (${error?.code || 'error'}).`);
+            }
+        },
+    });
     // Timed work (scheduler.js): heartbeat, backup prune, event delivery and compaction, the block log, the seed's
     // settings, local posts.
     scheduler.register({ id: 'heartbeat', everyMs: HEARTBEAT_EVERY_MS }, () => sendHeartbeat(), { atBoot: true });
@@ -1618,6 +1636,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     scheduler.register({ id: 'settings.seed', everyMs: 5 * 60 * 1000 }, () => {
         applySeedSetup();
     });
+    // Each personal-data store's own retention rule (server/privacy/stores.js).
+    scheduler.register({ id: 'privacy.retention', at: '04:10', tz: 'Europe/Oslo' }, ({ now }) => privacy.applyRetention(now));
     if (localBlogEnabled(process.env)) {
         // Automatic local posts run only while blog.autoPosts is an effective feature of this site. A site whose plan
         // does not include it says so once per start, naming the key.
@@ -1641,6 +1661,6 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     }
     scheduler.start({ bootDelayMs });
     // For tests and diagnostics; not part of the HTTP API.
-    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine }) });
+    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, privacy }) });
     return router;
 }
