@@ -60,14 +60,18 @@ the owner removes them, because removing a business's records on its behalf need
 
 - An order adds itself to its customer (`orderIds`, `orderCount`, `totalSpentMinor`, first and last
   order time); `customer.created` is emitted once per new row.
+- Every change runs under a short lock shared by every process of the site. When the lock cannot be
+  had within 3 seconds nothing is written: the admin answers 503 `busy`, and an order that could
+  not update its customer row is saved all the same (a warning names the order).
 - Marketing consent is owned here: `consent.marketing = { status: 'granted' | 'withdrawn', at,
   source, text, textHash }`, with the server's time and the exact text the person saw.
 - `patchEmail(email, patch)` is the email engine's hook: it merges into the row's `emailState`
   (`email` stays the address).
 - Admin: `GET /api/cms/shop/admin/customers?filter=buyers|repeat|lapsed90|tag:<tag>|spent-gt:<kr>&q=&page=&pageSize=`
-  (an array, with `X-Total-Count`), `GET …/customers/:id`, `PUT …/customers/:id { tags, note }`, and
-  for the owner `GET …/customers/export.csv?filter=&sep=semicolon` (UTF-8 with a byte order mark; a
-  cell that starts like a formula is quoted).
+  (an array, with `X-Total-Count`; every matching row without `page`/`pageSize`, at most 500 per
+  page with them), `GET …/customers/:id`, `PUT …/customers/:id { tags, note }`, and for the owner
+  `GET …/customers/export.csv?filter=&sep=semicolon` (every matching customer; UTF-8 with a byte
+  order mark; a cell that starts like a formula is quoted).
 
 ## Salted hashes
 

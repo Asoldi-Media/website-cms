@@ -3,12 +3,13 @@
 // CSV export.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { api, browser, createProduct, employee, payStripe, withShop } from './_shop-harness.js';
 import { consentTextHash, createCustomers, normalizeCustomerEmail, parseCustomerFilter } from '../server/shop/customers.js';
 import { createShopDb } from '../server/shop/db.js';
+import { createFileLock } from '../server/file-lock.js';
 
 const NOW = Date.parse('2026-11-04T10:00:00Z');
 const DAY = 86_400_000;
@@ -147,5 +148,54 @@ test('admin: the list keeps its array shape with filters and X-Total-Count; the 
     assert.equal(comma.replace(/^\uFEFF/, '').split('\r\n')[0].split(',').length, 10);
     const detail = await api(base, admin, 'GET', `/shop/admin/customers/${a.id}`);
     assert.equal(detail.data.orders.length, 2);
+  });
+});
+
+test('the unpaged admin list and the owner\'s CSV export hold every customer (700 rows), a page at most 500', async () => {
+  await withShop(async ({ base, root, admin }) => {
+    const at = new Date(NOW).toISOString();
+    const rows = Array.from({ length: 700 }, (_, i) => ({ id: `cus_${i}`, email: `kunde${i}@example.com`, name: '', phone: '', orderIds: [], totalSpentMinor: 0, tags: [], note: '', createdAt: at, updatedAt: at }));
+    mkdirSync(path.join(root, 'cms', 'shop'), { recursive: true });
+    writeFileSync(path.join(root, 'cms', 'shop', 'customers.json'), JSON.stringify(rows));
+    const all = await api(base, admin, 'GET', '/shop/admin/customers');
+    assert.equal(all.data.length, 700, 'every row without paging');
+    assert.equal(all.headers.get('x-total-count'), '700');
+    const page = await api(base, admin, 'GET', '/shop/admin/customers?page=1&pageSize=1000');
+    assert.equal(page.data.length, 500, 'a page is clamped to 500');
+    const second = await api(base, admin, 'GET', '/shop/admin/customers?page=2&pageSize=500');
+    assert.equal(second.data.length, 200);
+    const csv = (await (await fetch(`${base}/shop/admin/customers/export.csv`, { headers: admin })).text()).replace(/^\uFEFF/, '').trim().split('\r\n');
+    assert.equal(csv.length, 701, 'the header and all 700 customers');
+    assert.equal(new Set(csv.slice(1).map((line) => line.split(',')[0])).size, 700);
+  });
+});
+
+test('a customer change that cannot get the lock writes nothing and fails with busy; the admin answers 503 and a later change works', async () => {
+  const dataPath = mkdtempSync(path.join(tmpdir(), 'asoldi-customers-busy-'));
+  try {
+    const db = createShopDb(dataPath);
+    const customers = createCustomers({ db, dataPath, clock: () => NOW, lockWaitMs: 50 });
+    const holder = createFileLock(path.join(dataPath, 'cms', 'private', 'state', 'customers.lock'));
+    assert.equal(holder.tryAcquire(), true);
+    assert.throws(() => customers.upsertFromOrder(order('o1', 'ola@example.com', 1000, 1)), { code: 'busy' });
+    assert.throws(() => customers.setMarketingConsent('ola@example.com', { granted: true, text: 'Ja takk' }), { code: 'busy' });
+    assert.deepEqual(db.list('customers'), [], 'nothing was written without the lock');
+    holder.release();
+    assert.equal(customers.upsertFromOrder(order('o1', 'ola@example.com', 1000, 1)).created, true);
+  } finally {
+    rmSync(dataPath, { recursive: true, force: true });
+  }
+  await withShop(async ({ base, root, admin }) => {
+    const at = new Date(NOW).toISOString();
+    mkdirSync(path.join(root, 'cms', 'shop'), { recursive: true });
+    writeFileSync(path.join(root, 'cms', 'shop', 'customers.json'), JSON.stringify([{ id: 'cus_1', email: 'ola@example.com', orderIds: [], tags: [], note: '', createdAt: at, updatedAt: at }]));
+    const holder = createFileLock(path.join(root, 'cms', 'private', 'state', 'customers.lock'));
+    assert.equal(holder.tryAcquire(), true);
+    const busy = await api(base, admin, 'PUT', '/shop/admin/customers/cus_1', { note: 'Ringer tilbake' });
+    assert.equal(busy.status, 503);
+    assert.equal(busy.data.code, 'busy');
+    assert.equal(JSON.parse(readFileSync(path.join(root, 'cms', 'shop', 'customers.json'), 'utf8'))[0].note, '', 'unchanged');
+    holder.release();
+    assert.equal((await api(base, admin, 'PUT', '/shop/admin/customers/cus_1', { note: 'Ringer tilbake' })).status, 200);
   });
 });

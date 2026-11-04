@@ -130,14 +130,14 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
   // tag:<tag> | spent-gt:<kr>, ?q= and ?page=&pageSize= narrow it, and X-Total-Count gives the full count.
   router.get('/shop/admin/customers', adminAuth, (req, res) => {
     const paged = req.query.page !== undefined || req.query.pageSize !== undefined;
-    const result = shop.customers.list({ filter: clean(req.query.filter, 80) || 'all', q: clean(req.query.q, 80), page: Number(req.query.page) || 1, pageSize: paged ? Number(req.query.pageSize) || 50 : 100_000 });
+    const result = shop.customers.list({ filter: clean(req.query.filter, 80) || 'all', q: clean(req.query.q, 80), ...(paged ? { page: Number(req.query.page) || 1, pageSize: Number(req.query.pageSize) || 50 } : { all: true }) });
     if (!result) return res.status(400).json({ message: 'Ukjent filter.', code: 'bad_filter' });
     res.set('X-Total-Count', String(result.total));
     res.json(result.items);
   });
   // The owner's export of the customer list: UTF-8 with BOM, ?sep=semicolon for Excel with Norwegian settings.
   router.get('/shop/admin/customers/export.csv', ownerAuth, (req, res) => {
-    const result = shop.customers.list({ filter: clean(req.query.filter, 80) || 'all', q: clean(req.query.q, 80), page: 1, pageSize: 100_000 });
+    const result = shop.customers.list({ filter: clean(req.query.filter, 80) || 'all', q: clean(req.query.q, 80), all: true });
     if (!result) return res.status(400).json({ message: 'Ukjent filter.', code: 'bad_filter' });
     const sep = clean(req.query.sep, 20) === 'semicolon' ? ';' : ',';
     const cell = (value) => {
@@ -160,7 +160,14 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
     res.json({ ...c, orders, bookings: db.list('bookings').filter((b) => same(b.customerEmail)), subscriptions: db.list('subscriptions').filter((s) => same(s.email)) });
   });
   router.put('/shop/admin/customers/:id', adminAuth, (req, res) => {
-    const c = shop.customers.update(req.params.id, { note: req.body?.note, tags: Array.isArray(req.body?.tags) ? req.body.tags : undefined });
+    let c;
+    try {
+      c = shop.customers.update(req.params.id, { note: req.body?.note, tags: Array.isArray(req.body?.tags) ? req.body.tags : undefined });
+    } catch (error) {
+      if (error?.code !== 'busy') throw error;
+      res.set('Retry-After', '2');
+      return res.status(503).json({ message: 'Kundelisten er opptatt. Prøv igjen om litt.', code: 'busy' });
+    }
     if (!c) return res.status(404).json({ message: 'Fant ikke kunden.' });
     res.json(c);
   });

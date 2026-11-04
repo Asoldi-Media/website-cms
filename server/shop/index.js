@@ -169,7 +169,14 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
 
   /** Add the order to its customer (made on the first order; server/shop/customers.js). Returns { row, created }, or null without an email. */
   function upsertCustomer(order) {
-    return customers.upsertFromOrder(order);
+    try {
+      return customers.upsertFromOrder(order);
+    } catch (error) {
+      // A busy customer list never stops an order: the order is saved, only its customer row misses this update.
+      if (error?.code !== 'busy') throw error;
+      console.warn(`[cms] Order ${order?.number || order?.id || ''} was not added to its customer row: the customer list was busy.`);
+      return null;
+    }
   }
 
   /** order.created, and order.paid once the money is in, with the customer's order count. */

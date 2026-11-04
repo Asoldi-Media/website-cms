@@ -115,7 +115,12 @@ export function matchesCustomerFilter(row, filter, now = Date.now()) {
 export function createCustomers({ db, dataPath, events: bus = NO_EVENTS, clock = () => Date.now(), lockWaitMs = 3000 } = {}) {
     const lock = createFileLock(join(String(dataPath || ''), 'cms', 'private', 'state', 'customers.lock'), { staleMs: 30_000, clock: () => Date.now() });
 
-    /** Run fn(rows) on the stored rows under the lock; fn returns { rows?, result }. */
+    /**
+     * Run fn(rows) on the stored rows under the lock; fn returns { rows?, result }. When the lock
+     * cannot be had within lockWaitMs nothing is read or written and an error with code 'busy' is
+     * thrown (callers retry, or answer 503): a write without the lock could undo another process's
+     * update.
+     */
     function change(fn) {
         let held;
         try {
@@ -124,6 +129,8 @@ export function createCustomers({ db, dataPath, events: bus = NO_EVENTS, clock =
         catch {
             held = false;
         }
+        if (!held)
+            throw Object.assign(new Error('The customer list is busy; try again.'), { code: 'busy' });
         try {
             const rows = db.list('customers').map(normalizeCustomerRow);
             const out = fn(rows);
@@ -132,8 +139,7 @@ export function createCustomers({ db, dataPath, events: bus = NO_EVENTS, clock =
             return out?.result;
         }
         finally {
-            if (held)
-                lock.release();
+            lock.release();
         }
     }
 
@@ -262,8 +268,11 @@ export function createCustomers({ db, dataPath, events: bus = NO_EVENTS, clock =
         return row;
     }
 
-    /** Admin list: { items, total, page, pageSize }. */
-    function list({ filter = 'all', q = '', page = 1, pageSize = 50, now = clock() } = {}) {
+    /**
+     * Admin list: { items, total, page, pageSize }. A page holds at most 500 rows; `all: true`
+     * returns every matching row in one page (the unpaged admin list and the owner's CSV export).
+     */
+    function list({ filter = 'all', q = '', page = 1, pageSize = 50, all: everyRow = false, now = clock() } = {}) {
         const parsed = parseCustomerFilter(filter);
         if (!parsed)
             return null;
@@ -272,6 +281,8 @@ export function createCustomers({ db, dataPath, events: bus = NO_EVENTS, clock =
             .filter((row) => matchesCustomerFilter(row, parsed, now))
             .filter((row) => !needle || `${row.email} ${row.name} ${row.phone}`.toLowerCase().includes(needle))
             .sort((a, b) => String(b.lastOrderAt || b.updatedAt || '').localeCompare(String(a.lastOrderAt || a.updatedAt || '')));
+        if (everyRow)
+            return { items: rows, total: rows.length, page: 1, pageSize: rows.length };
         const size = Math.max(1, Math.min(500, Number(pageSize) || 50));
         const p = Math.max(1, Number(page) || 1);
         return { items: rows.slice((p - 1) * size, p * size), total: rows.length, page: p, pageSize: size };
