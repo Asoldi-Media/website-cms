@@ -97,6 +97,18 @@ export const ROUTE_FEATURES = Object.freeze({
     'PUT /email-templates/:id': 'email',
     'DELETE /email-templates/:id': 'email',
     'POST /email-templates/import': 'email',
+    // The email engine. Opt-out hints and the opt-out mirror stay open whatever is switched on:
+    // an opt-out must reach the site and the hub's record even after email is turned off.
+    'POST /email/tick': 'email',
+    'POST /email/hub-event': 'retained',
+    'GET /email/suppressions': 'retained',
+    'GET /email/settings': 'email',
+    'PUT /email/settings': 'email',
+    'POST /email/reconnect': 'email',
+    'POST /email/test': 'email',
+    'GET /email/status': 'email',
+    'GET /email/quota': 'email',
+    'GET /email/outbox': 'email',
     // Blog.
     'GET /posts': 'blog.posts',
     'GET /posts/:slug': 'blog.posts',

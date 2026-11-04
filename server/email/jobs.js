@@ -1,0 +1,311 @@
+/**
+ * The email tick and its step executor.
+ *
+ * {dataPath}/cms/email/intents.json holds the rows that send mail in steps: { version, items: [{
+ *   id, kind, email, status, pausedReason, createdAt, closedAt, closeReason,
+ *   steps: [{ i, dueAt, result: 'pending'|'sent'|'skipped_late'|'failed', attempts, retryAt,
+ *             sentAt, messageId, lastError }] }] }.
+ * A kind's module registers a renderer: { feature, render(intent, step, ctx) } returning
+ * { payload } (subject, html, text, to, consent, sender, brand ...), { stop: reason } (close the row)
+ * or { skip: 'late' } (skip this step). The executor owns everything else:
+ *  - it runs under the email lease, and every write of intents.json carries the lease's fence, so a
+ *    process that lost its lease cannot overwrite newer state;
+ *  - a step goes out with ref = intent id and step = its index, so the hub's dedupe makes a repeat
+ *    after a crash a no-op (409 duplicate counts as sent);
+ *  - answers: 200 sent; 409 duplicate sent; 409 suppressed stops the row and mirrors the opt-out;
+ *    429 keeps the step with retryAt; 401, 403, 404 disabled, 503 and an unreachable hub pause the
+ *    row and retry on the next tick (never terminal on their own); other refusals fail the step.
+ *  - a renderer's feature that is not effective pauses the row (feature_off) without closing it.
+ * At most MAX_STEPS_PER_TICK steps go out per tick.
+ */
+import { existsSync, readFileSync } from 'fs';
+import { join } from 'path';
+import { writeJsonAtomic } from '../atomic-write.js';
+import { StaleLeaseError } from './lease.js';
+import { emailDataDir } from './hub.js';
+
+export const MAX_STEPS_PER_TICK = 100;
+export const OPEN_STATUSES = Object.freeze(['open', 'in_sequence', 'paused']);
+const PAUSE_STATUSES = new Set([401, 403, 404, 503, 0]);
+
+function clean(value, max = 300) {
+    return String(value ?? '').trim().slice(0, max);
+}
+
+/** {dataPath}/cms/email/intents.json */
+export function emailIntentsPath(dataPath) {
+    return join(emailDataDir(dataPath), 'intents.json');
+}
+
+/** The stored rows ({ version, items }); a missing or damaged file reads as empty. */
+export function readIntents(dataPath) {
+    try {
+        const file = emailIntentsPath(dataPath);
+        if (!existsSync(file))
+            return { version: 1, items: [] };
+        const raw = JSON.parse(readFileSync(file, 'utf8'));
+        return { version: 1, items: Array.isArray(raw?.items) ? raw.items : [] };
+    }
+    catch {
+        return { version: 1, items: [] };
+    }
+}
+
+/** The first pending step of an open row, when it is due at `now`. */
+export function dueStep(intent, now) {
+    if (!OPEN_STATUSES.includes(intent?.status))
+        return null;
+    const step = (Array.isArray(intent.steps) ? intent.steps : []).find((s) => s?.result === 'pending');
+    if (!step)
+        return null;
+    const dueAt = Date.parse(step.dueAt || '');
+    const retryAt = Date.parse(step.retryAt || '');
+    if (!Number.isFinite(dueAt) || dueAt > now)
+        return null;
+    if (Number.isFinite(retryAt) && retryAt > now)
+        return null;
+    return step;
+}
+
+/** How many rows have a step due at `now`, and the oldest due time. */
+export function dueSummary(dataPath, now) {
+    let count = 0;
+    let oldest = '';
+    for (const intent of readIntents(dataPath).items) {
+        const step = dueStep(intent, now);
+        if (!step)
+            continue;
+        count += 1;
+        if (!oldest || step.dueAt < oldest)
+            oldest = step.dueAt;
+    }
+    return { dueSteps: count, oldestDueAt: oldest };
+}
+
+/**
+ * The executor for one site. deps: dataPath, lease (server/email/lease.js), renderers (Map kind ->
+ * renderer), featureCheck(key) -> { effective }, send(payload, mode) -> { status, body },
+ * isSuppressed(email, kind), noteSuppressed(email), log.
+ */
+export function createStepExecutor({ dataPath, lease, renderers, featureCheck, send, isSuppressed = () => false, noteSuppressed = () => { }, log = console }) {
+    const file = emailIntentsPath(dataPath);
+
+    /** Apply `mutate(intent)` to one row under the fence. Throws StaleLeaseError when the lease is no longer current. */
+    function updateIntent(held, id, mutate) {
+        return lease.fenced(held, () => {
+            const data = readIntents(dataPath);
+            const intent = data.items.find((row) => row?.id === id);
+            if (!intent)
+                return null;
+            mutate(intent);
+            writeJsonAtomic(file, data);
+            return intent;
+        });
+    }
+
+    function stepOf(intent, i) {
+        return (intent.steps || []).find((s) => s.i === i);
+    }
+
+    function pause(held, id, reason, at) {
+        return updateIntent(held, id, (intent) => {
+            intent.status = 'paused';
+            intent.pausedReason = reason;
+            intent.updatedAt = at;
+        });
+    }
+
+    /**
+     * Send every due step (oldest first, at most MAX_STEPS_PER_TICK). Resolves { sent, failed,
+     * paused, stopped, retry }. A stale lease stops the run (StaleLeaseError is rethrown).
+     */
+    async function run(held, { now, mode }) {
+        const at = new Date(now).toISOString();
+        const result = { sent: 0, failed: 0, paused: 0, stopped: 0, retry: 0 };
+        const due = readIntents(dataPath).items
+            .map((intent) => ({ intent, step: dueStep(intent, now) }))
+            .filter((row) => row.step)
+            .sort((a, b) => (a.step.dueAt < b.step.dueAt ? -1 : a.step.dueAt > b.step.dueAt ? 1 : 0))
+            .slice(0, MAX_STEPS_PER_TICK);
+        for (const { intent, step } of due) {
+            held.refresh?.();
+            const renderer = renderers.get(intent.kind);
+            // A kind this version has no renderer for waits for the version that has one.
+            if (!renderer)
+                continue;
+            if (renderer.feature) {
+                const check = await featureCheck(renderer.feature);
+                if (!check?.effective) {
+                    if (intent.status !== 'paused' || intent.pausedReason !== 'feature_off') {
+                        pause(held, intent.id, 'feature_off', at);
+                        result.paused += 1;
+                    }
+                    continue;
+                }
+            }
+            if (isSuppressed(intent.email, intent.kind)) {
+                updateIntent(held, intent.id, (row) => {
+                    row.status = 'stopped';
+                    row.closeReason = 'unsubscribed';
+                    row.closedAt = at;
+                });
+                result.stopped += 1;
+                continue;
+            }
+            let rendered;
+            try {
+                rendered = await renderer.render(intent, step, { now, mode });
+            }
+            catch (error) {
+                log.warn?.(`[cms] Email ${intent.kind} ${intent.id} could not be built: ${error?.message || error}`);
+                pause(held, intent.id, 'render_failed', at);
+                result.paused += 1;
+                continue;
+            }
+            if (rendered?.stop) {
+                updateIntent(held, intent.id, (row) => {
+                    row.status = 'stopped';
+                    row.closeReason = clean(rendered.stop, 60);
+                    row.closedAt = at;
+                });
+                result.stopped += 1;
+                continue;
+            }
+            if (rendered?.skip) {
+                updateIntent(held, intent.id, (row) => {
+                    const s = stepOf(row, step.i);
+                    if (s && s.result === 'pending')
+                        s.result = `skipped_${clean(rendered.skip, 20)}`;
+                });
+                continue;
+            }
+            // Count the attempt before the call, so a crash after it is visible on the next tick.
+            updateIntent(held, intent.id, (row) => {
+                const s = stepOf(row, step.i);
+                if (s) {
+                    s.attempts = (Number(s.attempts) || 0) + 1;
+                    s.lastAttemptAt = at;
+                }
+                if (row.status === 'paused' || row.status === 'open')
+                    row.status = 'in_sequence';
+                row.pausedReason = '';
+            });
+            const payload = { ...(rendered?.payload || {}), kind: intent.kind, ref: intent.id, step: step.i };
+            let answer;
+            try {
+                answer = await send(payload, mode);
+            }
+            catch (error) {
+                answer = { status: 0, body: { ok: false, code: error?.code || 'send_failed' } };
+            }
+            const status = Number(answer?.status) || 0;
+            const code = clean(answer?.body?.code, 60);
+            if (status === 200 || (status === 409 && code === 'duplicate')) {
+                updateIntent(held, intent.id, (row) => {
+                    const s = stepOf(row, step.i);
+                    if (s) {
+                        s.result = 'sent';
+                        s.sentAt = at;
+                        s.messageId = clean(answer?.body?.messageId, 80);
+                        s.retryAt = '';
+                        s.lastError = '';
+                    }
+                    if (!(row.steps || []).some((x) => x.result === 'pending')) {
+                        row.status = 'done';
+                        row.closedAt = at;
+                        row.closeReason = 'sent';
+                    }
+                });
+                result.sent += 1;
+            }
+            else if (status === 409 && code === 'suppressed') {
+                noteSuppressed(intent.email);
+                updateIntent(held, intent.id, (row) => {
+                    row.status = 'stopped';
+                    row.closeReason = 'unsubscribed';
+                    row.closedAt = at;
+                });
+                result.stopped += 1;
+            }
+            else if (status === 429) {
+                const retryAt = Date.parse(answer?.body?.retryAt || '');
+                updateIntent(held, intent.id, (row) => {
+                    const s = stepOf(row, step.i);
+                    if (s) {
+                        s.retryAt = new Date(Number.isFinite(retryAt) ? retryAt : now + 15 * 60_000).toISOString();
+                        s.lastError = code || 'quota';
+                    }
+                });
+                result.retry += 1;
+            }
+            else if (PAUSE_STATUSES.has(status) || status >= 500) {
+                updateIntent(held, intent.id, (row) => {
+                    row.status = 'paused';
+                    row.pausedReason = code || `hub_${status || 'unreachable'}`;
+                    const s = stepOf(row, step.i);
+                    if (s)
+                        s.lastError = code || String(status);
+                });
+                result.paused += 1;
+                // The hub is not taking mail now: the rest waits for the next tick.
+                break;
+            }
+            else {
+                updateIntent(held, intent.id, (row) => {
+                    const s = stepOf(row, step.i);
+                    if (s) {
+                        s.result = 'failed';
+                        s.lastError = code || String(status);
+                    }
+                    if (!(row.steps || []).some((x) => x.result === 'pending')) {
+                        row.status = 'stopped';
+                        row.closeReason = 'refused';
+                        row.closedAt = at;
+                    }
+                });
+                result.failed += 1;
+            }
+        }
+        return result;
+    }
+
+    /** Remove every row of an address (personal-data erase) under the fence. Returns the count. */
+    function eraseEmail(held, email) {
+        const address = clean(email, 320).toLowerCase();
+        if (!address)
+            return 0;
+        return lease.fenced(held, () => {
+            const data = readIntents(dataPath);
+            const kept = data.items.filter((row) => clean(row?.email, 320).toLowerCase() !== address);
+            const removed = data.items.length - kept.length;
+            if (removed)
+                writeJsonAtomic(file, { ...data, items: kept });
+            return removed;
+        });
+    }
+
+    /** Remove rows that closed before `before` (retention) under the fence. Returns the count. */
+    function removeClosedBefore(held, before) {
+        return lease.fenced(held, () => {
+            const data = readIntents(dataPath);
+            const kept = data.items.filter((row) => OPEN_STATUSES.includes(row?.status) || !(Date.parse(row?.closedAt || '') < before));
+            const removed = data.items.length - kept.length;
+            if (removed)
+                writeJsonAtomic(file, { ...data, items: kept });
+            return removed;
+        });
+    }
+
+    return { run, eraseEmail, removeClosedBefore, updateIntent, isStale: (error) => error instanceof StaleLeaseError };
+}
+
+export const EMAIL_TICK_EVERY_MS = 5 * 60_000;
+
+/**
+ * The scheduler job: `email.tick` every 5 minutes (and the scheduler's catch-up at boot and on the
+ * first request after an idle gap), only while the engine has work to do (engine.wantsTick()), so
+ * a site whose email is off writes nothing for it. The hub's wake runs the same tick.
+ */
+export function registerEmailJobs(scheduler, engine) {
+    scheduler.register({ id: 'email.tick', everyMs: EMAIL_TICK_EVERY_MS }, ({ now }) => engine.tick({ now, source: 'scheduler' }), { when: () => engine.wantsTick() });
+}

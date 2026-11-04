@@ -1,0 +1,155 @@
+# Email engine
+
+The CMS decides what mail a site sends and when; the Asoldi hub sends it. The CMS never holds a
+mail provider key. The engine lives in `server/email/` and is created once per site by
+`createCmsRoutes`. Nothing in it reads a new environment variable on a client host.
+
+| File | What it does |
+|---|---|
+| `server/email/index.js` | the engine: mode, tick, wake, opt-out mirror, erase, status |
+| `server/email/key.js` | the site's emailKey: pull, confirm, rotation, "Koble til e-post på nytt", signature check |
+| `server/email/hub.js` | calls to the hub with the emailKey; the local outbox |
+| `server/email/lease.js` | the lease with a fencing token shared by every process of the site |
+| `server/email/jobs.js` | the tick's step executor and the `email.tick` scheduler job |
+| `server/email/secrets.js` | the engine's own secret and `deriveKey(purpose)` |
+| `server/email/settings.js` | `cms/email/settings.json` and the settings spec's `email` section |
+| `server/email/routes.js` | `/api/cms/email/*` |
+
+## Mode
+
+The mode comes only from good answers of the hub's site config (`GET /api/hub/site-config`, through
+the hub config cache). The hub adds an `email` block only for a site whose email it has switched on;
+every other site's answer has no such field.
+
+| Mode | When | What happens |
+|---|---|---|
+| `local` | no hub link (`CMS_HUB_URL` or the site key is missing), or `CMS_LOCAL_OPEN=1` | mail goes to the local outbox `cms/email/outbox/` (JSON plus an HTML copy), listed in the admin |
+| `engine` | the block says `enabled`, not `paused`, `provisioned`, and this CMS holds the confirmed key | mail goes to the hub |
+| `paused` | the block says `paused` (kill switch, or the hub could not read the site's email state: `hub_unavailable`), the key is not confirmed yet (`not_provisioned`; the CMS pulls it), or no good answer with a block came for 24 hours (`hub_unavailable`) | nothing is sent, nothing is closed; the tick keeps trying |
+| `legacy` | the block says `enabled: false` (at once), or two good answers in a row had no block | the site keeps its old behaviour |
+| `unknown` | no answer with a block yet | as legacy |
+
+Stickiness: a failed fetch, a timeout or any non-200 answer never changes the mode. The last good
+block is kept in `cms/email/meta.json` (`lastGoodEmailConfig` with its time) and used for 24 hours.
+A site that has never had a block writes no email file at all; its count of missing blocks stays in
+memory.
+
+## The emailKey
+
+The site key is public, so it never authenticates an email call. Each site gets an emailKey (32
+random bytes, `ek_<n>`), kept in `cms/private/secrets/email-key.json` (mode 0600, never served,
+never logged, never in a heartbeat body). It is fetched by pull (the hub's
+`docs/email-credential.md` is the contract):
+
+1. `POST <hub>/api/hub/email/provision-request` with `x-site-key` and the site credential
+   (`x-site-credential`, server/hub-credential.js). Without a valid credential the hub answers
+   `{ "ok": true }` and nothing else, so a caller that only knows the site key never gets a key.
+2. The key in the answer is stored as pending.
+3. `POST <hub>/api/hub/email/provision/confirm` with `x-email-key: <pending key>`. On 200 the key
+   is committed; on 401 the pending key is dropped and the committed one stays.
+
+The CMS asks when a block says `provisioned: false` or the CMS has no key, at most every 10 minutes
+(the hub also limits it to 3 a day). A `key-rotation` hint from the hub pulls the new key at once;
+the old key still verifies the hub's calls for 10 minutes. "Koble til e-post på nytt"
+(`POST /api/cms/email/reconnect`, owner) deletes the local key and asks again; the hub hands out a
+new key after a superadmin rotation.
+
+Every CMS → hub email call carries `x-email-key`. The heartbeat carries it too once the site has a key.
+
+## Calls from the hub
+
+The hub signs its calls with the emailKey:
+`x-asoldi-signature: t=<unix seconds>,v1=<hex HMAC-SHA256(emailKey, t + "." + body)>`. The CMS
+accepts a signature within ±300 seconds made with its committed key (or the previous key inside its
+grace time); anything else, a signature made with the site key included, gets 401. The body is the
+exact request body (the empty string for a GET); when the host app already parsed JSON, the CMS
+checks the compact JSON form, which is what the hub sends.
+
+| Route | Answer |
+|---|---|
+| `POST /api/cms/email/tick` | the wake: runs the tick (at most once a minute, whoever wakes) and answers `{ ran, dueSteps }` |
+| `POST /api/cms/email/hub-event` | `{ type: "suppression" }` pulls the opt-out rows; `{ type: "key-rotation" }` pulls the new key |
+| `GET /api/cms/email/suppressions[?since=]` | this site's opt-out mirror, for the hub's rebuild: `{ items, next }` |
+
+## The tick
+
+`email.tick` runs on the scheduler every 5 minutes (and in the scheduler's catch-up at start and
+after an idle gap), only while the mode is `engine`, `local` or `paused`, so a site whose email is
+off writes nothing for it. The hub's wake runs the same tick. Each tick:
+
+1. takes the email lease (below); a second caller gets `busy`;
+2. fetches the site config; when that fetch fails, nothing changes but a note in `meta.json`
+   (`hub_unavailable`), and the next good tick sends what is due;
+3. pulls the key when it is missing, and pulls the hub's opt-out rows for the site (every tick, so a
+   lost hint costs at most one tick);
+4. sends the due steps of `cms/email/intents.json` (at most 100 per tick);
+5. writes `lastTickAt` and the tick count.
+
+### Steps
+
+`intents.json` holds rows that send mail in steps (`{ id, kind, email, status, steps: [{ i, dueAt,
+result, attempts, retryAt, sentAt, messageId }] }`). A kind's module registers a renderer
+(`engine.registerRenderer(kind, { feature, render })`) that builds the mail of a step, closes the
+row (`{ stop }`) or skips the step (`{ skip }`). A kind without a renderer waits. A renderer's
+feature that is not effective pauses the row (`feature_off`) without closing it.
+
+Each step goes out with `ref` = the row id and `step` = its index, so the hub's dedupe turns a repeat
+after a crash into `409 duplicate`, which counts as sent. Answers: 200 sent; 409 `suppressed` stops
+the row and mirrors the opt-out; 429 keeps the step with `retryAt`; 401, 403, 404 `disabled`, 503 and
+an unreachable hub pause the row (never terminal on their own) and end the tick; any other refusal
+fails the step.
+
+### Lease and fencing
+
+`cms/private/state/email-lease.lock` (pid, host and time; stale after 2 minutes of wall-clock time,
+or at once when its process is gone) lets one process at a time run the tick. Taking it raises the
+fence number in `state/email-fence.json`. Every write of the step rows, the opt-out mirror and the
+tick fields of `meta.json` runs under a short write lock (`state/email-write.lock`) and only while
+the lease's number is still the newest, so a process that stalled past its lease cannot overwrite
+what the next holder wrote. Writes outside a tick (a mode change after a hub answer, a local note)
+take the same write lock. The lease is exclusive within a process too.
+
+## Settings
+
+`cms/email/settings.json` (server/email/settings.js). `GET` and `PUT /api/cms/email/settings` are
+for the owner (another rank gets 403). `PUT` takes the parts `sender`, `identity`, `recovery`,
+`welcome`, `winback`, `reviewRequest`, `campaigns`, `ownerNotifications`, `consent` and `language`;
+each changed part is stamped as edited in the settings spec's edit map (`email.<part>`), so a later
+`email` section from Asoldi leaves it alone and reports a conflict. `meta.editedAt` in the answer
+shows the stamps.
+
+## Other routes (signed in)
+
+| Route | Who | Answer |
+|---|---|---|
+| `GET /api/cms/email/status` | staff | mode, reason, key id and times (never the key), last tick, due steps |
+| `GET /api/cms/email/quota` | staff | `{ mode, quota }`: the hub's quota view for the site (engine mode) |
+| `POST /api/cms/email/test` | owner | `{ to, subject?, text? }`: a test mail (kind `test`, subject `[TEST] …`); the hub delivers it only to a confirmed owner or a listed test address |
+| `POST /api/cms/email/reconnect` | owner | delete the local key and pull a new one |
+| `GET /api/cms/email/outbox` | staff | the local outbox (local mode) |
+
+The route feature table guards these routes like every other: the engine's routes need `email`,
+while the opt-out hint and the mirror stay open (`retained`), so an opt-out keeps reaching the site
+after email is switched off.
+
+## Heartbeat
+
+Once the hub has sent an email block, the heartbeat carries
+`email: { mode, reason, provisioned, keyId, lastTickAt, dueSteps, oldestDueAt, lastError, last429At, leaseHolderPid }`
+(no address, no key) and the `x-email-key` header.
+
+## Personal data
+
+The engine registers its stores with the personal-data registry ([personal-data.md](personal-data.md)):
+an erase moves the address's opt-out row to its hash (it still blocks sends), removes its step rows
+and outbox mail, and asks the hub to erase its copy (`DELETE /api/hub/email/contacts`). The lawful
+basis of each kind of mail is in [email-gdpr.md](email-gdpr.md).
+
+## Local end-to-end check
+
+`node scripts/email-local-e2e.mjs --hub <path to an asoldi-website checkout>` boots that hub in safe
+mode from an empty folder (no `.env`, outbound calls to this machine only) and this CMS with
+`dev-server.mjs` (`CMS_HUB_URL`, `CMS_SITE_KEY`), links them with a local site credential, switches
+email on for the test site with `devCmsTargets` pointing at the CMS, then checks: the key is pulled
+and confirmed, a test send lands in the hub's safe-mode outbox, and the hub's wake runs the CMS tick.
+It also checks that no key is issued before the site credential is in place.

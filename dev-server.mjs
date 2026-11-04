@@ -48,13 +48,18 @@ export async function startDevHub(configPath, { host = '127.0.0.1' } = {}) {
 }
 
 /**
- * Local CMS dev server: the admin opens without a password on this machine. Without
- * CMS_DEV_HUB_CONFIG every module is on; with it, the site config (features, name, catalog type)
- * comes from that JSON file, as if a hub sent it. Resolves the listening server.
+ * Local CMS dev server: the admin opens without a password on this machine (unless CMS_LOCAL_OPEN
+ * is set to something else). Without CMS_DEV_HUB_CONFIG or CMS_HUB_URL every module is on; with
+ * CMS_DEV_HUB_CONFIG, the site config (features, name, catalog type) comes from that JSON file, as
+ * if a hub sent it. CMS_HUB_URL and CMS_SITE_KEY link the dev server to a real hub on this machine
+ * (a local hub in safe mode), as a client site would be; they win over CMS_DEV_HUB_CONFIG. The site
+ * credential is not enrolled on its own here. Resolves the listening server.
  */
 export async function startDevServer(env = process.env) {
-  const hubConfig = devHubConfigPath(env);
-  if (!hubConfig) {
+  const linkedHubUrl = String(env.CMS_HUB_URL || '').trim();
+  const linkedSiteKey = String(env.CMS_SITE_KEY || '').trim();
+  const hubConfig = linkedHubUrl ? null : devHubConfigPath(env);
+  if (!hubConfig && !linkedHubUrl) {
     env.CMS_DEV_ECOMMERCE = env.CMS_DEV_ECOMMERCE || '1';
     env.CMS_DEV_CATALOG_TYPE = env.CMS_DEV_CATALOG_TYPE || 'menu';
     env.CMS_DEV_EMAIL = env.CMS_DEV_EMAIL || '1';
@@ -73,8 +78,8 @@ export async function startDevServer(env = process.env) {
     '/api/cms',
     createCmsRoutes({
       dataPath: defaultDevDataPath(env),
-      hubUrl: devHub ? devHub.url : '',
-      siteKey: 'local-dev',
+      hubUrl: linkedHubUrl || (devHub ? devHub.url : ''),
+      siteKey: linkedSiteKey || 'local-dev',
       // {data}/cms/dev-hub-config.json may stand in for the hub here (never on a server).
       localMode: true,
       hubEnroll: false,
@@ -83,7 +88,7 @@ export async function startDevServer(env = process.env) {
   mountCmsAdmin(app);
   return new Promise((done) => {
     const server = app.listen(port, host, () => {
-      console.log(`CMS dev listening on http://${host}:${port}/admin${devHub ? ` (site config from ${hubConfig})` : ''}`);
+      console.log(`CMS dev listening on http://${host}:${port}/admin${linkedHubUrl ? ` (hub ${linkedHubUrl})` : devHub ? ` (site config from ${hubConfig})` : ''}`);
       done(server);
     });
     if (devHub) server.on('close', () => devHub.close());
