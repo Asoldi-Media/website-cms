@@ -14,7 +14,7 @@ import { Banner, EmptyState, Skeleton } from '../ui/Feedback.jsx';
 import { Page } from '../ui/Layout.jsx';
 import { Drawer, Menu, useConfirm } from '../ui/Overlay.jsx';
 import { cx } from '../ui/cx.js';
-import { featuresFromLegacy, featuresFromResponse, navGroups, resolvePath, screenLock, settingsSections, switchOnPath } from './access.js';
+import { featuresAfterError, featuresFromLegacy, featuresFromResponse, navGroups, resolvePath, screenLock, settingsSections, switchOnPath } from './access.js';
 import { PasswordDialog } from './PasswordDialog.jsx';
 import { Link, navigate, setLeaveAsk, useRoute } from './router.js';
 import { authHeaders } from './session.js';
@@ -193,6 +193,9 @@ function Loading() {
   );
 }
 
+/** Features while GET /api/cms/features has not answered and there is nothing to keep: no areas. */
+const NO_FEATURES = Object.freeze({ source: 'none', rev: null, effective: new Set(), nodes: new Map(), values: {} });
+
 /**
  * The signed-in admin.
  * @param {object} props
@@ -203,6 +206,7 @@ function Loading() {
 export function Shell({ actor, config, onSignOut }) {
   const { t } = useT();
   const location = useRoute();
+  // undefined while loading, null for the legacy flags, 'failed' when the first request failed.
   const [tree, setTree] = useState(undefined);
   const [treeKey, setTreeKey] = useState(0);
   const [modules, setModules] = useState(null);
@@ -217,18 +221,25 @@ export function Shell({ actor, config, onSignOut }) {
     configureApi({ onFeatureOff: () => setTreeKey((n) => n + 1) });
   }, []);
 
-  // The feature tree; a CMS without the endpoint (404) or an answer of another shape uses the legacy flags.
+  // The feature tree; a CMS without the endpoint (404) or an answer of another shape uses the legacy
+  // flags, and any other failure keeps the features already shown (featuresAfterError).
   useEffect(() => {
     let live = true;
     api.get('/features', { quiet: true })
       .then((body) => live && setTree(featuresFromResponse(body)))
-      .catch(() => live && setTree(null));
+      .catch((error) => live && setTree((previous) => featuresAfterError(error, previous)));
     return () => {
       live = false;
     };
   }, [treeKey]);
 
-  const legacyShop = tree === null && Boolean(config?.features?.ecommerce) && staff;
+  const failed = tree === 'failed';
+  const loaded = failed ? undefined : tree;
+  const retryFeatures = useCallback(() => {
+    setTree(undefined);
+    setTreeKey((n) => n + 1);
+  }, []);
+  const legacyShop = loaded === null && Boolean(config?.features?.ecommerce) && staff;
   useEffect(() => {
     if (!legacyShop) return;
     api.get('/shop/admin/settings', { quiet: true })
@@ -241,8 +252,8 @@ export function Shell({ actor, config, onSignOut }) {
     return () => setLeaveAsk(null);
   }, [confirm, t]);
 
-  const ready = config !== null && tree !== undefined && (!legacyShop || modules !== null);
-  const features = useMemo(() => tree || featuresFromLegacy(config, modules || NO_SHOP_MODULES), [tree, config, modules]);
+  const ready = config !== null && loaded !== undefined && (!legacyShop || modules !== null);
+  const features = useMemo(() => (failed ? NO_FEATURES : loaded || featuresFromLegacy(config, modules || NO_SHOP_MODULES)), [failed, loaded, config, modules]);
   const access = useMemo(() => ({ rank, effective: features.effective }), [rank, features]);
   const groups = useMemo(() => navGroups(access), [access]);
   const sections = useMemo(() => settingsSections(access), [access]);
@@ -262,9 +273,9 @@ export function Shell({ actor, config, onSignOut }) {
   }, [title, siteName, t]);
 
   const onShopSaved = useCallback((next) => {
-    if (tree) setTreeKey((n) => n + 1);
+    if (loaded) setTreeKey((n) => n + 1);
     else if (next?.modules) setModules(shopModulesFrom(next.modules));
-  }, [tree]);
+  }, [loaded]);
 
   const ctx = useMemo(() => ({
     actor,
@@ -284,7 +295,16 @@ export function Shell({ actor, config, onSignOut }) {
   }), [actor, rank, siteName, catalogType, features, sections, location.path, groups, loading, onShopSaved]);
 
   let content;
-  if (!ready || resolved.kind === 'redirect') content = <Loading />;
+  if (failed) {
+    content = (
+      <Page title={t('app.title')}>
+        <Banner tone="danger" title={t('features.failedTitle')} action={<Button onClick={retryFeatures}>{t('features.retry')}</Button>}>
+          {t('features.failedText')}
+        </Banner>
+      </Page>
+    );
+  }
+  else if (!ready || resolved.kind === 'redirect') content = <Loading />;
   else if (resolved.kind === 'none') {
     content = (
       <Page title={t('member.title')}>

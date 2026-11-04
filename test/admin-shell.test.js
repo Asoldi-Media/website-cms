@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { importJsx } from './_jsx.js';
 import { GROUPS, ROUTES } from '../client/app/routes.js';
-import { effectiveFromLegacy, featuresFromLegacy, featuresFromResponse, findRoute, firstPath, lockReason, navGroups, resolvePath, routeAccess, screenLock, settingsSections, switchOnPath } from '../client/app/access.js';
+import { effectiveFromLegacy, featuresAfterError, featuresFromLegacy, featuresFromResponse, findRoute, firstPath, lockReason, navGroups, resolvePath, routeAccess, screenLock, settingsSections, switchOnPath } from '../client/app/access.js';
 import { ADMIN_SCOPE, enterAdminScope } from '../client/app/scope.js';
 import { authErrorKey, paymentsReturnUrl } from '../client/app/session.js';
 
@@ -174,6 +174,25 @@ test('with the features endpoint absent, the legacy hub flags give the tabs the 
   // The social sync placeholder is gone even when the old flag is on.
   assert.ok(!ROUTES.some((r) => /social/i.test(r.id) || /social/i.test(r.path)));
   assert.ok(!effectiveFromLegacy({ socialSync: true }).has('social'));
+});
+
+test('only a CMS without the features endpoint (404) uses the legacy flags; other failures keep what the shell shows', () => {
+  const tree = featuresFromResponse({ rev: 3, effective: { shop: true, blog: true }, nodes: [] });
+  const notFound = { status: 404 };
+  // No endpoint: the legacy flags, also after a tree was shown (a CMS rolled back).
+  assert.equal(featuresAfterError(notFound, undefined), null);
+  assert.equal(featuresAfterError(notFound, tree), null);
+  for (const error of [{ status: 500 }, { status: 503 }, { status: 0, code: 'network' }, { status: 403 }, new Error('boom'), null]) {
+    const name = JSON.stringify(error);
+    assert.equal(featuresAfterError(error, tree), tree, `${name}: the tree stays`);
+    assert.equal(featuresAfterError(error, null), null, `${name}: the legacy flags stay`);
+    assert.equal(featuresAfterError(error, undefined), 'failed', `${name}: nothing yet, so a retry instead of the legacy flags`);
+    assert.equal(featuresAfterError(error, 'failed'), 'failed', name);
+  }
+  // The shell keeps the previous value through a state updater, and shows a retry while it has none.
+  const shell = readFileSync(new URL('../client/app/Shell.jsx', import.meta.url), 'utf8');
+  assert.match(shell, /\.catch\(\(error\) => live && setTree\(\(previous\) => featuresAfterError\(error, previous\)\)\)/);
+  assert.match(shell, /t\('features\.retry'\)/);
 });
 
 test('a writer sees the blog and media only; owner-only routes never open for other ranks', () => {

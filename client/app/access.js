@@ -4,7 +4,8 @@
  * Features come from GET /api/cms/features ({ rev, effective: { key: true }, values, nodes: [{ key,
  * parent, labelNb, labelEn, state, lockText? }] }). A CMS without that endpoint (404) falls back to
  * the hub's legacy flags in GET /api/cms/config, with the shop modules from the shop settings, so
- * every site keeps the tabs it had. The rank check is server/ranks.js canAccessTab, the same rule
+ * every site keeps the tabs it had. Any other failure keeps the features the shell already has
+ * (featuresAfterError). The rank check is server/ranks.js canAccessTab, the same rule
  * the API applies.
  */
 import { canAccessTab, normalizeRank } from '../../server/ranks.js';
@@ -48,6 +49,21 @@ export function featuresFromResponse(body) {
   const effective = new Set(Array.isArray(body.effective) ? body.effective.map(String) : Object.keys(body.effective).filter((key) => body.effective[key] === true));
   const nodes = new Map((Array.isArray(body.nodes) ? body.nodes : []).filter((n) => n && typeof n.key === 'string').map((n) => [n.key, n]));
   return { source: 'tree', rev: body.rev ?? null, effective, nodes, values: body.values && typeof body.values === 'object' ? body.values : {} };
+}
+
+/**
+ * The shell's features after GET /api/cms/features failed. Only a CMS without the endpoint (404)
+ * uses the legacy flags (null). Any other failure (a server error, the network, a refused request)
+ * keeps what the shell already has, so a passing error never swaps a tree-based menu for the legacy
+ * flags, which can show modules the tree locks or hide ones it enables. With nothing loaded yet it
+ * is 'failed', and the shell offers a retry.
+ * @param {{status?: number}|null} error the ApiError
+ * @param {object|null|undefined|'failed'} previous the shell's features (undefined while loading)
+ * @returns {object|null|'failed'}
+ */
+export function featuresAfterError(error, previous) {
+  if (error?.status === 404) return null;
+  return previous === undefined ? 'failed' : previous;
 }
 
 /** The legacy fallback: features from GET /api/cms/config flags and the shop modules. */

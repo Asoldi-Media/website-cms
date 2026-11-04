@@ -96,6 +96,10 @@
   "locked.pendingText": "Denne delen av CMS-et er ikke på plass ennå.",
   "locked.openFeatures": "Åpne funksjoner",
 
+  "features.failedTitle": "Kunne ikke hente menyen",
+  "features.failedText": "CMS-et svarte ikke på hvilke deler som er slått på. Prøv igjen om litt.",
+  "features.retry": "Prøv igjen",
+
   "member.title": "Ingen tilgang ennå",
   "member.text": "Denne innloggingen har ingen deler av CMS-et. Spør eieren av nettsiden om tilgang.",
 
