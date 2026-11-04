@@ -7,10 +7,16 @@
  *  - jsx-literal     a string with letters rendered from a JSX expression ({'Hei'}, {ok ? 'Ja' : 'Nei'});
  *  - locale-missing  toLocaleString(), toLocaleDateString() or toLocaleTimeString() without a locale
  *                    (use fmt from client/i18n, which formats in nb-NO or en-GB, Europe/Oslo);
- *  - unknown-key     t('key') with a key that nb.json does not have;
- *  - missing-en      a nb.json key, or one of its plural forms, that en.json does not have;
- *  - extra-en        an en.json key that nb.json does not have.
- * Brand names in client/i18n/allowlist.json may stand alone. Files listed in
+ *  - unknown-key     t('key') with a key that neither the shell's nb.json nor the file's own panel
+ *                    area's nb.json has;
+ *  - texts-not-loaded  a file that uses its area's keys without importing the area's texts.js;
+ *  - missing-en      a nb.json key, or one of its plural forms, that the en.json next to it lacks;
+ *  - extra-en        an en.json key that the nb.json next to it does not have;
+ *  - duplicate-key   a panel area key that the shell or another area also has;
+ *  - texts-module    an area dictionary without a texts.js that adds it (addTexts).
+ * The shell's texts are client/i18n/{nb,en}.json (the first load); a panel area's are
+ * client/panels/<area>/{nb,en}.json, added by client/panels/<area>/texts.js when the area's chunk
+ * loads. Brand names in client/i18n/allowlist.json may stand alone. Files listed in
  * scripts/i18n-check.pending.json are panels moved into the admin shell unchanged: their counts may
  * only go down, and a file leaves the list when its panel is rebuilt. Every other file must be clean.
  *
@@ -118,15 +124,24 @@ function keysOf(dict) {
   return new Set(Object.keys(dict && typeof dict === 'object' ? dict : {}));
 }
 
+/** The module a relative import in file names, repo-relative ('' for a package). */
+function importTarget(file, source) {
+  return source.startsWith('.') ? path.posix.normalize(path.posix.join(path.posix.dirname(file), source)) : '';
+}
+
 /**
  * Violations in one source file: [{ file, line, column, rule, text }].
  * @param {string} code file contents
  * @param {string} file repo-relative path (for messages)
- * @param {{ parser: object, nbKeys: Set<string>, allow: string[] }} options
+ * @param {{ parser: object, nbKeys: Set<string>, allow: string[], areaKeys?: Set<string>, textsModule?: string }} options
+ *   nbKeys: every key the file may use (the shell's and its area's); areaKeys: its area's own keys,
+ *   which need an import of textsModule (the area's texts.js) so they are there when the file renders.
  */
-export function checkSource(code, file, { parser, nbKeys = new Set(), allow = [] }) {
+export function checkSource(code, file, { parser, nbKeys = new Set(), allow = [], areaKeys = new Set(), textsModule = '' }) {
   const ast = parser.parse(code, { sourceType: 'module', plugins: ['jsx'], errorRecovery: false });
   const out = [];
+  let areaUse = null;
+  const imports = new Set();
   const add = (node, rule, text) => out.push({ file, line: node.loc?.start.line ?? 0, column: (node.loc?.start.column ?? 0) + 1, rule, text: String(text).replace(/\s+/g, ' ').trim().slice(0, 80) });
   const visit = (node, parent) => {
     if (!node || typeof node.type !== 'string') return;
@@ -146,6 +161,9 @@ export function checkSource(code, file, { parser, nbKeys = new Set(), allow = []
         if (text !== null && needsTranslation(text, allow)) add(lit, 'jsx-literal', text);
       }
     }
+    else if (node.type === 'ImportDeclaration' || ((node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration') && node.source)) {
+      imports.add(importTarget(file, node.source.value));
+    }
     else if (node.type === 'CallExpression') {
       const callee = node.callee;
       if (callee?.type === 'MemberExpression' && !callee.computed && LOCALE_METHODS.has(callee.property?.name)) {
@@ -155,9 +173,11 @@ export function checkSource(code, file, { parser, nbKeys = new Set(), allow = []
       if (isTranslateCall(node) && node.arguments[0]) {
         const arg = node.arguments[0];
         if (arg.type === 'StringLiteral' && !nbKeys.has(arg.value)) add(arg, 'unknown-key', arg.value);
+        if (arg.type === 'StringLiteral' && areaKeys.has(arg.value)) areaUse ||= arg;
         if (arg.type === 'TemplateLiteral') {
           const prefix = arg.quasis[0]?.value.cooked ?? '';
           if (prefix && ![...nbKeys].some((key) => key.startsWith(prefix))) add(arg, 'unknown-key', `${prefix}…`);
+          if (prefix && [...areaKeys].some((key) => key.startsWith(prefix))) areaUse ||= arg;
         }
       }
     }
@@ -169,11 +189,12 @@ export function checkSource(code, file, { parser, nbKeys = new Set(), allow = []
     }
   };
   visit(ast.program, null);
+  if (areaUse && !imports.has(textsModule)) add(areaUse, 'texts-not-loaded', `import ${textsModule} before using its keys`);
   return out;
 }
 
-/** Dictionary drift: missing-en and extra-en, plus the share of nb keys that en covers. */
-export function checkDictionaries(nb, en) {
+/** Dictionary drift: missing-en and extra-en, plus the share of nb keys that en covers. file names en.json in messages. */
+export function checkDictionaries(nb, en, file = 'client/i18n/en.json') {
   const out = [];
   const nbKeys = keysOf(nb);
   const enKeys = keysOf(en);
@@ -184,10 +205,51 @@ export function checkDictionaries(nb, en) {
     let ok = enKeys.has(key);
     if (ok && a && typeof a === 'object') ok = Boolean(b && typeof b === 'object' && Object.keys(a).every((form) => typeof b[form] === 'string' || (form !== 'other' && typeof b.other === 'string')));
     if (ok) covered += 1;
-    else out.push({ file: 'client/i18n/en.json', line: 0, column: 0, rule: 'missing-en', text: key });
+    else out.push({ file, line: 0, column: 0, rule: 'missing-en', text: key });
   }
-  for (const key of enKeys) if (!nbKeys.has(key)) out.push({ file: 'client/i18n/en.json', line: 0, column: 0, rule: 'extra-en', text: key });
-  return { violations: out, coverage: nbKeys.size ? covered / nbKeys.size : 1, keys: nbKeys.size };
+  for (const key of enKeys) if (!nbKeys.has(key)) out.push({ file, line: 0, column: 0, rule: 'extra-en', text: key });
+  return { violations: out, coverage: nbKeys.size ? covered / nbKeys.size : 1, keys: nbKeys.size, covered };
+}
+
+/**
+ * The dictionaries: the shell's (area '', client/i18n) and each panel area's that has one
+ * (client/panels/<area>/nb.json and en.json), with the area's texts.js module path.
+ */
+export function loadDictionaries(root = ROOT) {
+  const list = [{ area: '', dir: 'client/i18n' }];
+  const panels = path.join(root, 'client', 'panels');
+  if (existsSync(panels)) {
+    for (const name of readdirSync(panels).sort()) {
+      const dir = `client/panels/${name}`;
+      if (['nb.json', 'en.json'].some((f) => existsSync(path.join(root, dir, f)))) list.push({ area: name, dir });
+    }
+  }
+  return list.map((d) => ({ ...d, texts: d.area ? `${d.dir}/texts.js` : '', nb: readJson(path.join(root, d.dir, 'nb.json'), {}), en: readJson(path.join(root, d.dir, 'en.json'), {}) }));
+}
+
+/** Drift in every dictionary, area keys that repeat another dictionary's key, and areas without a texts.js that adds them. */
+function checkAllDictionaries(root, dicts) {
+  const violations = [];
+  let keys = 0;
+  let covered = 0;
+  const owner = new Map();
+  for (const dict of dicts) {
+    const result = checkDictionaries(dict.nb, dict.en, `${dict.dir}/en.json`);
+    violations.push(...result.violations);
+    keys += result.keys;
+    covered += result.covered;
+    for (const key of keysOf(dict.nb)) {
+      if (owner.has(key)) violations.push({ file: `${dict.dir}/nb.json`, line: 0, column: 0, rule: 'duplicate-key', text: `${key} (also in ${owner.get(key)}/nb.json)` });
+      else owner.set(key, dict.dir);
+    }
+    if (dict.area) {
+      const file = path.join(root, dict.texts);
+      const source = existsSync(file) ? readFileSync(file, 'utf8') : '';
+      const ok = /\baddTexts\(/.test(source) && /from '\.\/nb\.json'/.test(source) && /from '\.\/en\.json'/.test(source);
+      if (!ok) violations.push({ file: dict.texts, line: 0, column: 0, rule: 'texts-module', text: `${dict.texts} must import ./nb.json and ./en.json and pass them to addTexts()` });
+    }
+  }
+  return { violations, coverage: keys ? covered / keys : 1, keys, dictionaries: dicts.length };
 }
 
 function walk(dir, list = []) {
@@ -205,21 +267,25 @@ function walk(dir, list = []) {
  * file over its count, and dictionary drift).
  */
 export function runCheck({ root = ROOT, files, parser = loadParser(), pending = readJson(PENDING_FILE, {}) } = {}) {
-  const nb = readJson(path.join(root, 'client/i18n/nb.json'), {});
-  const en = readJson(path.join(root, 'client/i18n/en.json'), {});
+  const dicts = loadDictionaries(root);
   const allow = readJson(path.join(root, 'client/i18n/allowlist.json'), []);
-  const nbKeys = keysOf(nb);
+  const shellKeys = keysOf(dicts[0].nb);
+  const areas = new Map(dicts.slice(1).map((d) => [d.area, { keys: keysOf(d.nb), texts: d.texts }]));
+  const scopeOf = (name) => {
+    const area = areas.get(name.match(/^client\/panels\/([^/]+)\//)?.[1]);
+    return area ? { nbKeys: new Set([...shellKeys, ...area.keys]), areaKeys: area.keys, textsModule: area.texts } : { nbKeys: shellKeys };
+  };
   const rel = (f) => path.relative(root, path.resolve(root, f)).split(path.sep).join('/');
   const targets = (files?.length ? files.map((f) => path.resolve(root, f)) : walk(path.join(root, 'client'))).filter((f) => !IGNORED.has(rel(f)));
   const violations = [];
   const byFile = {};
   for (const file of targets) {
     const name = rel(file);
-    const found = checkSource(readFileSync(file, 'utf8'), name, { parser, nbKeys, allow });
+    const found = checkSource(readFileSync(file, 'utf8'), name, { parser, allow, ...scopeOf(name) });
     byFile[name] = found.length;
     violations.push(...found);
   }
-  const dict = checkDictionaries(nb, en);
+  const dict = checkAllDictionaries(root, dicts);
   const failures = [...dict.violations];
   for (const [name, count] of Object.entries(byFile)) {
     const limit = Object.prototype.hasOwnProperty.call(pending, name) ? Number(pending[name]) : 0;
@@ -238,6 +304,7 @@ export function runCheck({ root = ROOT, files, parser = loadParser(), pending = 
     pending: { files: Object.keys(pending).length, violations: Object.keys(pending).reduce((n, name) => n + (byFile[name] || 0), 0), limit: Object.values(pending).reduce((n, v) => n + Number(v), 0) },
     coverage: dict.coverage,
     keys: dict.keys,
+    dictionaries: dict.dictionaries,
     failures,
   };
 }
@@ -269,7 +336,7 @@ function main() {
     for (const v of shown) console.log(`${v.file}:${v.line}:${v.column} ${v.rule} ${v.text}${v.limit !== undefined ? ` (pending limit ${v.limit})` : ''}`);
     console.log(`i18n-check: ${result.strict.violations} violation(s) in ${result.strict.files} checked file(s); `
       + `${result.pending.violations} left in ${result.pending.files} unchanged panel file(s) (limit ${result.pending.limit}); `
-      + `en.json covers ${(result.coverage * 100).toFixed(1)}% of ${result.keys} nb.json keys.`);
+      + `en covers ${(result.coverage * 100).toFixed(1)}% of ${result.keys} nb keys in ${result.dictionaries} dictionaries.`);
   }
   process.exit(result.failures.length ? 1 : 0);
 }
