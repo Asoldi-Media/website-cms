@@ -126,3 +126,45 @@ test('a host app that moved to /admin#/... without a hashchange: the first liste
   stopAgain();
   await browserGoes('#/home');
 });
+
+test('a host app that left the admin\'s page owns the address: its hash changes and late redirects are ignored', async () => {
+  await browserGoes('#/home');
+  const unregister = registerLeaveGuard(() => true);
+  let asked = 0;
+  setLeaveAsk(async () => {
+    asked += 1;
+    return false;
+  });
+  let heard = 0;
+  const stop = subscribeRoute(() => {
+    heard += 1;
+  });
+  // The user presses Back from /admin#/home to the host's '/', and the host unmounts the admin a
+  // moment later (a router that renders in a transition): the hashchange reaches a mounted shell.
+  location.pathname = '/';
+  location.hash = '';
+  const before = replaced.length;
+  await listeners.hashchange();
+  assert.equal(currentRoute().path, '/home', 'the host page is not read as an admin route');
+  assert.equal(heard, 0, 'the shell hears nothing');
+  assert.equal(asked, 0, 'no leave question on the host page');
+  // The shell's redirect for '/' (or any other navigate) must not write '#/home' onto the host page.
+  navigate('/home', { replace: true });
+  navigate('/orders');
+  assert.equal(replaced.length, before, 'no replaceState on the host page');
+  assert.equal(location.hash, '', 'the host address keeps no admin hash');
+  assert.equal(location.pathname, '/');
+  stop();
+  unregister();
+  setLeaveAsk(null);
+  // Back on the admin's page: the next shell mount notes it again and follows the address.
+  location.pathname = '/admin';
+  location.hash = '#/orders';
+  const again = subscribeRoute(() => {});
+  assert.equal(currentRoute().path, '/orders');
+  await browserGoes('#/products');
+  assert.equal(currentRoute().path, '/products');
+  navigate('/home', { replace: true });
+  assert.equal(replaced.at(-1), '/admin#/home');
+  again();
+});
