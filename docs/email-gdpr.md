@@ -83,7 +83,7 @@ default; until then no such mail is sent)*.
 | rows without consent | *(planned: cart reminders)* a hash only once the cart is left; deleted after 30 days |
 | unconfirmed sign-ups | *(planned: double opt-in)* 30 days after the last confirmation mail |
 | the opt-out record | while the site exists (as a hash after an erase) |
-| the hub's message log | 400 days, as evidence of what was sent on what basis |
+| the hub's message log | *(planned: the hub's daily log pruning)* 400 days, as evidence of what was sent on what basis |
 
 ## Subprocessors
 
