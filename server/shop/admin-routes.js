@@ -126,23 +126,43 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
     res.json(publicGiftcard(giftcards.all().find((c) => c.id === card.id)));
   });
 
+  // Customers (server/shop/customers.js). The list stays an array; ?filter= buyers | repeat | lapsed90 |
+  // tag:<tag> | spent-gt:<kr>, ?q= and ?page=&pageSize= narrow it, and X-Total-Count gives the full count.
   router.get('/shop/admin/customers', adminAuth, (req, res) => {
-    const q = clean(req.query.q, 80).toLowerCase();
-    const rows = db.list('customers').filter((c) => !q || `${c.email} ${c.name} ${c.phone}`.toLowerCase().includes(q));
-    res.json(rows.sort((a, b) => String(b.lastOrderAt).localeCompare(String(a.lastOrderAt))));
+    const paged = req.query.page !== undefined || req.query.pageSize !== undefined;
+    const result = shop.customers.list({ filter: clean(req.query.filter, 80) || 'all', q: clean(req.query.q, 80), page: Number(req.query.page) || 1, pageSize: paged ? Number(req.query.pageSize) || 50 : 100_000 });
+    if (!result) return res.status(400).json({ message: 'Ukjent filter.', code: 'bad_filter' });
+    res.set('X-Total-Count', String(result.total));
+    res.json(result.items);
+  });
+  // The owner's export of the customer list: UTF-8 with BOM, ?sep=semicolon for Excel with Norwegian settings.
+  router.get('/shop/admin/customers/export.csv', ownerAuth, (req, res) => {
+    const result = shop.customers.list({ filter: clean(req.query.filter, 80) || 'all', q: clean(req.query.q, 80), page: 1, pageSize: 100_000 });
+    if (!result) return res.status(400).json({ message: 'Ukjent filter.', code: 'bad_filter' });
+    const sep = clean(req.query.sep, 20) === 'semicolon' ? ';' : ',';
+    const cell = (value) => {
+      // A leading =, +, - or @ would run as a formula in a spreadsheet: it is quoted with a leading apostrophe.
+      const raw = String(value ?? '');
+      const text = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return /["\r\n;,']/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    };
+    const header = ['E-post', 'Navn', 'Telefon', 'Antall ordre', 'Totalt (kr)', 'Første ordre', 'Siste ordre', 'Tagger', 'Notat', 'Markedsføring'];
+    const lines = result.items.map((c) => [c.email, c.name, c.phone, c.orderCount, (c.totalSpentMinor / 100).toFixed(2), c.firstOrderAt, c.lastOrderAt, c.tags.join(' '), c.note, c.consent?.marketing?.status || ''].map(cell).join(sep));
+    db.audit({ action: 'customers-export', by: actor(req), count: result.items.length });
+    res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="kunder.csv"', 'Cache-Control': 'no-store' });
+    res.send(`\uFEFF${[header.map(cell).join(sep), ...lines].join('\r\n')}\r\n`);
   });
   router.get('/shop/admin/customers/:id', adminAuth, (req, res) => {
-    const c = db.find('customers', (x) => x.id === req.params.id);
+    const c = shop.customers.getById(req.params.id);
     if (!c) return res.status(404).json({ message: 'Fant ikke kunden.' });
-    const orders = store.getAllOrders().filter((o) => o.customerEmail.toLowerCase() === c.email);
-    res.json({ ...c, orders, bookings: db.list('bookings').filter((b) => b.customerEmail.toLowerCase() === c.email), subscriptions: db.list('subscriptions').filter((s) => s.email.toLowerCase() === c.email) });
+    const same = (value) => String(value || '').toLowerCase() === c.email;
+    const orders = store.getAllOrders().filter((o) => same(o.customerEmail));
+    res.json({ ...c, orders, bookings: db.list('bookings').filter((b) => same(b.customerEmail)), subscriptions: db.list('subscriptions').filter((s) => same(s.email)) });
   });
   router.put('/shop/admin/customers/:id', adminAuth, (req, res) => {
-    const c = db.find('customers', (x) => x.id === req.params.id);
+    const c = shop.customers.update(req.params.id, { note: req.body?.note, tags: Array.isArray(req.body?.tags) ? req.body.tags : undefined });
     if (!c) return res.status(404).json({ message: 'Fant ikke kunden.' });
-    if (req.body?.note !== undefined) c.note = clean(req.body.note, 2000);
-    if (Array.isArray(req.body?.tags)) c.tags = req.body.tags.map((t) => clean(t, 40)).filter(Boolean).slice(0, 20);
-    res.json(db.upsert('customers', c));
+    res.json(c);
   });
 
   router.get('/shop/admin/bookings', adminAuth, (req, res) => {

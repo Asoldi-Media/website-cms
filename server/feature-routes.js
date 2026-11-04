@@ -187,6 +187,7 @@ export const ROUTE_FEATURES = Object.freeze({
     'POST /shop/admin/giftcards': 'shop.giftcards',
     'PUT /shop/admin/giftcards/:id': 'shop.giftcards',
     'GET /shop/admin/customers': 'retained',
+    'GET /shop/admin/customers/export.csv': 'retained',
     'GET /shop/admin/customers/:id': 'retained',
     'PUT /shop/admin/customers/:id': 'shop',
     'GET /shop/admin/bookings': 'retained',
