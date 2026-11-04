@@ -394,17 +394,40 @@ test('"Koble til e-post på nytt" on a working site: the key in use stays until 
   });
 });
 
+test('reconnect with a pending key the hub no longer knows drops it and asks for a new one at once', async () => {
+  await withSite(async ({ dataPath, email, cms }) => {
+    const engine = cms.emailEngine;
+    await cms.hubConfig.get({ fresh: true });
+    writeFileSync(emailKeyPath(dataPath), JSON.stringify({ ...readKeyFile(dataPath), pending: { keyId: 'ek_99', key: OTHER_KEY, receivedAt: new Date().toISOString() } }));
+    const result = await engine.reconnect();
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(engine.key.current().key, email.key, 'the new key the hub confirmed');
+    assert.equal(engine.key.current().keyId, 'ek_2');
+    assert.equal(readKeyFile(dataPath).pending, null);
+  });
+});
+
 test('provision requests are rationed: at most two automatic ones per Oslo day, a hint may add a third, the owner always asks; a new day starts over', async () => {
   const dataPath = tempDir();
   let now = Date.parse('2026-11-04T07:00:00Z');
   const requests = [];
+  let down = true;
   const hubFetch = async (url) => {
+    if (down) throw new TypeError('fetch failed');
     requests.push(new URL(url).pathname);
     return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
   try {
     const key = createEmailKey({ dataPath, hubUrl: 'https://hub.example.com', siteKey: SITE_KEY, hubFetch, clock: () => now, log: { log() {}, warn() {} } });
     const auto = async () => (await key.provision()).code;
+    // A hub that never answers keeps the gap but uses up nothing.
+    assert.equal(await auto(), 'hub-unreachable');
+    assert.equal(await auto(), 'waiting');
+    now += 10 * 60_000;
+    assert.equal(await auto(), 'hub-unreachable');
+    assert.equal(key.status().requestsToday, 0, 'unanswered requests are not counted');
+    down = false;
+    now += 10 * 60_000;
     assert.equal(await auto(), 'no-key', 'the first automatic request goes out');
     assert.equal(await auto(), 'waiting', 'the next one waits 10 minutes');
     now += 10 * 60_000;

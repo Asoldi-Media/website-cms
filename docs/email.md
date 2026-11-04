@@ -56,12 +56,13 @@ for a key:
 
 - automatically, when a block says `provisioned: false`, when it has no key, or after the hub
   answered 401 to a call made with its key: at most once every 10 minutes and at most twice per
-  Oslo day, so retries never use up the hub's allowance;
+  Oslo day, so retries never use up the hub's allowance (a request the hub never answered keeps
+  the 10 minutes but is not counted);
 - on a `key-rotation` hint from the hub (signed with the current key): at once, at most once a
   minute and at most 3 requests that day in all;
 - when the owner presses "Koble til e-post på nytt" (`POST /api/cms/email/reconnect`): always. The
   key in use stays, and mail keeps going, until the new key is confirmed; an answer without a key
-  changes nothing.
+  changes nothing, and a pending key the hub no longer knows is dropped and a new one asked for.
 
 `GET /api/cms/email/status` shows `key.requestsToday`.
 

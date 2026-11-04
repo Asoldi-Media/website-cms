@@ -19,7 +19,8 @@
  * Requests are rationed so the hub's daily allowance is never used up by retries: an automatic
  * request (no key yet, a 401, the hub's block says not provisioned) goes out at most once per
  * PROVISION_GAP_MS and at most AUTO_REQUESTS_PER_DAY times per Oslo day; a key-rotation hint may add
- * one more (at most once a minute, at most 3 a day in all); the owner's button always asks.
+ * one more (at most once a minute, at most 3 a day in all); the owner's button always asks. A
+ * request the hub never answered (unreachable) keeps the gap but is not counted.
  *
  * {dataPath}/cms/private/secrets/email-key.json (mode 0600):
  *   { version, hubOrigin, committed: { keyId, key, committedAt } | null,
@@ -302,10 +303,8 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
         const held = heldBack(record, source, now);
         if (held)
             return { ok: false, code: held };
-        update((r) => {
-            const today = requestsToday(r, now);
-            return { ...r, lastRequestAt: new Date(now).toISOString(), requests: { day: today.day, auto: today.auto + (source === 'auto' ? 1 : 0), total: today.total + 1 } };
-        });
+        // The time goes down first, so another process waits too; the request counts once the hub answered.
+        update((r) => ({ ...r, lastRequestAt: new Date(now).toISOString() }));
         let response;
         try {
             response = await post('/api/hub/email/provision-request');
@@ -313,6 +312,10 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
         catch {
             return { ok: false, code: 'hub-unreachable' };
         }
+        update((r) => {
+            const today = requestsToday(r, now);
+            return { ...r, requests: { day: today.day, auto: today.auto + (source === 'auto' ? 1 : 0), total: today.total + 1 } };
+        });
         let answer;
         try {
             answer = await response.json();
@@ -350,12 +353,14 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
 
     /**
      * "Koble til e-post på nytt": ask the hub for a new key and confirm it. The key in use stays
-     * until the new one is confirmed, so a refused or empty answer leaves email as it was.
+     * until the new one is confirmed, so a refused or empty answer leaves email as it was. A pending
+     * key the hub no longer knows (its confirm is refused) is dropped and a new one asked for at once.
      */
     async function reconnect() {
         if (!linked)
             return { ok: false, code: 'not-linked' };
-        return provision({ source: 'owner' });
+        const first = await provision({ source: 'owner' });
+        return first.code === 'refused' ? provision({ source: 'owner' }) : first;
     }
 
     return { linked, current, status, headers, verify, provision, reconnect, path: file };
