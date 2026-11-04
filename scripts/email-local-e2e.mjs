@@ -252,7 +252,13 @@ async function main() {
     // 4. The hub wakes the CMS tick.
     const tickBefore = (await call(cmsBase, '/email/status', { headers: owner })).data?.lastTickAt || '';
     await new Promise((r) => setTimeout(r, 1100));
-    const woke = await call(hubBase, `/api/admin/email/sites/${SITE_ID}/wake`, { method: 'POST', headers: hub.admin, body: {} });
+    // The CMS's own scheduler may hold the email lease for a moment (the wake then answers busy and
+    // records nothing): wake again shortly after.
+    let woke = await call(hubBase, `/api/admin/email/sites/${SITE_ID}/wake`, { method: 'POST', headers: hub.admin, body: {} });
+    for (let attempt = 0; attempt < 5 && woke.data?.answer?.reason === 'busy'; attempt += 1) {
+      await new Promise((r) => setTimeout(r, 1500));
+      woke = await call(hubBase, `/api/admin/email/sites/${SITE_ID}/wake`, { method: 'POST', headers: hub.admin, body: {} });
+    }
     const tickAfter = (await call(cmsBase, '/email/status', { headers: owner })).data?.lastTickAt || '';
     check('the hub wakes the CMS tick', woke.status === 200 && woke.data?.ok === true && woke.data?.answer?.ran === true && tickAfter && tickAfter !== tickBefore, `wake ${woke.status} ${JSON.stringify(woke.data?.answer || woke.data)}`);
 
