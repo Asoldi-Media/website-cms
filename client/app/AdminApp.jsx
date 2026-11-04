@@ -25,14 +25,6 @@ export function actorFrom(data = {}) {
   };
 }
 
-function ensureNoIndex() {
-  if (typeof document === 'undefined' || document.querySelector('meta[name="robots"]')) return;
-  const meta = document.createElement('meta');
-  meta.name = 'robots';
-  meta.content = 'noindex,nofollow';
-  document.head.appendChild(meta);
-}
-
 function LoginScreen({ siteName, onSignedIn }) {
   const { t } = useT();
   const [username, setUsername] = useState('');
@@ -86,7 +78,6 @@ export function AdminApp() {
       window.history.replaceState(null, '', target);
       navigate(target.slice(target.indexOf('#')), { replace: true });
     }
-    ensureNoIndex();
     setLang(getLang(), { remember: false });
     configureApi({ onUnauthorized: () => setSession('out'), text: (key, vars) => translateNow(key, vars) });
     api.get('/config', { quiet: true }).then((data) => setConfig(data && typeof data === 'object' ? data : {})).catch(() => setConfig({}));
