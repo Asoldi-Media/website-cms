@@ -1,0 +1,85 @@
+# Personal data
+
+What a client site stores about people, how long, and how an export or an erase reaches it. The
+client shop is the controller; Asoldi is the processor (the data processing agreement and its list
+of subprocessors are in the hub, see [email-gdpr.md](email-gdpr.md)). This page is also the source
+for the site's privacy page.
+
+## The registry
+
+`server/privacy/registry.js` is the one implementation of a person's export and erase. Every store
+that holds personal data registers `{ id, owner, path, fields, retention: { days, action },
+export(email), erase(email), applyRetention?(now) }`; `server/privacy/stores.js` registers the
+built-in ones, and the email engine's store comes with the engine. A test
+(`test/privacy-erase.test.js`) runs every flow that stores an address, erases it, and then scans
+every JSON and JSON-lines file of the data folder: a new store file that holds an address and is not
+registered fails it.
+
+| Route (owner) | Body | Answer |
+|---|---|---|
+| `GET /api/cms/admin/privacy/stores` | | every registered store with its fields and retention |
+| `POST /api/cms/admin/privacy/export` | `{ email, reason? }` | one JSON with a section per store |
+| `POST /api/cms/admin/privacy/erase` | `{ email, confirm, reason? }` | `confirm` must repeat the address; `{ ok, email: <hash>, results, failed }` |
+
+- An Asoldi support session must give a `reason` (400 without one); it is written to the
+  personal-data audit log and the sign-in audit log.
+- Every export and erase appends a row to `cms/private/state/privacy-audit.jsonl` with a SHA-256
+  hash of the address, never the address. The reason is stored without the address: where it names
+  the address, both audit logs hold `[e-post]` in its place.
+- An erase keeps going when one store fails and lists it in `failed` (answer 207); what the store
+  did before it failed stays in its result. Repeating the erase is safe. The `email` store fails
+  when the hub may hold the address (the site has had an email block or a key) and does not confirm
+  its erase: an error answer, no answer, or no key on this site.
+- Addresses match only as whole addresses, ignoring case: an erase or export of an@example.no finds
+  "An@Example.no", "<an@example.no>", "mailto:an@example.no", "?email=an@example.no",
+  "kunde/an@example.no" and "{an@example.no}", never jan@example.no, j.an@example.no,
+  x+an@example.no, o'an@example.no or an@example.no.example (`server/privacy/match.js`). The same
+  rule decides which outbox mail goes. An apostrophe may stand in the local part of an address
+  (o'neil@example.com), so such an address can be exported and erased and gets a customer row.
+
+## Inventory and retention
+
+| Store | Personal data | Retention | Erase |
+|---|---|---|---|
+| `leads` (`cms/leads.json`) | e-mail, name, phone, message, consent and terms evidence | two years after the last activity, by the owner | delete the rows |
+| `submissions` (`cms/submissions.json`, form inbox) | form answers | two years, by the owner | delete the rows that mention the address |
+| `customers` (`cms/shop/customers.json`) | e-mail, name, phone, address, order totals, tags, note, marketing consent, the email engine's state | while the orders are kept | delete the row |
+| `orders` (`cms/orders.json`) | buyer name, e-mail, phone, address, order lines | the bookkeeping period | keep the row for bookkeeping, remove the address, mark `gdprErasedAt` |
+| `checkouts` (`cms/checkouts.json`) | e-mail, name, cart, reminder consent | finished checkouts 90 days after they started (the daily `privacy.retention` job) | delete the rows |
+| `shop` (`cms/shop/*.json`) | bookings, subscriptions, gift cards, reviews, discount use, sign-in links, sessions, downloads, stock holds, the shop audit log (the withdrawal form's row keeps a salted hash of the client address, never the address) | paid items for bookkeeping | sign-in links, sessions, downloads and holds are deleted; bookings, subscriptions, gift cards and reviews keep what bookkeeping needs without the address, name or phone; discount use counts move to a hashed key; the audit rows lose the address and the client address hash |
+| `email` (`cms/email/*`) | opt-out rows, mail steps, the local outbox; the hub's copy (message log, opt-out record, the mail provider) | step rows 90 days after they close; opt-outs while the site exists | the opt-out moves to a hashed key (it still blocks sends), step rows and outbox mail go, the hub is asked to erase its copy |
+| `events` (`cms/private/state/events.jsonl`) | addresses in checkout, customer, lead and review events | 14 days | the address is blanked at once |
+| `backups` (`cms/backups/*`) | copies of the stores | at most 30 days and 10 sets | reached when the backup expires |
+
+Not personal data: the visit tracker keeps a daily visitor hash, device class and path; the feature
+block log keeps routes and keys; settings hold the business's own contact details.
+
+The `privacy.retention` job (daily at 04:10 Oslo time) runs each store's own rule. In this version
+only finished checkouts are removed automatically; leads, the form inbox and customers stay until
+the owner removes them, because removing a business's records on its behalf needs its decision.
+
+## The customer record
+
+`server/shop/customers.js`: one row per buyer or contact, keyed by the trimmed lower-case address.
+
+- An order adds itself to its customer (`orderIds`, `orderCount`, `totalSpentMinor`, first and last
+  order time); `customer.created` is emitted once per new row.
+- Every change runs under a short lock shared by every process of the site. When the lock cannot be
+  had within 3 seconds nothing is written: the admin answers 503 `busy`, and an order that could
+  not update its customer row is saved all the same (a warning names the order).
+- Marketing consent is owned here: `consent.marketing = { status: 'granted' | 'withdrawn', at,
+  source, text, textHash }`, with the server's time and the exact text the person saw.
+- `patchEmail(email, patch)` is the email engine's hook: it merges into the row's `emailState`
+  (`email` stays the address).
+- Admin: `GET /api/cms/shop/admin/customers?filter=buyers|repeat|lapsed90|tag:<tag>|spent-gt:<kr>&q=&page=&pageSize=`
+  (an array, with `X-Total-Count`; every matching row without `page`/`pageSize`, at most 500 per
+  page with them), `GET …/customers/:id`, `PUT …/customers/:id { tags, note }`, and for the owner
+  `GET …/customers/export.csv?filter=&sep=semicolon` (every matching customer; UTF-8 with a byte
+  order mark; a cell that starts like a formula is quoted).
+
+## Salted hashes
+
+`server/privacy/ip-hash.js` hashes IP addresses with a salt kept in
+`cms/private/secrets/pii-salt` (made on first use, mode 0600): the same address on the same site
+gives the same hash, and no other site's hash matches. The withdrawal form (angreskjema) is its first
+user: its audit row keeps `ipHash` instead of the client address.

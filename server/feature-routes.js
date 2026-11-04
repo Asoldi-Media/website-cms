@@ -97,6 +97,23 @@ export const ROUTE_FEATURES = Object.freeze({
     'PUT /email-templates/:id': 'email',
     'DELETE /email-templates/:id': 'email',
     'POST /email-templates/import': 'email',
+    // The email engine. Opt-out hints and the opt-out mirror stay open whatever is switched on:
+    // an opt-out must reach the site and the hub's record even after email is turned off.
+    'POST /email/tick': 'email',
+    'POST /email/hub-event': 'retained',
+    'GET /email/suppressions': 'retained',
+    'GET /email/settings': 'email',
+    'PUT /email/settings': 'email',
+    'POST /email/reconnect': 'email',
+    'POST /email/test': 'email',
+    'GET /email/status': 'email',
+    'GET /email/quota': 'email',
+    'GET /email/outbox': 'email',
+    'POST /email/_tick': 'core',
+    // Personal data: an export or an erase must work whatever is switched on.
+    'GET /admin/privacy/stores': 'retained',
+    'POST /admin/privacy/export': 'retained',
+    'POST /admin/privacy/erase': 'retained',
     // Blog.
     'GET /posts': 'blog.posts',
     'GET /posts/:slug': 'blog.posts',
@@ -187,6 +204,7 @@ export const ROUTE_FEATURES = Object.freeze({
     'POST /shop/admin/giftcards': 'shop.giftcards',
     'PUT /shop/admin/giftcards/:id': 'shop.giftcards',
     'GET /shop/admin/customers': 'retained',
+    'GET /shop/admin/customers/export.csv': 'retained',
     'GET /shop/admin/customers/:id': 'retained',
     'PUT /shop/admin/customers/:id': 'shop',
     'GET /shop/admin/bookings': 'retained',

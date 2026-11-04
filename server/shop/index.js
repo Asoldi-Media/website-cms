@@ -15,6 +15,7 @@ import { priceCart } from './pricing.js';
 import { orderDocument, sellerBlock } from './documents.js';
 import { normalizeGiftcardCode } from './giftcards.js';
 import { NO_EVENTS } from '../events.js';
+import { createCustomers } from './customers.js';
 
 const PENDING_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 const MAX_CHECKOUTS = 3000;
@@ -33,6 +34,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
   const stock = createStock({ db, store, events: bus });
   const bookings = createBookings({ db, getSettings: () => db.getSettings(), heldSlots: (exceptRef) => stock.heldSlots(exceptRef) });
   const giftcards = createGiftcards({ db });
+  const customers = createCustomers({ db, dataPath, events: bus });
   const hub = createHubClient({ hubUrl, siteKey, credential: hubCredential });
   const checkoutsPath = join(dataPath, 'cms', 'checkouts.json');
   const finalizing = new Map();
@@ -165,27 +167,16 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
     return entry;
   }
 
-  /** Add the order to its customer (made on the first order). Returns { row, created }, or null without an email. */
+  /** Add the order to its customer (made on the first order; server/shop/customers.js). Returns { row, created }, or null without an email. */
   function upsertCustomer(order) {
-    const email = String(order.customerEmail || '').toLowerCase();
-    if (!email) return null;
-    const rows = db.list('customers');
-    const now = new Date().toISOString();
-    let row = rows.find((c) => c.email === email);
-    const created = !row;
-    if (!row) {
-      row = { id: newId('cus_'), email, name: '', phone: '', orderIds: [], totalSpentMinor: 0, firstOrderAt: now, lastOrderAt: now, address: null, tags: [], note: '' };
-      rows.push(row);
+    try {
+      return customers.upsertFromOrder(order);
+    } catch (error) {
+      // A busy customer list never stops an order: the order is saved, only its customer row misses this update.
+      if (error?.code !== 'busy') throw error;
+      console.warn(`[cms] Order ${order?.number || order?.id || ''} was not added to its customer row: the customer list was busy.`);
+      return null;
     }
-    row.name = order.customerName || row.name;
-    row.phone = order.customerPhone || row.phone;
-    if (order.shippingAddress?.line) row.address = order.shippingAddress;
-    if (!row.orderIds.includes(order.id)) row.orderIds.push(order.id);
-    row.totalSpentMinor = (row.totalSpentMinor || 0) + (order.totalMinor || 0);
-    row.lastOrderAt = now;
-    db.save('customers', rows);
-    if (created) bus.emit('customer.created', { customerId: row.id, email });
-    return { row, created };
   }
 
   /** order.created, and order.paid once the money is in, with the customer's order count. */
@@ -578,6 +569,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
     rememberOrigin,
     origin,
     readCheckouts,
+    writeCheckouts,
     getCheckout,
     addCheckout,
     patchCheckout,
@@ -588,6 +580,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
     sendDocument,
     nextOrderNumber,
     upsertCustomer,
+    customers,
     finalize,
     store,
   };

@@ -87,8 +87,11 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
 - Jobs in 2.3.0: `heartbeat` (every 15 minutes and at boot), `backups.prune` (daily),
   `events.dispatch` (every minute, only while a durable subscriber exists), `events.compact`
   (03:30 Oslo), `features.blocks.prune` (03:40 Oslo), `settings.seed` (the seed's setup block,
-  every 5 minutes) and `blog.autoPosts` (every 6 hours, only with `LOCAL_BLOG_ENABLED` and only
-  while `blog.autoPosts` is effective; otherwise one log line per start names the key).
+  every 5 minutes), `blog.autoPosts` (every 6 hours, only with `LOCAL_BLOG_ENABLED` and only
+  while `blog.autoPosts` is effective; otherwise one log line per start names the key),
+  `email.tick` (every 5 minutes, only while the email engine has work; [email.md](email.md)),
+  `email.daily.0800` and `email.daily.1000` (Oslo time, only once a module adds a handler) and
+  `privacy.retention` (04:10 Oslo; [personal-data.md](personal-data.md)).
 - Tests move the clock with `POST /api/cms/_test/tick { now }`. The route exists only when
   `NODE_ENV=test` and answers only a direct loopback connection (the socket address, no
   `X-Forwarded-For`) with a local Host.
@@ -195,7 +198,9 @@ time stays pending on the hub until the CMS has fetched and applied it.
 Besides the version, admin and migration fields it carries `effective` (comma-joined sorted keys),
 `effectiveHash` (`sha256:` of that text), `featuresRev`, `clientFeaturesRev`, `featureBlocksDaily`
 (`[{ date, count, top: [{ key, route, count }] }]`, at most 14 days), `settingsRevApplied`,
-`settingsConflicts` and `settingsDeferred` (the sections kept for a later version).
+`settingsConflicts` and `settingsDeferred` (the sections kept for a later version). Once the hub has
+sent an email block it also carries `email` (the engine's mode, key id, last tick and due steps;
+never an address or a key) and the `x-email-key` header ([email.md](email.md)).
 
 ## Running the tests
 

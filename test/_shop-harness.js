@@ -1,5 +1,6 @@
 /** Shared setup for the shop HTTP tests: a fake asoldi.com hub + a cookie-keeping browser. */
 import assert from 'node:assert/strict';
+import { createHmac, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -34,6 +35,7 @@ export function fakeHub() {
     // The heartbeat names its site in the body.
     if (req.path === '/api/hub/heartbeat' && req.body?.site_key === SITE_KEY) {
       state.heartbeats.push(req.body);
+      (state.heartbeatEmailKeys ||= []).push(req.get('x-email-key') || '');
       return res.json({ ok: true });
     }
     if (req.get('x-site-key') !== SITE_KEY) return res.status(401).json({ message: 'Unknown site.' });
@@ -42,6 +44,7 @@ export function fakeHub() {
   });
   // site-config answers only when a test sets one (else 404, so the CMS uses its built-in fallback).
   app.get('/api/hub/site-config', (_req, res) => (state.siteConfig ? res.json(state.siteConfig) : res.status(404).json({ message: 'Site not found' })));
+  state.email = mountFakeEmailHub(app);
   app.get('/api/hub/shop/status', (_req, res) => {
     res.json({
       stripe: { available: true, connected: state.stripeReady, ready: state.stripeReady },
@@ -113,6 +116,114 @@ export function fakeHub() {
     res.json(row);
   });
   return { app, state };
+}
+
+/** A site-config `email` block as the hub sends it for a site whose email is on. */
+export function emailBlock(over = {}) {
+  return {
+    api: 1,
+    enabled: true,
+    provisioned: true,
+    kinds: ['cart-recovery', 'welcome', 'double-opt-in', 'back-in-stock', 'review-request', 'winback', 'test'],
+    campaigns: { allowed: false, reason: 'free_plan' },
+    sender: { mode: 'asoldi', fromName: 'Testbutikk', fromAddress: 'kunder@asoldi.com' },
+    suspended: false,
+    paused: false,
+    ...over,
+  };
+}
+
+/**
+ * x-asoldi-signature for a hub call to the CMS, signed with `key` the way the hub signs: over
+ * t + "." + METHOD + " " + path (with its query) + "\n" + body. `path` is the CMS path the call
+ * goes to (for example /api/cms/email/hub-event).
+ */
+export function hubSignature(key, body = '', now = Date.now(), { method = 'POST', path = '' } = {}) {
+  const t = Math.floor(now / 1000);
+  return `t=${t},v1=${createHmac('sha256', String(key)).update(`${t}.${method.toUpperCase()} ${path}\n${body}`).digest('hex')}`;
+}
+
+/** The headers of a signed hub call to `url` (method, body and the URL's path with its query). */
+export function hubSignedHeaders(key, url, { method = 'POST', body = '', now = Date.now() } = {}) {
+  const target = new URL(url);
+  return { 'x-asoldi-signature': hubSignature(key, body, now, { method, path: `${target.pathname}${target.search}` }) };
+}
+
+/**
+ * The hub's /api/hub/email/* routes as the CMS sees them (the real ones are in asoldi-website
+ * lib/routes/email-hub-routes.js and email-site-routes.js):
+ *  - provision-request gives the pending key only to a call with the site credential when
+ *    `requireCredential` is set (state.credential), and only while `offerKey` is on (the site is in
+ *    the rollout). Like the real hub it issues a new pending key when there is none, also for a site
+ *    that already has a key (a rotation), and counts at most `dailyLimit` requests (then { ok: true });
+ *    `requestsToday = 0` starts a new day;
+ *  - provision/confirm commits the pending key (a repeat with the committed key answers ok, like the
+ *    real hub); anything else gets 401. While `dropConfirmAnswers` is above 0, a confirm that
+ *    committed a key closes the connection instead of answering (the answer is lost) and counts down;
+ *  - every other route needs x-email-key = the committed key (else 401) and is recorded;
+ *  - send dedupes kind:ref:step like the relay (409 duplicate) and answers `sendStatus` when set.
+ * The returned state is the fake's memory: keys, sends, calls, suppressions, erased.
+ */
+export function mountFakeEmailHub(app) {
+  const email = { requireCredential: false, credential: '', offerKey: true, dailyLimit: 3, requestsToday: 0, seq: 0, pendingKey: '', pendingKeyId: '', key: '', keyId: '', previousKey: '', sends: [], calls: [], suppressions: [], erased: [], sendStatus: null, eraseStatus: null, provisionRequests: 0, confirms: 0, dropConfirmAnswers: 0, seen: new Set() };
+  const newKey = () => randomBytes(32).toString('base64url');
+  app.post('/api/hub/email/provision-request', (req, res) => {
+    email.provisionRequests += 1;
+    if (email.requireCredential && (!email.credential || req.get('x-site-credential') !== email.credential)) return res.json({ ok: true });
+    email.requestsToday += 1;
+    if (email.requestsToday > email.dailyLimit) return res.json({ ok: true });
+    if (!email.offerKey) return res.json({ ok: true });
+    if (!email.pendingKey) {
+      email.seq += 1;
+      email.pendingKey = newKey();
+      email.pendingKeyId = `ek_${email.seq}`;
+    }
+    return res.json({ ok: true, keyId: email.pendingKeyId, emailKey: email.pendingKey });
+  });
+  app.post('/api/hub/email/provision/confirm', (req, res) => {
+    email.confirms += 1;
+    const given = req.get('x-email-key') || '';
+    if (given && given === email.pendingKey) {
+      email.previousKey = email.key;
+      email.key = email.pendingKey;
+      email.keyId = email.pendingKeyId;
+      email.pendingKey = '';
+      if (email.dropConfirmAnswers > 0) {
+        email.dropConfirmAnswers -= 1;
+        req.socket.destroy();
+        return undefined;
+      }
+      return res.json({ ok: true, keyId: email.keyId });
+    }
+    if (given && given === email.key) return res.json({ ok: true, keyId: email.keyId });
+    return res.status(401).json({ ok: false, code: 'unauthorized' });
+  });
+  app.use('/api/hub/email', (req, res, next) => {
+    const given = req.get('x-email-key') || '';
+    if (!given || (given !== email.key && given !== email.previousKey)) return res.status(401).json({ ok: false, code: 'unauthorized' });
+    email.calls.push(`${req.method} ${req.path}`);
+    return next();
+  });
+  app.post('/api/hub/email/send', (req, res) => {
+    const body = req.body || {};
+    email.sends.push(body);
+    if (email.sendStatus) return res.status(email.sendStatus.status).json(email.sendStatus.body);
+    const dedupe = `${body.kind}:${body.ref || ''}:${body.step ?? ''}`;
+    if (body.kind !== 'test' && email.seen.has(dedupe)) return res.status(409).json({ ok: false, code: 'duplicate' });
+    email.seen.add(dedupe);
+    return res.json({ ok: true, messageId: `em_${email.sends.length}`, quota: { siteRemaining: { p1: 39, s: 10, p23: 30 }, pool: 'ok' } });
+  });
+  app.get('/api/hub/email/suppressions', (req, res) => {
+    const since = String(req.query.since || '');
+    res.json({ items: email.suppressions.filter((row) => !since || (row.updatedAt || row.at) > since), next: null });
+  });
+  app.get('/api/hub/email/quota', (_req, res) => res.json({ day: '2026-11-04', mode: 'daily', site: { used: { p1: 0, s: 0, p2: 0, p3: 0 } }, pool: 'ok', campaigns: { allowed: false, reason: 'free_plan' }, paused: false, suspended: false }));
+  app.delete('/api/hub/email/contacts', (req, res) => {
+    if (email.eraseStatus) return res.status(email.eraseStatus.status).json(email.eraseStatus.body);
+    email.erased.push(String(req.body?.email || ''));
+    res.json({ ok: true, erased: true });
+  });
+  return email;
 }
 
 /** A shop on a temp data folder. `siteConfig` makes the fake hub answer site-config with it. */

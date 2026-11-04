@@ -77,8 +77,12 @@ export function computeRefund(order, { lines = [], shipping = false, amountMinor
   return { lines: out, shippingMinor, amountMinor: total };
 }
 
-/** Order operations: ship, refund with credit note, resend documents, withdrawal and booking cancellation. */
-export function createOps(shop) {
+/**
+ * Order operations: ship, refund with credit note, resend documents, withdrawal and booking cancellation.
+ * deps.ipHash(ip) gives the salted hash the withdrawal's audit row keeps instead of the client address
+ * (server/privacy/ip-hash.js); without it the row keeps no address at all.
+ */
+export function createOps(shop, { ipHash = () => '' } = {}) {
   const { store, db, stock, giftcards, hub } = shop;
   const bus = shop.events || { emit: () => null };
 
@@ -231,7 +235,13 @@ export function createOps(shop) {
     const order = store.getAllOrders().find((o) => o.number && o.number === String(orderNumber || '').trim());
     const matches = order && order.customerEmail && order.customerEmail.toLowerCase() === String(email || '').trim().toLowerCase();
     const entry = { at: new Date().toISOString(), type: 'withdrawal', text: `Angrerett brukt${name ? ` av ${name}` : ''}: ${String(text || '').slice(0, 400)}`, by: 'kunde' };
-    db.audit({ action: 'withdrawal', orderNumber: String(orderNumber || '').slice(0, 30), email: String(email || '').slice(0, 160), matched: Boolean(matches), ip });
+    let ipHashed;
+    try {
+      ipHashed = ip ? ipHash(String(ip)) : '';
+    } catch {
+      ipHashed = '';
+    }
+    db.audit({ action: 'withdrawal', orderNumber: String(orderNumber || '').slice(0, 30), email: String(email || '').slice(0, 160), matched: Boolean(matches), ...(ipHashed ? { ipHash: ipHashed } : {}) });
     if (matches) {
       store.updateOrder(order.id, { events: [...order.events, entry] });
       await shop.sendDocument(store.getOrderById(order.id), 'withdrawal', { extra: { withdrawal: { at: entry.at, text: String(text || '').slice(0, 1000), name: String(name || '').slice(0, 120) } } });

@@ -208,7 +208,7 @@ That endpoint returns **404** when ecommerce is off. Product data stays on the c
 }
 ```
 
-The CMS POSTs `{CMS_HUB_URL}/api/hub/heartbeat` at start, every 15 minutes (the scheduler) and on config loads (a repeat within 5 minutes is skipped) with `site_key`, `packageVersion`, `packageBuild`, and `adminUrl` so the hub can show last-seen version for fleet updates. It also sends `adminApplied`, `initialAdminPending`, the sign-in address mode (`loginAddressMode`, `loginForwardedFor`, `loginAddressFrom`; see [docs/security.md](docs/security.md)), the migrations report, the effective feature keys (`effective`, `effectiveHash`, `featuresRev`, `clientFeaturesRev`), the daily would-block counts (`featureBlocksDaily`) and the settings spec state (`settingsRevApplied`, `settingsConflicts`, `settingsDeferred`).
+The CMS POSTs `{CMS_HUB_URL}/api/hub/heartbeat` at start, every 15 minutes (the scheduler) and on config loads (a repeat within 5 minutes is skipped) with `site_key`, `packageVersion`, `packageBuild`, and `adminUrl` so the hub can show last-seen version for fleet updates. It also sends `adminApplied`, `initialAdminPending`, the sign-in address mode (`loginAddressMode`, `loginForwardedFor`, `loginAddressFrom`; see [docs/security.md](docs/security.md)), the migrations report, the effective feature keys (`effective`, `effectiveHash`, `featuresRev`, `clientFeaturesRev`), the daily would-block counts (`featureBlocksDaily`) and the settings spec state (`settingsRevApplied`, `settingsConflicts`, `settingsDeferred`). Once the hub has sent an email block, it also sends the email engine's state (`email`, no addresses) and the site's `x-email-key` header; see [docs/email.md](docs/email.md).
 
 ---
 
