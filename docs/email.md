@@ -10,7 +10,7 @@ mail provider key. The engine lives in `server/email/` and is created once per s
 | `server/email/key.js` | the site's emailKey: pull, confirm, rotation, "Koble til e-post på nytt", signature check |
 | `server/email/hub.js` | calls to the hub with the emailKey; the local outbox |
 | `server/email/lease.js` | the lease with a fencing token shared by every process of the site |
-| `server/email/jobs.js` | the tick's step executor and the `email.tick` scheduler job |
+| `server/email/jobs.js` | the tick's step executor, the `email.tick` scheduler job and the daily jobs |
 | `server/email/secrets.js` | the engine's own secret and `deriveKey(purpose)` |
 | `server/email/settings.js` | `cms/email/settings.json` and the settings spec's `email` section |
 | `server/email/routes.js` | `/api/cms/email/*` |
@@ -97,6 +97,22 @@ off writes nothing for it. The hub's wake runs the same tick. Each tick:
    lost hint costs at most one tick);
 4. sends the due steps of `cms/email/intents.json` (at most 100 per tick);
 5. writes `lastTickAt` and the tick count.
+
+### Daily jobs
+
+`email.daily.0800` and `email.daily.1000` run at 08:00 and 10:00 Oslo time (with the scheduler's
+catch-up) the handlers a kind's module adds with `engine.registerDaily('08:00' | '10:00', handler)`.
+Each handler gets `{ now, held, engine }` and runs under the email lease. Without a handler, or
+while the tick has no work, the job is not due and the scheduler writes nothing for it; no module
+adds one yet.
+
+### Test clock
+
+With `CMS_EMAIL_TEST_CLOCK=1` (or `NODE_ENV=test`) the CMS also has `POST /api/cms/email/_tick`
+`{ now, daily? }`: it runs the tick, and the handlers of a daily slot when `daily` names one, at the
+simulated time `now`, and answers `{ now, tick, daily? }`. It answers only a direct loopback
+connection with a local Host (no `X-Forwarded-For`). Without the variable the route does not exist;
+never set it on a live site.
 
 ### Steps
 

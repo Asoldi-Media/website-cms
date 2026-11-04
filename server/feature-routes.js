@@ -109,6 +109,7 @@ export const ROUTE_FEATURES = Object.freeze({
     'GET /email/status': 'email',
     'GET /email/quota': 'email',
     'GET /email/outbox': 'email',
+    'POST /email/_tick': 'core',
     // Personal data: an export or an erase must work whatever is switched on.
     'GET /admin/privacy/stores': 'retained',
     'POST /admin/privacy/export': 'retained',

@@ -300,12 +300,27 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
 }
 
 export const EMAIL_TICK_EVERY_MS = 5 * 60_000;
+/** The daily email jobs (Oslo time): the morning one (08:00) and the late-morning one (10:00). */
+export const EMAIL_DAILY_SLOTS = Object.freeze(['08:00', '10:00']);
+
+/** The scheduler id of a daily slot: email.daily.0800, email.daily.1000. */
+export function emailDailyJobId(slot) {
+    return `email.daily.${String(slot).replace(':', '')}`;
+}
 
 /**
- * The scheduler job: `email.tick` every 5 minutes (and the scheduler's catch-up at boot and on the
- * first request after an idle gap), only while the engine has work to do (engine.wantsTick()), so
- * a site whose email is off writes nothing for it. The hub's wake runs the same tick.
+ * The scheduler jobs:
+ *  - `email.tick` every 5 minutes (and the scheduler's catch-up at boot and on the first request
+ *    after an idle gap), only while the engine has work to do (engine.wantsTick()). The hub's wake
+ *    runs the same tick.
+ *  - `email.daily.0800` and `email.daily.1000` (Oslo time) run the handlers a kind's module adds
+ *    with engine.registerDaily(slot, handler); without a handler, or while the tick has no work, the
+ *    job is not due.
+ * A site whose email is off writes nothing for any of them.
  */
 export function registerEmailJobs(scheduler, engine) {
     scheduler.register({ id: 'email.tick', everyMs: EMAIL_TICK_EVERY_MS }, ({ now }) => engine.tick({ now, source: 'scheduler' }), { when: () => engine.wantsTick() });
+    for (const slot of EMAIL_DAILY_SLOTS) {
+        scheduler.register({ id: emailDailyJobId(slot), at: slot, tz: 'Europe/Oslo' }, ({ now }) => engine.runDaily(slot, { now }), { when: () => engine.hasDaily(slot) && engine.wantsTick() });
+    }
 }

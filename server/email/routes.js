@@ -17,9 +17,12 @@
  *   GET  /email/status        staff: mode, key ids, last tick, due steps (no key, no address)
  *   GET  /email/quota         staff: the hub's quota view for this site
  *   GET  /email/outbox        staff: the local outbox (local mode)
+ * Test clock (only with CMS_EMAIL_TEST_CLOCK=1 or NODE_ENV=test, loopback only):
+ *   POST /email/_tick         { now, daily? } run the tick (and a daily slot) at a simulated time
  * The route feature table (server/feature-routes.js) guards them like every other route.
  */
 import express from 'express';
+import { hostnameFromHostHeader, isLoopbackOrPrivateHostname } from '../local-open.js';
 import { requireOwner } from '../ranks.js';
 import { EMAIL_SIGNATURE_HEADER } from './key.js';
 import { EMAIL_SPEC_PARTS, normalizeEmailSettings, readEmailSettings, writeEmailSettings } from './settings.js';
@@ -71,7 +74,7 @@ function parsedBody(req) {
  * Mount the routes. deps: engine (server/email/index.js), dataPath, adminAuth (staff), ownerAuth
  * (any signed-in rank; the route checks the owner), settingsSpec, clock.
  */
-export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAuth, settingsSpec, clock = () => Date.now() }) {
+export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAuth, settingsSpec, clock = () => Date.now(), testClock = false }) {
     const rawText = express.text({ type: () => true, limit: SIGNED_BODY_LIMIT });
 
     function signedByHub(req, res, next) {
@@ -168,6 +171,28 @@ export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAut
         const answer = await engine.hub.quota();
         res.status(answer.status === 200 ? 200 : 502).json(answer.status === 200 ? { mode: 'engine', quota: answer.body } : { mode: 'engine', quota: null, code: answer.body?.code || 'hub_error' });
     });
+
+    if (testClock) {
+        // The email test clock (CMS_EMAIL_TEST_CLOCK=1 or NODE_ENV=test; never on a live site): run the email tick,
+        // and a daily slot's handlers when `daily` names one, at the simulated time `now`. Only a direct loopback
+        // connection with a local Host is answered; a request through a proxy (X-Forwarded-For) gets 404.
+        router.post('/email/_tick', async (req, res) => {
+            const socket = String(req.socket?.remoteAddress || '').replace(/^::ffff:/i, '');
+            const loopback = (socket === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(socket)) && !req.get('x-forwarded-for');
+            if (!loopback || !isLoopbackOrPrivateHostname(hostnameFromHostHeader(req.get('host') || ''))) {
+                res.status(404).json({ message: 'Not found' });
+                return;
+            }
+            const body = isPlainObject(req.body) ? req.body : {};
+            const at = Date.parse(body.now);
+            const now = Number.isFinite(at) ? at : clock();
+            const tick = await engine.tick({ now, source: 'test' });
+            const daily = typeof body.daily === 'string' && body.daily
+                ? await engine.runDaily(body.daily, { now }).catch((error) => ({ ran: false, reason: error?.code || 'error' }))
+                : null;
+            res.json({ now: new Date(now).toISOString(), tick, ...(daily ? { daily } : {}) });
+        });
+    }
 
     router.get('/email/outbox', adminAuth, (_req, res) => {
         res.set('Cache-Control', 'no-store');

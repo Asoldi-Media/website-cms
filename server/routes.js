@@ -1603,7 +1603,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         onSettingsSaved: (before, after, patch) => settingsSpec.stampEdited(changedShopSections(before, after, patch)),
         settingsLock: (fn) => settingsSpec.locked(fn),
     });
-    mountEmailRoutes(router, { engine: emailEngine, dataPath: resolvedDataPath, adminAuth, ownerAuth: allow(), settingsSpec, clock });
+    mountEmailRoutes(router, { engine: emailEngine, dataPath: resolvedDataPath, adminAuth, ownerAuth: allow(), settingsSpec, clock, testClock: testMode || String(process.env.CMS_EMAIL_TEST_CLOCK || '').trim() === '1' });
     /** The personal-data registry (server/privacy/registry.js): one export and one erase over every store. */
     const privacy = createPrivacyRegistry({ dataPath: resolvedDataPath, clock });
     registerBuiltInStores(privacy, { store, shop, events, emailEngine, clock });

@@ -29,7 +29,7 @@ import { isLocalCmsOpenEnvOn } from '../local-open.js';
 import { createEmailHub, createLocalOutbox, emailDataDir } from './hub.js';
 import { createEmailKey } from './key.js';
 import { StaleLeaseError, createEmailLease } from './lease.js';
-import { createStepExecutor, dueSummary, emailIntentsPath, readIntents, registerEmailJobs } from './jobs.js';
+import { EMAIL_DAILY_SLOTS, createStepExecutor, dueSummary, emailIntentsPath, readIntents, registerEmailJobs } from './jobs.js';
 import { createEmailSecrets } from './secrets.js';
 
 export const LAST_GOOD_TTL_MS = 24 * 60 * 60_000;
@@ -144,6 +144,8 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
     const outbox = createLocalOutbox({ dataPath, clock });
     const secrets = createEmailSecrets({ dataPath });
     const renderers = new Map();
+    /** Daily handlers per slot ('08:00', '10:00'; server/email/jobs.js). */
+    const dailyHandlers = new Map();
     const metaFile = emailMetaPath(dataPath);
     const mirrorFile = emailMirrorPath(dataPath);
     // A site that never had an email block keeps its count of missing blocks here, not on disk.
@@ -429,6 +431,27 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
         }
     }
 
+    /**
+     * One daily slot's handlers, one after the other under the lease (waiting up to 10 s for it).
+     * Each handler gets { now, held, engine } and writes only through the lease's fence.
+     */
+    async function runDaily(slot, { now = clock() } = {}) {
+        const handlers = dailyHandlers.get(String(slot)) || [];
+        if (!handlers.length)
+            return { ran: false, reason: 'no_handlers' };
+        const held = await waitForLease(ERASE_LEASE_WAIT_MS);
+        if (!held)
+            throw Object.assign(new Error(`the email lease is busy (daily ${slot})`), { code: 'busy' });
+        try {
+            for (const handler of handlers)
+                await handler({ now, held, engine });
+            return { ran: true, handlers: handlers.length };
+        }
+        finally {
+            held.release();
+        }
+    }
+
     /** The hub's wake: the tick, at most once per minute whoever wakes. */
     async function wake({ now = clock() } = {}) {
         const last = Date.parse(readMeta().lastWakeRunAt || '');
@@ -628,6 +651,14 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
             renderers.set(String(kind), renderer);
         },
         reconnect: () => key.reconnect(),
+        /** Add a handler to a daily slot ('08:00' or '10:00', Oslo time). */
+        registerDaily(slot, handler) {
+            if (!EMAIL_DAILY_SLOTS.includes(String(slot)) || typeof handler !== 'function')
+                throw new Error(`A daily email job needs a slot (${EMAIL_DAILY_SLOTS.join(', ')}) and a function.`);
+            dailyHandlers.set(String(slot), [...(dailyHandlers.get(String(slot)) || []), handler]);
+        },
+        hasDaily: (slot) => (dailyHandlers.get(String(slot)) || []).length > 0,
+        runDaily,
     };
     if (scheduler)
         registerEmailJobs(scheduler, engine);

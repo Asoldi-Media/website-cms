@@ -89,7 +89,8 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
   (03:30 Oslo), `features.blocks.prune` (03:40 Oslo), `settings.seed` (the seed's setup block,
   every 5 minutes), `blog.autoPosts` (every 6 hours, only with `LOCAL_BLOG_ENABLED` and only
   while `blog.autoPosts` is effective; otherwise one log line per start names the key),
-  `email.tick` (every 5 minutes, only while the email engine has work; [email.md](email.md)) and
+  `email.tick` (every 5 minutes, only while the email engine has work; [email.md](email.md)),
+  `email.daily.0800` and `email.daily.1000` (Oslo time, only once a module adds a handler) and
   `privacy.retention` (04:10 Oslo; [personal-data.md](personal-data.md)).
 - Tests move the clock with `POST /api/cms/_test/tick { now }`. The route exists only when
   `NODE_ENV=test` and answers only a direct loopback connection (the socket address, no

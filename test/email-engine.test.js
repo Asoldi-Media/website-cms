@@ -593,3 +593,78 @@ test('the heartbeat carries the email block and the emailKey header once the hub
     assert.equal(status.data.key.keyId, 'ek_1');
   });
 });
+
+test('daily jobs at 08:00 and 10:00 Oslo run the handlers a module registers, under the lease; without a handler they are never due', async () => {
+  const dataPath = tempDir();
+  const jobs = [];
+  const scheduler = { register: (spec, run, opts) => jobs.push({ spec, run, opts }) };
+  try {
+    const engine = createEmailEngine({ dataPath, hubUrl: '', siteKey: '', clock: () => T0, scheduler });
+    assert.deepEqual(jobs.map((j) => [j.spec.id, j.spec.at || j.spec.everyMs, j.spec.tz || '']), [['email.tick', 300_000, ''], ['email.daily.0800', '08:00', 'Europe/Oslo'], ['email.daily.1000', '10:00', 'Europe/Oslo']]);
+    const morning = jobs.find((j) => j.spec.id === 'email.daily.0800');
+    const late = jobs.find((j) => j.spec.id === 'email.daily.1000');
+    assert.equal(morning.opts.when(), false, 'no handler: not due, so the scheduler writes nothing for it');
+    const seen = [];
+    engine.registerDaily('08:00', async ({ now, held }) => {
+      seen.push([now, typeof held.release]);
+    });
+    assert.equal(morning.opts.when(), true);
+    assert.equal(late.opts.when(), false, 'the other slot has no handler');
+    assert.deepEqual(await morning.run({ now: T0 }), { ran: true, handlers: 1 });
+    assert.deepEqual(seen, [[T0, 'function']], 'the handler ran with the lease held');
+    assert.throws(() => engine.registerDaily('09:00', () => {}), /slot/);
+  } finally {
+    rmSync(dataPath, { recursive: true, force: true });
+  }
+});
+
+test('the email test clock route exists only with CMS_EMAIL_TEST_CLOCK=1 (or NODE_ENV=test) and answers only a direct loopback call', async () => {
+  const saved = { NODE_ENV: process.env.NODE_ENV, CMS_EMAIL_TEST_CLOCK: process.env.CMS_EMAIL_TEST_CLOCK };
+  const restore = () => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  };
+  async function site(fn) {
+    const dataPath = tempDir();
+    const app = express();
+    app.use(express.json());
+    const router = createCmsRoutes({ dataPath, hubUrl: '', siteKey: 'local-only', adminSecret: 'test-secret' });
+    app.use('/api/cms', router);
+    const server = await listen(app);
+    try {
+      await fn(`http://127.0.0.1:${server.address().port}/api/cms`);
+    } finally {
+      router.cms.scheduler.stop();
+      await new Promise((r) => server.close(r));
+      rmSync(dataPath, { recursive: true, force: true });
+    }
+  }
+  const tick = (base, headers = {}) => fetch(`${base}/email/_tick`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ now: '2026-11-04T07:00:00.000Z' }) });
+  try {
+    delete process.env.NODE_ENV;
+    delete process.env.CMS_EMAIL_TEST_CLOCK;
+    await site(async (base) => {
+      assert.equal((await tick(base)).status, 404, 'no route on a normal site');
+    });
+    process.env.CMS_EMAIL_TEST_CLOCK = '1';
+    await site(async (base) => {
+      const res = await tick(base);
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.now, '2026-11-04T07:00:00.000Z');
+      // The scheduler's own boot tick may hold the lease for a moment; the route runs the tick when it is free.
+      let ran = body.tick;
+      for (let i = 0; i < 20 && !ran.ran; i += 1) {
+        await new Promise((r) => setTimeout(r, 50));
+        ran = (await (await tick(base)).json()).tick;
+      }
+      assert.equal(ran.ran, true, JSON.stringify(ran));
+      assert.equal(ran.mode, 'local');
+      assert.equal((await tick(base, { 'x-forwarded-for': '203.0.113.9' })).status, 404, 'not through a proxy');
+    });
+  } finally {
+    restore();
+  }
+});
