@@ -155,7 +155,7 @@ shows the stamps.
 | `GET /api/cms/email/status` | staff | mode, reason, key id and times (never the key), last tick, due steps |
 | `GET /api/cms/email/quota` | staff | `{ mode, quota }`: the hub's quota view for the site (engine mode) |
 | `POST /api/cms/email/test` | owner | `{ to, subject?, text? }`: a test mail (kind `test`, subject `[TEST] …`); the hub delivers it only to a confirmed owner or a listed test address |
-| `POST /api/cms/email/reconnect` | owner | pull and confirm a new key; the key in use stays until then. 200 with the new key id, 202 when the hub gave none (`no-key`, `daily-budget`) |
+| `POST /api/cms/email/reconnect` | owner | pull and confirm a new key; the key in use stays until then. 200 with the new key id; 202 with `code` when no new key came (`no-key` when the hub gave none, for example after its 3 requests of the day; `hub-unreachable`, `hub-error`) |
 | `GET /api/cms/email/outbox` | staff | the local outbox (local mode) |
 
 The route feature table guards these routes like every other: the engine's routes need `email`,
