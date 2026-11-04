@@ -476,39 +476,57 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
         }
     }
 
+    /** True once this site has had anything to do with the hub's email: a stored block or a key. */
+    function hubMayHoldData() {
+        const keyStatus = key.status();
+        return existsSync(metaFile) || keyStatus.provisioned || Boolean(keyStatus.pendingKeyId);
+    }
+
     /**
      * Erase an address from the engine's stores: its opt-out row moves to its tombstone key (it
      * still blocks), its rows in intents.json and its local outbox files go, and with a hub link
-     * and a key the hub erases it too (DELETE /api/hub/email/contacts). Resolves a report.
+     * and a key the hub erases it too (DELETE /api/hub/email/contacts). A site without email files
+     * gets none (and no lease file). Resolves { ok, report, hubErased }: hubErased is false when the
+     * hub may hold the address (the site is linked and has had an email block or a key) but did not
+     * confirm the erase (unreachable, an error answer, 401, or no committed key here); null when the
+     * hub was not needed. Repeating the erase is safe and reaches the hub again.
      */
     async function eraseEmail(email) {
         const address = normalizeAddress(email);
         if (!address)
             return { ok: false, code: 'bad_email' };
         const report = { mirror: false, intents: 0, outbox: 0, hub: 'skipped' };
-        const held = await waitForLease(ERASE_LEASE_WAIT_MS);
-        if (!held)
-            return { ok: false, code: 'busy', report };
-        try {
-            report.mirror = writeMirror(held, (mirror) => {
-                if (!mirror.rows[address])
-                    return false;
-                const tomb = tombstoneKey(address);
-                mirror.rows[tomb] = strongerRow(mirror.rows[tomb], mirror.rows[address]);
-                delete mirror.rows[address];
-                return true;
-            });
-            report.intents = executor.eraseEmail(held, address);
+        if (existsSync(emailDataDir(dataPath))) {
+            const held = await waitForLease(ERASE_LEASE_WAIT_MS);
+            if (!held)
+                return { ok: false, code: 'busy', report };
+            try {
+                if (readMirror().rows[address]) {
+                    report.mirror = writeMirror(held, (mirror) => {
+                        if (!mirror.rows[address])
+                            return false;
+                        const tomb = tombstoneKey(address);
+                        mirror.rows[tomb] = strongerRow(mirror.rows[tomb], mirror.rows[address]);
+                        delete mirror.rows[address];
+                        return true;
+                    });
+                }
+                report.intents = executor.eraseEmail(held, address);
+            }
+            finally {
+                held.release();
+            }
+            report.outbox = outbox.erase(address);
         }
-        finally {
-            held.release();
-        }
-        report.outbox = outbox.erase(address);
+        const hubNeeded = hub.linked && hubMayHoldData();
         if (hub.linked && key.current()) {
             const answer = await hub.eraseContact(address);
-            report.hub = answer.status === 200 ? 'erased' : clean(answer.body?.code, 60) || `hub_${answer.status}`;
+            report.hub = answer.status === 200 ? 'erased' : clean(answer.body?.code, 60) || `status_${answer.status}`;
         }
-        return { ok: true, report };
+        else if (hubNeeded) {
+            report.hub = 'not_provisioned';
+        }
+        return { ok: true, report, hubErased: hubNeeded ? report.hub === 'erased' : null };
     }
 
     /** Retention: closed step rows go 90 days after they closed (under the lease; skipped while it is busy). */

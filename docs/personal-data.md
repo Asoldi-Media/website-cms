@@ -25,7 +25,13 @@ registered fails it.
   personal-data audit log and the sign-in audit log.
 - Every export and erase appends a row to `cms/private/state/privacy-audit.jsonl` with a SHA-256
   hash of the address, never the address.
-- An erase keeps going when one store fails and lists it in `failed` (answer 207).
+- An erase keeps going when one store fails and lists it in `failed` (answer 207); what the store
+  did before it failed stays in its result. Repeating the erase is safe. The `email` store fails
+  when the hub may hold the address (the site has had an email block or a key) and does not confirm
+  its erase: an error answer, no answer, or no key on this site.
+- Addresses match only as whole addresses, ignoring case: an erase or export of an@example.no finds
+  "An@Example.no", "<an@example.no>" and "mailto:an@example.no", never jan@example.no, j.an@example.no or
+  an@example.no.example (`server/privacy/match.js`). The same rule decides which outbox mail goes.
 
 ## Inventory and retention
 
@@ -36,7 +42,7 @@ registered fails it.
 | `customers` (`cms/shop/customers.json`) | e-mail, name, phone, address, order totals, tags, note, marketing consent, the email engine's state | while the orders are kept | delete the row |
 | `orders` (`cms/orders.json`) | buyer name, e-mail, phone, address, order lines | the bookkeeping period | keep the row for bookkeeping, remove the address, mark `gdprErasedAt` |
 | `checkouts` (`cms/checkouts.json`) | e-mail, name, cart, reminder consent | finished checkouts 90 days after they started (the daily `privacy.retention` job) | delete the rows |
-| `shop` (`cms/shop/*.json`) | bookings, subscriptions, gift cards, reviews, discount use, sign-in links, sessions, downloads, stock holds, the shop audit log | paid items for bookkeeping | sign-in links, sessions, downloads and holds are deleted; bookings, subscriptions, gift cards and reviews keep what bookkeeping needs without the address, name or phone; discount use counts move to a hashed key |
+| `shop` (`cms/shop/*.json`) | bookings, subscriptions, gift cards, reviews, discount use, sign-in links, sessions, downloads, stock holds, the shop audit log (the withdrawal form's row keeps a salted hash of the client address, never the address) | paid items for bookkeeping | sign-in links, sessions, downloads and holds are deleted; bookings, subscriptions, gift cards and reviews keep what bookkeeping needs without the address, name or phone; discount use counts move to a hashed key; the audit rows lose the address and the client address hash |
 | `email` (`cms/email/*`) | opt-out rows, mail steps, the local outbox; the hub's copy (message log, opt-out record, the mail provider) | step rows 90 days after they close; opt-outs while the site exists | the opt-out moves to a hashed key (it still blocks sends), step rows and outbox mail go, the hub is asked to erase its copy |
 | `events` (`cms/private/state/events.jsonl`) | addresses in checkout, customer, lead and review events | 14 days | the address is blanked at once |
 | `backups` (`cms/backups/*`) | copies of the stores | at most 30 days and 10 sets | reached when the backup expires |
@@ -66,5 +72,6 @@ the owner removes them, because removing a business's records on its behalf need
 ## Salted hashes
 
 `server/privacy/ip-hash.js` hashes IP addresses with a salt kept in
-`cms/private/secrets/pii-salt` (made once, mode 0600): the same address on the same site gives the
-same hash, and no other site's hash matches.
+`cms/private/secrets/pii-salt` (made on first use, mode 0600): the same address on the same site
+gives the same hash, and no other site's hash matches. The withdrawal form (angreskjema) is its first
+user: its audit row keeps `ipHash` instead of the client address.

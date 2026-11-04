@@ -155,8 +155,11 @@ Once the hub has sent an email block, the heartbeat carries
 
 The engine registers its stores with the personal-data registry ([personal-data.md](personal-data.md)):
 an erase moves the address's opt-out row to its hash (it still blocks sends), removes its step rows
-and outbox mail, and asks the hub to erase its copy (`DELETE /api/hub/email/contacts`). The lawful
-basis of each kind of mail is in [email-gdpr.md](email-gdpr.md).
+and the outbox mail to or naming the address (whole addresses only: jan@ is never hit by an erase of
+an@), and asks the hub to erase its copy (`DELETE /api/hub/email/contacts`). When the hub may hold
+the address (the site has had an email block or a key) and does not confirm the erase (an error
+answer, unreachable, or no key here), the email store is reported as failed, so the erase answers
+207 and can be repeated. The lawful basis of each kind of mail is in [email-gdpr.md](email-gdpr.md).
 
 ## Local end-to-end check
 

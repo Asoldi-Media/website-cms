@@ -61,6 +61,7 @@ import { mountEmailRoutes } from './email/routes.js';
 import { createPrivacyRegistry } from './privacy/registry.js';
 import { registerBuiltInStores } from './privacy/stores.js';
 import { mountPrivacyRoutes } from './privacy/routes.js';
+import { createPiiHasher } from './privacy/ip-hash.js';
 import { emitStockChanges } from './shop/stock.js';
 export { resolveCmsDataPath } from './data-path.js';
 export { loadSiteSeed, normalizeSiteSeed } from './site-seed.js';
@@ -426,7 +427,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             }, {}, '/api/cms/checkout');
         },
     });
-    const shopOps = createOps(shop);
+    // The withdrawal form's audit row keeps a salted hash of the client address, never the address (privacy/ip-hash.js).
+    const shopOps = createOps(shop, { ipHash: createPiiHasher({ dataPath: resolvedDataPath }).ipHash });
     const privateDir = join(resolvedDataPath, 'cms', 'private');
     /** One settings channel (settings-spec.js): hub pendingSettings and the seed's setup, one edit map. */
     const settingsSpec = createSettingsSpec({ dataPath: resolvedDataPath, clock, events, registry: featureRegistry() });

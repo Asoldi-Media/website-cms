@@ -104,7 +104,9 @@ export function createPrivacyRegistry({ dataPath, clock = () => Date.now(), log 
             }
             catch (error) {
                 failed.push(store.id);
-                results[store.id] = { error: clean(error?.code || error?.message || 'error', 120) };
+                // What the store did before it failed (error.partial) stays in the result and the audit row.
+                const partial = error?.partial && typeof error.partial === 'object' && !Array.isArray(error.partial) ? error.partial : {};
+                results[store.id] = { ...partial, error: clean(error?.code || error?.message || 'error', 120) };
                 log.warn?.(`[cms] Personal-data erase in ${store.id} failed: ${error?.message || error}`);
             }
         }

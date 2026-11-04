@@ -212,6 +212,7 @@ export function mountFakeEmailHub(app) {
   });
   app.get('/api/hub/email/quota', (_req, res) => res.json({ day: '2026-11-04', mode: 'daily', site: { used: { p1: 0, s: 0, p2: 0, p3: 0 } }, pool: 'ok', campaigns: { allowed: false, reason: 'free_plan' }, paused: false, suspended: false }));
   app.delete('/api/hub/email/contacts', (req, res) => {
+    if (email.eraseStatus) return res.status(email.eraseStatus.status).json(email.eraseStatus.body);
     email.erased.push(String(req.body?.email || ''));
     res.json({ ok: true, erased: true });
   });

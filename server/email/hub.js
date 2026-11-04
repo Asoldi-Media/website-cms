@@ -16,6 +16,7 @@ import { existsSync, readdirSync, readFileSync, rmSync } from 'fs';
 import { join } from 'path';
 import { writeFileAtomic, writeJsonAtomic } from '../atomic-write.js';
 import { hubTarget } from '../hub-credential.js';
+import { addressMatcher } from '../privacy/match.js';
 
 const OUTBOX_KEEP = 200;
 const OUTBOX_NAME = /^\d{4}-\d{2}-\d{2}T[\d-]+Z_[a-f0-9]{8}\.json$/;
@@ -160,18 +161,22 @@ export function createLocalOutbox({ dataPath, clock = () => Date.now() } = {}) {
         return out;
     }
 
-    /** Delete every message to or mentioning `email` (personal-data erase). Returns the count. */
+    /**
+     * Delete every message to or mentioning `email` as a whole address (personal-data erase; an
+     * erase of an@example.no leaves mail to jan@example.no alone). Returns the count.
+     */
     function erase(email) {
         const address = clean(email, 320).toLowerCase();
         if (!address)
             return 0;
+        const match = addressMatcher(address);
         let removed = 0;
         for (const name of names()) {
             const jsonPath = join(dir, name);
             const htmlPath = jsonPath.replace(/\.json$/, '.html');
             let hit;
             try {
-                hit = readFileSync(jsonPath, 'utf8').toLowerCase().includes(address) || (existsSync(htmlPath) && readFileSync(htmlPath, 'utf8').toLowerCase().includes(address));
+                hit = match.test(readFileSync(jsonPath, 'utf8')) || (existsSync(htmlPath) && match.test(readFileSync(htmlPath, 'utf8')));
             }
             catch {
                 hit = false;

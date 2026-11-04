@@ -20,6 +20,7 @@
  */
 import { createHash } from 'crypto';
 import { EVENTS_PERSONAL_DATA_STORE } from '../events.js';
+import { addressMatcher } from './match.js';
 
 export const CHECKOUT_KEEP_DAYS = 90;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -32,34 +33,49 @@ function hashKey(address) {
     return `sha256:${createHash('sha256').update(address).digest('hex')}`;
 }
 
-/** True when any string (or key) inside `value` contains the address (case-insensitive). */
+let lastMatcher = { address: null, matcher: null };
+/** The whole-address matcher of `address` (server/privacy/match.js); the last one is kept. */
+function matcherFor(address) {
+    if (address && typeof address === 'object' && typeof address.test === 'function')
+        return address;
+    if (lastMatcher.address !== address)
+        lastMatcher = { address, matcher: addressMatcher(address) };
+    return lastMatcher.matcher;
+}
+
+/**
+ * True when any string (or key) inside `value` holds the address as a whole address
+ * (case-insensitive). An erase of an@example.no never matches jan@example.no.
+ */
 export function mentions(value, address) {
+    const match = matcherFor(address);
     if (typeof value === 'string')
-        return value.toLowerCase().includes(address);
+        return match.test(value);
     if (Array.isArray(value))
-        return value.some((item) => mentions(item, address));
+        return value.some((item) => mentions(item, match));
     if (value && typeof value === 'object')
-        return Object.entries(value).some(([key, item]) => key.toLowerCase().includes(address) || mentions(item, address));
+        return Object.entries(value).some(([key, item]) => match.test(key) || mentions(item, match));
     return false;
 }
 
 /**
- * `value` with the address removed everywhere: a string equal to it becomes '', a string holding
- * it loses it, an object key holding it becomes its hash key. Returns [next, changed].
+ * `value` with the address removed wherever it stands as a whole address: a string equal to it
+ * becomes '', a string holding it has it replaced by [slettet], an object key holding it becomes
+ * its hash key. Every other address stays exactly as it was. Returns [next, changed].
  */
 export function scrub(value, address) {
+    const match = matcherFor(address);
     if (typeof value === 'string') {
-        const lower = value.toLowerCase();
-        if (!lower.includes(address))
+        if (!match.test(value))
             return [value, false];
-        if (lower.trim() === address)
+        if (match.equals(value))
             return ['', true];
-        return [value.replace(new RegExp(address.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[slettet]'), true];
+        return [match.replace(value, '[slettet]'), true];
     }
     if (Array.isArray(value)) {
         let changed = false;
         const next = value.map((item) => {
-            const [out, hit] = scrub(item, address);
+            const [out, hit] = scrub(item, match);
             changed = changed || hit;
             return out;
         });
@@ -69,14 +85,24 @@ export function scrub(value, address) {
         let changed = false;
         const next = {};
         for (const [key, item] of Object.entries(value)) {
-            const [out, hit] = scrub(item, address);
-            const newKey = key.toLowerCase().includes(address) ? hashKey(key.toLowerCase().trim()) : key;
+            const [out, hit] = scrub(item, match);
+            const newKey = match.test(key) ? hashKey(key.toLowerCase().trim()) : key;
             changed = changed || hit || newKey !== key;
             next[newKey] = out;
         }
         return [next, changed];
     }
     return [value, false];
+}
+
+/** A matched shop audit row: the address scrubbed and the client address (or its hash) blanked. */
+function scrubAuditRow(row, address) {
+    const [next] = scrub(row, address);
+    for (const field of ['ip', 'ipHash']) {
+        if (typeof next[field] === 'string' && next[field])
+            next[field] = '';
+    }
+    return next;
 }
 
 /** A matched row of a kept store: the address scrubbed and the person fields blanked. */
@@ -216,7 +242,9 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
                     if (!mentions(row, address))
                         return row;
                     changed += 1;
-                    return name === 'discounts' || name === 'audit' ? scrub(row, address)[0] : anonymize(row, address, at);
+                    if (name === 'audit')
+                        return scrubAuditRow(row, address);
+                    return name === 'discounts' ? scrub(row, address)[0] : anonymize(row, address, at);
                 });
                 if (changed) {
                     shop.db.save(name, next);
@@ -238,7 +266,11 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
         async erase(address) {
             const result = await emailEngine.eraseEmail(address);
             if (!result.ok)
-                throw Object.assign(new Error(result.code || 'email erase failed'), { code: result.code || 'email_erase_failed' });
+                throw Object.assign(new Error(result.code || 'email erase failed'), { code: result.code || 'email_erase_failed', partial: result.report });
+            // The local copies are gone, but the hub (and Brevo) still hold the address: the erase is
+            // not complete until a repeat reaches the hub.
+            if (result.hubErased === false)
+                throw Object.assign(new Error('the hub did not erase its copy'), { code: `hub_${result.report.hub}`, partial: result.report });
             return result.report;
         },
     });

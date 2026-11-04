@@ -1,9 +1,11 @@
 // The personal-data registry (server/privacy/): a person who signed up, wrote through a form,
-// bought, reviewed, booked, asked for a sign-in link and opted out is exported with a section per
-// store and erased everywhere: afterwards no JSON or JSON-lines file in the data folder (backups
-// aside, which expire) holds the address, the order stays for bookkeeping without it, the hub is
-// asked to erase its copy, and the audit row holds only a hash. An unregistered store with the
-// address is caught by the same scan.
+// bought, reviewed, booked, asked for a sign-in link, used the withdrawal form and opted out is
+// exported with a section per store and erased everywhere: afterwards no JSON or JSON-lines file in
+// the data folder (backups aside, which expire) holds the address or the client address of the
+// withdrawal, the order stays for bookkeeping without it, the hub is asked to erase its copy, and
+// the audit row holds only a hash. Other people whose addresses contain the erased one (jan@ next
+// to an@) keep every row byte for byte. An unregistered store with the address is caught by the
+// same scan, and a hub that does not confirm its erase makes the erase answer 207.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -14,13 +16,19 @@ import express from 'express';
 import { SITE_KEY, api, browser, createProduct, emailBlock, employee, fakeHub, hubSignedHeaders, listen, login, payStripe } from './_shop-harness.js';
 import createCmsRoutes from '../server/routes.js';
 import { createTokenSigner } from '../server/admin-token.js';
+import { createLocalOutbox } from '../server/email/hub.js';
 import { emailIntentsPath } from '../server/email/jobs.js';
 import { emailKeyPath } from '../server/email/key.js';
 import { hubTarget } from '../server/hub-credential.js';
 import { privacyAuditPath } from '../server/privacy/registry.js';
+import { mentions, scrub } from '../server/privacy/stores.js';
 import { cmsSecretsDir } from '../server/secret.js';
 
-const ERASE = 'erase-me@example.no';
+const ERASE = 'an@example.no';
+/** Other people whose addresses contain the erased one: none of their data may change. */
+const OTHER = 'jan@example.no';
+const SUFFIX = 'an@example.no.example';
+const WITHDRAW_IP = '198.51.100.23';
 const KEY = 'P'.repeat(43);
 const SEED = {
   version: 1,
@@ -45,7 +53,11 @@ const SEED = {
   pages: [{ route: '/', title: 'Hjem', kind: 'home', inNav: true }],
 };
 
-/** Every JSON and JSON-lines file under `root` (backups left out: an erase reaches them when they expire) that holds `needle`. */
+/**
+ * Every JSON and JSON-lines file under `root` (backups left out: an erase reaches them when they
+ * expire) that holds `needle`, once the other people's addresses (which contain it) are taken out
+ * of the text.
+ */
 function filesHolding(root, needle) {
   const hits = [];
   const walk = (dir) => {
@@ -54,12 +66,29 @@ function filesHolding(root, needle) {
       const rel = path.relative(root, full).split(path.sep).join('/');
       if (rel === 'cms/backups') continue;
       if (statSync(full).isDirectory()) walk(full);
-      else if (/\.(json|jsonl)$/.test(name) && readFileSync(full, 'utf8').toLowerCase().includes(needle)) hits.push(rel);
+      else if (/\.(json|jsonl)$/.test(name) && readFileSync(full, 'utf8').toLowerCase().split(OTHER).join('').split(SUFFIX).join('').includes(needle)) hits.push(rel);
     }
   };
   walk(root);
   return hits.sort();
 }
+
+/** The rows of a store file that hold `needle` (array items, `items`, mirror rows by key, or JSON lines), as JSON text. */
+function rowsHolding(root, rel, needle) {
+  const full = path.join(root, ...rel.split('/'));
+  let text;
+  try {
+    text = readFileSync(full, 'utf8');
+  } catch {
+    return [];
+  }
+  if (rel.endsWith('.jsonl')) return text.split('\n').filter((line) => line.toLowerCase().includes(needle));
+  const data = JSON.parse(text);
+  const rows = Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : data?.rows && typeof data.rows === 'object' ? Object.entries(data.rows) : [data];
+  return rows.map((row) => JSON.stringify(row)).filter((row) => row.toLowerCase().includes(needle));
+}
+
+const STORE_FILES = ['cms/leads.json', 'cms/submissions.json', 'cms/orders.json', 'cms/checkouts.json', 'cms/shop/customers.json', 'cms/shop/reviews.json', 'cms/shop/loginTokens.json', 'cms/shop/bookings.json', 'cms/shop/discounts.json', 'cms/shop/audit.json', 'cms/private/state/events.jsonl', 'cms/email/suppressions.json', 'cms/email/intents.json'];
 
 async function withSeededShop(fn) {
   process.env.CMS_DEV_ECOMMERCE = '1';
@@ -89,31 +118,51 @@ async function withSeededShop(fn) {
   }
 }
 
-/** Every flow that stores the address. */
-async function everyFlow({ base, hub, admin, root, cms }) {
-  assert.equal((await fetch(`${base}/leads`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: ERASE, name: 'Erik', listSlug: 'nyhetsbrev', marketingAccept: true }) })).status, 201);
-  const form = await browser(base).post('/forms/f_contact/submit', { navn: 'Erik', epost: ERASE, melding: `Svar meg på ${ERASE}` });
+/** Every flow that stores an address, for one person. `hours` keeps the bookings apart. */
+async function personFlows({ base, hub, admin }, { email, name, hours }) {
+  assert.equal((await fetch(`${base}/leads`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, name, listSlug: 'nyhetsbrev', marketingAccept: true }) })).status, 201);
+  const form = await browser(base).post('/forms/f_contact/submit', { navn: name, epost: email, melding: `Svar meg på ${email}` });
   assert.ok([200, 303].includes(form.status), `form ${form.status}`);
-  const cup = await createProduct(base, admin, { name: 'Kopp', price: 150, reviewsEnabled: true });
+  const cup = await createProduct(base, admin, { name: `Kopp ${name}`, price: 150, reviewsEnabled: true });
   const v = browser(base);
   assert.equal((await v.post('/cart/add', { product: cup.id })).status, 303);
-  const start = await v.post('/checkout', { provider: 'stripe', terms: '1', email: ERASE });
+  const start = await v.post('/checkout', { provider: 'stripe', terms: '1', email });
   assert.equal(start.status, 303, start.text.slice(0, 300));
   const id = start.location.split('/').pop();
-  hub.sessions.get(id).customerEmail = ERASE;
+  hub.sessions.get(id).customerEmail = email;
   assert.equal((await payStripe(hub, v, id)).status, 200);
-  assert.equal((await v.post('/reviews', { product: cup.id, rating: '5', name: 'Erik', email: ERASE, text: 'Fin kopp' })).status, 201);
-  assert.equal((await browser(base).post('/account/login', { email: ERASE })).status, 200);
-  const service = await createProduct(base, admin, { name: 'Time', price: 500, kind: 'booking', booking: { durationMinutes: 30 } });
-  const booking = await api(base, admin, 'POST', '/shop/admin/bookings', { productId: service.id, start: new Date(Date.now() + 86_400_000).toISOString(), customerName: 'Erik', customerEmail: ERASE, force: true });
+  assert.equal((await v.post('/reviews', { product: cup.id, rating: '5', name, email, text: 'Fin kopp' })).status, 201);
+  assert.equal((await browser(base).post('/account/login', { email })).status, 200);
+  const service = await createProduct(base, admin, { name: `Time ${name}`, price: 500, kind: 'booking', booking: { durationMinutes: 30 } });
+  const booking = await api(base, admin, 'POST', '/shop/admin/bookings', { productId: service.id, start: new Date(Date.now() + hours * 3_600_000).toISOString(), customerName: name, customerEmail: email, force: true });
   assert.equal(booking.status, 201, JSON.stringify(booking.data));
-  // The email engine: the hub's opt-out row for the address and a step row.
+  const order = (await api(base, admin, 'GET', '/orders')).data.find((o) => o.customerEmail === email);
+  assert.ok(order?.number, 'the order is there');
+  return { order };
+}
+
+/** Every flow that stores the address, for the erased person and the two whose addresses contain it. */
+async function everyFlow(ctx) {
+  const { base, hub, admin, root, cms } = ctx;
+  await personFlows(ctx, { email: OTHER, name: 'Jan', hours: 30 });
+  await personFlows(ctx, { email: SUFFIX, name: 'Anne', hours: 40 });
+  const { order } = await personFlows(ctx, { email: ERASE, name: 'Erik', hours: 24 });
+  // The withdrawal form (angreskjema) from the erased person, through the site's proxy.
+  const withdrawal = await browser(base).post('/angreskjema', { order: order.number, email: ERASE, name: 'Erik', text: 'Koppen' }, { headers: { 'x-forwarded-for': WITHDRAW_IP } });
+  assert.equal(withdrawal.status, 200);
+  const audit = (await api(base, admin, 'GET', '/shop/admin/audit')).data.filter((row) => row.action === 'withdrawal');
+  assert.equal(audit.length, 1);
+  assert.equal('ip' in audit[0], false, 'the withdrawal row keeps no client address');
+  assert.match(audit[0].ipHash, /^h:[0-9a-f]{32}$/, 'only its salted hash');
+  // A discount used by all three: its use count per address.
+  writeFileSync(path.join(root, 'cms', 'shop', 'discounts.json'), JSON.stringify([{ id: 'd_1', method: 'code', code: 'VELKOMMEN', usedCount: 3, usedBy: { [ERASE]: 1, [OTHER]: 1, [SUFFIX]: 1 } }]));
+  // The email engine: the hub's opt-out rows and step rows.
   await cms.hubConfig.get({ fresh: true });
-  hub.email.suppressions.push({ email: ERASE, scope: 'marketing', source: 'unsubscribe-link', at: '2026-11-04T08:00:00.000Z', updatedAt: '2026-11-04T08:00:00.000Z' });
+  for (const email of [ERASE, OTHER, SUFFIX]) hub.email.suppressions.push({ email, scope: 'marketing', source: 'unsubscribe-link', at: '2026-11-04T08:00:00.000Z', updatedAt: '2026-11-04T08:00:00.000Z' });
   const hint = JSON.stringify({ type: 'suppression', siteId: 'site_1', at: new Date().toISOString() });
   assert.equal((await fetch(`${base}/email/hub-event`, { method: 'POST', headers: { 'content-type': 'application/json', ...hubSignedHeaders(KEY, `${base}/email/hub-event`, { body: hint }) }, body: hint })).status, 200);
   mkdirSync(path.dirname(emailIntentsPath(root)), { recursive: true });
-  writeFileSync(emailIntentsPath(root), JSON.stringify({ version: 1, items: [{ id: 'int_1', kind: 'cart-recovery', email: ERASE, status: 'open', steps: [] }, { id: 'int_2', kind: 'cart-recovery', email: 'other@example.no', status: 'open', steps: [] }] }));
+  writeFileSync(emailIntentsPath(root), JSON.stringify({ version: 1, items: [{ id: 'int_1', kind: 'cart-recovery', email: ERASE, status: 'open', steps: [] }, { id: 'int_2', kind: 'cart-recovery', email: OTHER, status: 'open', steps: [] }, { id: 'int_3', kind: 'cart-recovery', email: SUFFIX, status: 'open', steps: [] }] }));
 }
 
 test('(c, d) export has a section per store; erase leaves the address in no file, keeps the order for bookkeeping and asks the hub to erase', async () => {
@@ -121,14 +170,17 @@ test('(c, d) export has a section per store; erase leaves the address in no file
     const { base, root, hub, admin, cms } = ctx;
     await everyFlow(ctx);
     const before = filesHolding(root, ERASE);
-    for (const file of ['cms/leads.json', 'cms/submissions.json', 'cms/orders.json', 'cms/checkouts.json', 'cms/shop/customers.json', 'cms/shop/reviews.json', 'cms/shop/loginTokens.json', 'cms/shop/bookings.json', 'cms/private/state/events.jsonl', 'cms/email/suppressions.json', 'cms/email/intents.json']) {
+    for (const file of STORE_FILES) {
       assert.ok(before.includes(file), `the flows wrote the address to ${file} (${before.join(', ')})`);
     }
+    const othersBefore = Object.fromEntries([OTHER, SUFFIX].map((who) => [who, Object.fromEntries(STORE_FILES.map((file) => [file, rowsHolding(root, file, who)]))]));
+    for (const file of STORE_FILES.filter((f) => f !== 'cms/shop/audit.json')) assert.ok(othersBefore[OTHER][file].length > 0, `${OTHER} has rows in ${file}`);
+    assert.deepEqual(filesHolding(root, WITHDRAW_IP), [], 'the client address of the withdrawal is in no file, before the erase too');
 
     const exported = await api(base, admin, 'POST', '/admin/privacy/export', { email: ERASE.toUpperCase() });
     assert.equal(exported.status, 200);
     assert.deepEqual(Object.keys(exported.data.stores).sort(), cms.privacy.list().map((s) => s.id).sort(), 'a section per registered store');
-    assert.equal(exported.data.stores.leads.length, 1);
+    assert.equal(exported.data.stores.leads.length, 1, 'only the erased person\'s lead, not the others\'');
     assert.equal(exported.data.stores.orders.length, 1);
     assert.equal(exported.data.stores.customers.email, ERASE);
     assert.equal(exported.data.stores.email.optOut.scope, 'marketing');
@@ -144,13 +196,26 @@ test('(c, d) export has a section per store; erase leaves the address in no file
     assert.equal(erased.data.results.backups.action, 'expire');
 
     assert.deepEqual(filesHolding(root, ERASE), [], 'the address is in no file');
+    assert.deepEqual(filesHolding(root, WITHDRAW_IP), [], 'nor the client address of the withdrawal');
+    // The discount row is shared by all three: only the erased person's use count moves to a hashed key.
+    const discount = JSON.parse(readFileSync(path.join(root, 'cms', 'shop', 'discounts.json'), 'utf8'))[0];
+    assert.deepEqual(discount.usedBy, { [`sha256:${createHash('sha256').update(ERASE).digest('hex')}`]: 1, [OTHER]: 1, [SUFFIX]: 1 });
+    for (const who of [OTHER, SUFFIX]) {
+      for (const file of STORE_FILES.filter((f) => f !== 'cms/shop/discounts.json')) {
+        assert.deepEqual(rowsHolding(root, file, who), othersBefore[who][file], `${who}'s rows in ${file} are unchanged`);
+      }
+      assert.equal(cms.emailEngine.isSuppressed(who, 'campaign'), true, `${who}'s opt-out is untouched`);
+    }
+    const withdrawalRow = JSON.parse(readFileSync(path.join(root, 'cms', 'shop', 'audit.json'), 'utf8')).find((row) => row.action === 'withdrawal');
+    assert.equal(withdrawalRow.ipHash, '', 'the hash of the client address goes with the erase');
+    assert.equal(withdrawalRow.email, '');
     const order = JSON.parse(readFileSync(path.join(root, 'cms', 'orders.json'), 'utf8'))[0];
     assert.ok(order.gdprErasedAt, 'the order is kept and marked');
     assert.equal(order.customerName, 'Ola Nordmann', 'with what bookkeeping needs');
     assert.deepEqual(hub.email.erased, [ERASE], 'the hub was asked to erase its copy');
     assert.equal(cms.emailEngine.isSuppressed(ERASE, 'campaign'), true, 'the opt-out still holds, as a hash');
     const intents = JSON.parse(readFileSync(emailIntentsPath(root), 'utf8')).items;
-    assert.deepEqual(intents.map((r) => r.id), ['int_2'], 'other people\'s rows stay');
+    assert.deepEqual(intents.map((r) => r.id), ['int_2', 'int_3'], 'other people\'s rows stay');
     const audit = readFileSync(privacyAuditPath(root), 'utf8');
     assert.match(audit, new RegExp(createHash('sha256').update(ERASE).digest('hex')));
     assert.equal(audit.includes(ERASE), false);
@@ -188,5 +253,75 @@ test('the registry lists every store with its retention; old finished checkouts 
     const result = await cms.privacy.applyRetention(Date.now());
     assert.deepEqual(result.checkouts, { action: 'delete', removed: 1 });
     assert.deepEqual(JSON.parse(readFileSync(path.join(root, 'cms', 'checkouts.json'), 'utf8')).map((c) => c.ref), ['new']);
+  });
+});
+
+test('whole addresses only: mentions and scrub never touch an address that merely contains the erased one', () => {
+  const rows = [
+    { email: 'jan@example.no', note: 'skriv til jan@example.no' },
+    { email: 'j.an@example.no' },
+    { email: 'an@example.no.example' },
+    { email: 'an@example.noshop.example' },
+    { usedBy: { 'jan@example.no': 2 } },
+  ];
+  for (const row of rows) {
+    assert.equal(mentions(row, 'an@example.no'), false, JSON.stringify(row));
+    assert.deepEqual(scrub(row, 'an@example.no'), [row, false]);
+  }
+  for (const text of ['an@example.no', 'AN@Example.NO', '<an@example.no>', 'mailto:an@example.no', 'Skriv til an@example.no.', '"an@example.no"', 'til an@example.no, takk']) {
+    assert.equal(mentions({ text }, 'an@example.no'), true, text);
+  }
+  assert.deepEqual(scrub({ a: 'an@example.no', b: 'til an@example.no og jan@example.no.', c: { 'an@example.no': 1, 'jan@example.no': 2 } }, 'an@example.no')[0], {
+    a: '',
+    b: 'til [slettet] og jan@example.no.',
+    c: { [`sha256:${createHash('sha256').update('an@example.no').digest('hex')}`]: 1, 'jan@example.no': 2 },
+  });
+});
+
+test('the local outbox erase deletes mail to the erased address only, never mail to an address that contains it', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'asoldi-outbox-'));
+  try {
+    let t = Date.parse('2026-11-04T09:00:00Z');
+    const outbox = createLocalOutbox({ dataPath: root, clock: () => (t += 1000) });
+    outbox.write({ kind: 'test', to: { email: ERASE }, subject: 'Hei', html: '<p>Hei</p>', text: 'Hei' });
+    outbox.write({ kind: 'test', to: { email: OTHER }, subject: 'Hei', html: `<p>Kopi til ${OTHER}</p>`, text: 'Hei' });
+    outbox.write({ kind: 'test', to: { email: SUFFIX }, subject: 'Hei', html: '<p>Hei</p>', text: 'Hei' });
+    outbox.write({ kind: 'test', to: { email: 'eier@example.no' }, subject: 'Ny ordre', html: `<p>Fra ${ERASE}.</p>`, text: '' });
+    assert.equal(outbox.erase(ERASE), 2, 'the mail to the address and the mail that names it');
+    assert.deepEqual(outbox.list().map((m) => m.to).sort(), [OTHER, SUFFIX].sort());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an erase the hub does not confirm (an error, or no key here) answers 207 with the email store failed; a repeat completes it', async () => {
+  await withSeededShop(async ({ base, root, hub, admin, cms }) => {
+    await cms.hubConfig.get({ fresh: true });
+    assert.equal((await fetch(`${base}/leads`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: ERASE, name: 'Erik', listSlug: 'nyhetsbrev', marketingAccept: true }) })).status, 201);
+    const erase = () => api(base, admin, 'POST', '/admin/privacy/erase', { email: ERASE, confirm: ERASE });
+    hub.email.eraseStatus = { status: 503, body: { ok: false, code: 'unavailable' } };
+    const failed = await erase();
+    assert.equal(failed.status, 207, JSON.stringify(failed.data));
+    assert.equal(failed.data.ok, false);
+    assert.deepEqual(failed.data.failed, ['email']);
+    assert.equal(failed.data.results.email.error, 'hub_unavailable');
+    assert.equal(failed.data.results.leads.removed, 1, 'the local stores are erased all the same');
+    assert.deepEqual(hub.email.erased, []);
+
+    // Without a key here the hub cannot be asked, though it may hold the address: also 207.
+    const keyFile = readFileSync(emailKeyPath(root), 'utf8');
+    rmSync(emailKeyPath(root));
+    const noKey = await erase();
+    assert.equal(noKey.status, 207);
+    assert.equal(noKey.data.results.email.error, 'hub_not_provisioned');
+
+    writeFileSync(emailKeyPath(root), keyFile);
+    hub.email.eraseStatus = null;
+    const done = await erase();
+    assert.equal(done.status, 200, JSON.stringify(done.data));
+    assert.deepEqual(done.data.failed, []);
+    assert.deepEqual(hub.email.erased, [ERASE]);
+    const audit = readFileSync(privacyAuditPath(root), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.deepEqual(audit.map((row) => row.failed), [['email'], ['email'], []], 'each attempt is in the audit log');
   });
 });
