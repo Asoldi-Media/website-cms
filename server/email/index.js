@@ -41,7 +41,8 @@ const NON_MARKETING_KINDS = new Set(['test', 'double-opt-in']);
 const SCOPE_RANK = Object.freeze({ none: 0, marketing: 1, all: 2 });
 const MIRROR_PAGES_PER_TICK = 10;
 const ERASE_LEASE_WAIT_MS = 10_000;
-const EMAIL_RE = /^[^\s@<>,;"']+@[^\s@<>,;"']+\.[^\s@<>,;"']+$/;
+/** An address: an apostrophe may stand in the local part (o'neil@), never in the domain. */
+const EMAIL_RE = /^[^\s@<>,;"]+@[^\s@<>,;"']+\.[^\s@<>,;"']+$/;
 
 function clean(value, max = 300) {
     return String(value ?? '').trim().slice(0, max);

@@ -4,10 +4,11 @@
  *   POST /admin/privacy/export { email, reason? }        one JSON with a section per store
  *   POST /admin/privacy/erase  { email, confirm, reason? }  confirm must repeat the address
  * An Asoldi support session (SSO) must give a reason (400 without one); it goes into the
- * personal-data audit log and the sign-in audit log. The audit rows hold a hash of the address.
+ * personal-data audit log and the sign-in audit log. The audit rows hold a hash of the address, and
+ * a reason that names the address holds [e-post] in its place in both logs.
  */
 import { requireOwner } from '../ranks.js';
-import { normalizePrivacyEmail } from './registry.js';
+import { normalizePrivacyEmail, reasonWithoutAddress } from './registry.js';
 
 function clean(value, max = 500) {
     return String(value ?? '').trim().slice(0, max);
@@ -26,7 +27,8 @@ export function mountPrivacyRoutes(router, { registry, ownerAuth, supportAudit =
 
     /** The actor and reason of a request, or an error answer for a support session without a reason. */
     function who(req, res) {
-        const reason = clean(req.body?.reason);
+        // Cut only after the address is taken out (reasonWithoutAddress), so no part of it stays.
+        const reason = clean(req.body?.reason, 2000);
         const support = Boolean(req.admin?.sso);
         if (support && !reason) {
             res.status(400).json({ code: 'reason_required', message: 'Oppgi en grunn (Asoldi-støtte).' });
@@ -51,7 +53,7 @@ export function mountPrivacyRoutes(router, { registry, ownerAuth, supportAudit =
         const data = await registry.exportFor(email);
         registry.noteExport(email, actor);
         if (actor.support)
-            supportAudit({ action: 'privacy-export', by: actor.actor, reason: actor.reason });
+            supportAudit({ action: 'privacy-export', by: actor.actor, reason: reasonWithoutAddress(email, actor.reason) });
         res.json(data);
     });
 
@@ -70,7 +72,7 @@ export function mountPrivacyRoutes(router, { registry, ownerAuth, supportAudit =
             return;
         const result = await registry.erase(email, actor);
         if (actor.support)
-            supportAudit({ action: 'privacy-erase', by: actor.actor, reason: actor.reason });
+            supportAudit({ action: 'privacy-erase', by: actor.actor, reason: reasonWithoutAddress(email, actor.reason) });
         res.status(result.failed.length ? 207 : 200).json({ ok: result.failed.length === 0, ...result });
     });
 }

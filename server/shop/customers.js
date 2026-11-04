@@ -25,7 +25,8 @@ import { acquireWaiting, createFileLock } from '../file-lock.js';
 import { NO_EVENTS } from '../events.js';
 import { newId } from './db.js';
 
-const EMAIL_RE = /^[^\s@<>,;"']+@[^\s@<>,;"']+\.[^\s@<>,;"']+$/;
+/** An address: an apostrophe may stand in the local part (o'neil@), never in the domain. */
+const EMAIL_RE = /^[^\s@<>,;"]+@[^\s@<>,;"']+\.[^\s@<>,;"']+$/;
 const SOURCES = new Set(['checkout', 'import', 'admin', 'consent', 'email']);
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const CUSTOMER_FILTERS = Object.freeze(['all', 'buyers', 'repeat', 'lapsed90']);

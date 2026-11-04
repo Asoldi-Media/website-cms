@@ -48,6 +48,20 @@ test('rows are keyed by the normalized address, orders add up once, and customer
   }
 });
 
+test('an apostrophe in the local part is an address: the buyer gets a customer row; one in the domain is not', () => {
+  const { customers, emitted, done } = setup();
+  try {
+    assert.equal(normalizeCustomerEmail(" O'Neil@Example.com "), "o'neil@example.com");
+    assert.equal(normalizeCustomerEmail("o'neil@exam'ple.com"), '');
+    assert.equal(customers.upsertFromOrder(order('o1', "O'Neil@example.com", 10000, 1)).created, true);
+    assert.equal(customers.get("o'neil@example.com").orderCount, 1);
+    assert.equal(customers.get('neil@example.com'), null, 'another address');
+    assert.deepEqual(emitted.map((e) => e.data.email), ["o'neil@example.com"]);
+  } finally {
+    done();
+  }
+});
+
 test('(a) the list filters: buyers, repeat, lapsed90, tag and spent-gt match the fixture', () => {
   const { customers, done } = setup();
   try {

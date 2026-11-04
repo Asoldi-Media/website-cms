@@ -20,7 +20,7 @@ import { createLocalOutbox } from '../server/email/hub.js';
 import { emailIntentsPath } from '../server/email/jobs.js';
 import { emailKeyPath } from '../server/email/key.js';
 import { hubTarget } from '../server/hub-credential.js';
-import { privacyAuditPath } from '../server/privacy/registry.js';
+import { normalizePrivacyEmail, privacyAuditPath, reasonWithoutAddress } from '../server/privacy/registry.js';
 import { mentions, scrub } from '../server/privacy/stores.js';
 import { cmsSecretsDir } from '../server/secret.js';
 
@@ -239,6 +239,51 @@ test('(f) an Asoldi support session must give a reason to export or erase; the r
   });
 });
 
+test('(c, f) a reason that names the address is stored without it: both audit logs hold [e-post] in its place', async () => {
+  await withSeededShop(async ({ base, root, admin }) => {
+    const sso = { Authorization: `Bearer ${createTokenSigner('test-secret').sign({ role: 'admin', username: 'asoldi-support', rank: 'admin', sso: true, by: 'support@example.com' }, 60 * 60_000)}` };
+    const exported = await api(base, sso, 'POST', '/admin/privacy/export', { email: ERASE, reason: 'Innsyn for AN@example.no (e-post=an@example.no), ikke jan@example.no' });
+    assert.equal(exported.status, 200);
+    const erased = await api(base, sso, 'POST', '/admin/privacy/erase', { email: ERASE, confirm: ERASE, reason: `Kunden ${ERASE} ba om sletting på telefon` });
+    assert.equal(erased.status, 200, JSON.stringify(erased.data));
+    const owner = await api(base, admin, 'POST', '/admin/privacy/erase', { email: ERASE, confirm: ERASE, reason: `Gjentatt for <${ERASE}>` });
+    assert.equal(owner.status, 200);
+    const rows = readFileSync(privacyAuditPath(root), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.deepEqual(rows.map((r) => [r.action, r.reason]), [
+      ['export', 'Innsyn for [e-post] (e-post=[e-post]), ikke jan@example.no'],
+      ['erase', 'Kunden [e-post] ba om sletting på telefon'],
+      ['erase', 'Gjentatt for <[e-post]>'],
+    ]);
+    const signIn = JSON.parse(readFileSync(path.join(root, 'cms', 'audit.json'), 'utf8')).filter((row) => String(row.action).startsWith('privacy-'));
+    assert.deepEqual(signIn.map((r) => [r.action, r.reason]), [
+      ['privacy-export', 'Innsyn for [e-post] (e-post=[e-post]), ikke jan@example.no'],
+      ['privacy-erase', 'Kunden [e-post] ba om sletting på telefon'],
+    ]);
+    for (const file of ['cms/private/state/privacy-audit.jsonl', 'cms/audit.json']) {
+      // jan@example.no (another person, named in the export reason) contains the address as text.
+      assert.equal(readFileSync(path.join(root, ...file.split('/')), 'utf8').toLowerCase().split(OTHER).join('').split(ERASE).length - 1, 0, `${file} holds the address 0 times`);
+    }
+    assert.deepEqual(filesHolding(root, ERASE), [], 'the address is in no file');
+  });
+});
+
+test('an apostrophe in the local part is an address: export, erase and the reason work for it', async () => {
+  const APOS = "o'neil@example.no";
+  assert.equal(normalizePrivacyEmail(" O'Neil@Example.no "), APOS);
+  assert.equal(normalizePrivacyEmail("o'neil@exam'ple.no"), '', 'never in the domain');
+  assert.equal(reasonWithoutAddress(APOS, "Kunden O'Neil@example.no ringte; neil@example.no er en annen"), 'Kunden [e-post] ringte; neil@example.no er en annen');
+  assert.equal(reasonWithoutAddress('neil@example.no', "o'neil@example.no og 'neil@example.no'"), "o'neil@example.no og '[e-post]'");
+  await withSeededShop(async ({ base, root, admin }) => {
+    assert.equal((await fetch(`${base}/leads`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: APOS, name: 'Neil', listSlug: 'nyhetsbrev', marketingAccept: true }) })).status, 201);
+    const exported = await api(base, admin, 'POST', '/admin/privacy/export', { email: APOS });
+    assert.equal(exported.status, 200, JSON.stringify(exported.data));
+    assert.equal(exported.data.stores.leads.length, 1);
+    const erased = await api(base, admin, 'POST', '/admin/privacy/erase', { email: APOS, confirm: APOS });
+    assert.equal(erased.status, 200, JSON.stringify(erased.data));
+    assert.equal(readFileSync(path.join(root, 'cms', 'leads.json'), 'utf8').includes(APOS), false);
+  });
+});
+
 test('the registry lists every store with its retention; old finished checkouts are removed by the retention job', async () => {
   await withSeededShop(async ({ base, admin, root, cms }) => {
     const stores = (await api(base, admin, 'GET', '/admin/privacy/stores')).data.stores;
@@ -262,19 +307,24 @@ test('whole addresses only: mentions and scrub never touch an address that merel
     { email: 'j.an@example.no' },
     { email: 'an@example.no.example' },
     { email: 'an@example.noshop.example' },
+    { email: 'x+an@example.no', note: "skriv til o'an@example.no eller x_an@example.no" },
     { usedBy: { 'jan@example.no': 2 } },
   ];
   for (const row of rows) {
     assert.equal(mentions(row, 'an@example.no'), false, JSON.stringify(row));
     assert.deepEqual(scrub(row, 'an@example.no'), [row, false]);
   }
-  for (const text of ['an@example.no', 'AN@Example.NO', '<an@example.no>', 'mailto:an@example.no', 'Skriv til an@example.no.', '"an@example.no"', 'til an@example.no, takk']) {
+  for (const text of ['an@example.no', 'AN@Example.NO', '<an@example.no>', 'mailto:an@example.no', 'Skriv til an@example.no.', '"an@example.no"', 'til an@example.no, takk',
+    'e-post=an@example.no', 'https://butikk.example.no/?email=an@example.no&x=1', 'kunde/an@example.no', '{an@example.no}', '#an@example.no', "'an@example.no'", "an@example.no's ordre"]) {
     assert.equal(mentions({ text }, 'an@example.no'), true, text);
   }
   assert.deepEqual(scrub({ a: 'an@example.no', b: 'til an@example.no og jan@example.no.', c: { 'an@example.no': 1, 'jan@example.no': 2 } }, 'an@example.no')[0], {
     a: '',
     b: 'til [slettet] og jan@example.no.',
     c: { [`sha256:${createHash('sha256').update('an@example.no').digest('hex')}`]: 1, 'jan@example.no': 2 },
+  });
+  assert.deepEqual(scrub({ note: 'Bestilt via ?email=an@example.no, e-post=an@example.no, kunde/an@example.no og {an@example.no}' }, 'an@example.no')[0], {
+    note: 'Bestilt via ?email=[slettet], e-post=[slettet], kunde/[slettet] og {[slettet]}',
   });
 });
 

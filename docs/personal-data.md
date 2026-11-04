@@ -24,14 +24,18 @@ registered fails it.
 - An Asoldi support session must give a `reason` (400 without one); it is written to the
   personal-data audit log and the sign-in audit log.
 - Every export and erase appends a row to `cms/private/state/privacy-audit.jsonl` with a SHA-256
-  hash of the address, never the address.
+  hash of the address, never the address. The reason is stored without the address: where it names
+  the address, both audit logs hold `[e-post]` in its place.
 - An erase keeps going when one store fails and lists it in `failed` (answer 207); what the store
   did before it failed stays in its result. Repeating the erase is safe. The `email` store fails
   when the hub may hold the address (the site has had an email block or a key) and does not confirm
   its erase: an error answer, no answer, or no key on this site.
 - Addresses match only as whole addresses, ignoring case: an erase or export of an@example.no finds
-  "An@Example.no", "<an@example.no>" and "mailto:an@example.no", never jan@example.no, j.an@example.no or
-  an@example.no.example (`server/privacy/match.js`). The same rule decides which outbox mail goes.
+  "An@Example.no", "<an@example.no>", "mailto:an@example.no", "?email=an@example.no",
+  "kunde/an@example.no" and "{an@example.no}", never jan@example.no, j.an@example.no,
+  x+an@example.no, o'an@example.no or an@example.no.example (`server/privacy/match.js`). The same
+  rule decides which outbox mail goes. An apostrophe may stand in the local part of an address
+  (o'neil@example.com), so such an address can be exported and erased and gets a customer row.
 
 ## Inventory and retention
 

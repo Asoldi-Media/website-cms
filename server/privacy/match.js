@@ -3,16 +3,20 @@
  * email engine's local outbox).
  *
  * An address matches only as a whole address: an@example.no matches "an@example.no",
- * "<AN@example.no>", "mailto:an@example.no" and "skriv til an@example.no." but never
- * jan@example.no, j.an@example.no, an@example.no.example or an@example.noshop.example. Before the
- * match there may be no character that can be part of an address's local part; after it no
- * character that continues the domain (a full stop counts only when a letter or digit follows it).
- * Letters and digits are Unicode-aware, and the comparison ignores case.
+ * "<AN@example.no>", "mailto:an@example.no", "skriv til an@example.no.", "e-post=an@example.no",
+ * "?email=an@example.no", "kunde/an@example.no", "{an@example.no}" and "'an@example.no'" but never
+ * jan@example.no, j.an@example.no, x+an@example.no, o'an@example.no, an@example.no.example or
+ * an@example.noshop.example. Right before the match there may be no letter, digit, full stop,
+ * hyphen, underscore, plus or @, and no apostrophe that follows a letter or digit (as in o'neil@):
+ * those would go on with the local part. Any other character ends the text before the address.
+ * After the match there may be no character that continues the domain (a full stop counts only
+ * when a letter or digit follows it). Letters and digits are Unicode-aware, and the comparison
+ * ignores case.
  */
 
 const ESCAPE_RE = /[.*+?^${}()|[\]\\]/g;
-/** Characters that can stand in an address right before the erased one (its local part would go on). */
-const BEFORE = '[\\p{L}\\p{N}!#$%&*+/=?^_`{|}~.@-]';
+/** What may not stand right before the erased address (its local part would go on). */
+const BEFORE = "(?:[\\p{L}\\p{N}._+@-]|[\\p{L}\\p{N}]')";
 /** After the domain: a letter, digit, hyphen or underscore, or a full stop followed by one, continues it. */
 const AFTER = '(?:[\\p{L}\\p{N}_%+@-]|\\.[\\p{L}\\p{N}])';
 

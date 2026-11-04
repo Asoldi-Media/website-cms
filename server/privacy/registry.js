@@ -8,7 +8,8 @@
  * - exportFor(email) returns one JSON object with a section per registered store.
  * - erase(email, { actor, reason }) calls every store's erase, then appends an audit row to
  *   {dataPath}/cms/private/state/privacy-audit.jsonl holding a SHA-256 tombstone of the address,
- *   never the address itself.
+ *   never the address itself: where the free-text reason names the address, the row holds
+ *   [e-post] instead (reasonWithoutAddress; the routes pass the same text to the sign-in audit).
  * - applyRetention(now) runs each store's own retention rule (the daily privacy.retention job).
  * The backups and the event outbox are registered from their own modules' descriptors
  * (BACKUP_PERSONAL_DATA_STORE in server/backup.js, EVENTS_PERSONAL_DATA_STORE in server/events.js):
@@ -18,8 +19,10 @@ import { createHash } from 'crypto';
 import { join } from 'path';
 import { BACKUP_PERSONAL_DATA_STORE } from '../backup.js';
 import { createJsonlFile } from '../jsonl-file.js';
+import { addressMatcher } from './match.js';
 
-const EMAIL_RE = /^[^\s@<>,;"']+@[^\s@<>,;"']+\.[^\s@<>,;"']+$/;
+/** An address: an apostrophe may stand in the local part (o'neil@), never in the domain. */
+const EMAIL_RE = /^[^\s@<>,;"]+@[^\s@<>,;"']+\.[^\s@<>,;"']+$/;
 const RETENTION_ACTIONS = new Set(['delete', 'pseudonymize', 'redact', 'expire', 'keep']);
 
 function clean(value, max = 300) {
@@ -35,6 +38,19 @@ export function normalizePrivacyEmail(value) {
 /** The tombstone of an address in audit rows: sha256:<hex>. */
 export function emailTombstone(email) {
     return `sha256:${createHash('sha256').update(normalizePrivacyEmail(email)).digest('hex')}`;
+}
+
+/** What stands in an audit reason where it named the address. */
+export const REASON_ADDRESS_MARK = '[e-post]';
+
+/**
+ * The reason of an export or erase as it may be stored: trimmed to `max` characters, with every
+ * whole-address mention of `email` replaced by [e-post], so no audit log keeps the address.
+ */
+export function reasonWithoutAddress(email, reason, max = 500) {
+    const address = normalizePrivacyEmail(email);
+    const text = String(reason ?? '').trim();
+    return clean(address ? addressMatcher(address).replace(text, REASON_ADDRESS_MARK) : text, max);
 }
 
 /** {dataPath}/cms/private/state/privacy-audit.jsonl */
@@ -110,7 +126,7 @@ export function createPrivacyRegistry({ dataPath, clock = () => Date.now(), log 
                 log.warn?.(`[cms] Personal-data erase in ${store.id} failed: ${error?.message || error}`);
             }
         }
-        const row = { at: new Date(clock()).toISOString(), action: 'erase', email: emailTombstone(address), actor: clean(actor, 120), reason: clean(reason, 500), results, failed };
+        const row = { at: new Date(clock()).toISOString(), action: 'erase', email: emailTombstone(address), actor: clean(actor, 120), reason: reasonWithoutAddress(address, reason), results, failed };
         try {
             audit.append(JSON.stringify(row));
         }
@@ -148,10 +164,10 @@ export function createPrivacyRegistry({ dataPath, clock = () => Date.now(), log 
         }).filter(Boolean).reverse().slice(0, Math.max(1, Math.min(1000, limit)));
     }
 
-    /** Record an export in the audit log (tombstone only). */
+    /** Record an export in the audit log (tombstone only; the reason without the address). */
     function noteExport(email, { actor = '', reason = '' } = {}) {
         try {
-            audit.append(JSON.stringify({ at: new Date(clock()).toISOString(), action: 'export', email: emailTombstone(email), actor: clean(actor, 120), reason: clean(reason, 500) }));
+            audit.append(JSON.stringify({ at: new Date(clock()).toISOString(), action: 'export', email: emailTombstone(email), actor: clean(actor, 120), reason: reasonWithoutAddress(email, reason) }));
         }
         catch { /* the export itself still goes out */ }
     }
