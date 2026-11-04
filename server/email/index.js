@@ -192,7 +192,9 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
             const m = readMeta();
             writeJsonAtomic(metaFile, { ...m, version: 1, consecutiveMissing: 0, lastAnswerAt: new Date(now).toISOString(), lastGoodEmailConfig: { at: new Date(now).toISOString(), email: block } });
         });
-        if (block.enabled && !block.paused && (!block.provisioned || !key.current()))
+        // A stored pending key is confirmed (no new request): the hub may have committed it while
+        // the answer to the confirm was lost.
+        if (block.enabled && (key.hasPending() || (!block.paused && (!block.provisioned || !key.current()))))
             void key.provision();
     }
 
@@ -371,9 +373,10 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
     }
 
     /**
-     * One tick under the lease: refresh the hub config (a failed fetch changes nothing), pull the
-     * key when it is missing, pull the opt-out rows, send due steps. Resolves { ran, mode, dueSteps,
-     * sent?, reason? } and never throws.
+     * One tick under the lease: refresh the hub config (a failed fetch changes nothing), confirm a
+     * stored pending key (no new request; the hub may have committed it while the answer to the
+     * confirm was lost), pull the key when it is missing, pull the opt-out rows, send due steps.
+     * Resolves { ran, mode, dueSteps, sent?, reason? } and never throws.
      */
     async function tick({ now = clock(), source = 'scheduler' } = {}) {
         let held;
@@ -402,6 +405,8 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
                     return { ran: false, reason: 'hub_unavailable', ...dueSummary(dataPath, now) };
                 }
             }
+            if (linked && !localOpen() && key.hasPending())
+                await key.provision();
             let current = mode(now);
             if (current.mode === 'paused' && current.reason === 'not_provisioned') {
                 await key.provision();

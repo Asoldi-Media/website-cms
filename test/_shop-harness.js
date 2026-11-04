@@ -157,13 +157,15 @@ export function hubSignedHeaders(key, url, { method = 'POST', body = '', now = D
  *    the rollout). Like the real hub it issues a new pending key when there is none, also for a site
  *    that already has a key (a rotation), and counts at most `dailyLimit` requests (then { ok: true });
  *    `requestsToday = 0` starts a new day;
- *  - provision/confirm commits the pending key; anything else gets 401;
+ *  - provision/confirm commits the pending key (a repeat with the committed key answers ok, like the
+ *    real hub); anything else gets 401. While `dropConfirmAnswers` is above 0, a confirm that
+ *    committed a key closes the connection instead of answering (the answer is lost) and counts down;
  *  - every other route needs x-email-key = the committed key (else 401) and is recorded;
  *  - send dedupes kind:ref:step like the relay (409 duplicate) and answers `sendStatus` when set.
  * The returned state is the fake's memory: keys, sends, calls, suppressions, erased.
  */
 export function mountFakeEmailHub(app) {
-  const email = { requireCredential: false, credential: '', offerKey: true, dailyLimit: 3, requestsToday: 0, seq: 0, pendingKey: '', pendingKeyId: '', key: '', keyId: '', previousKey: '', sends: [], calls: [], suppressions: [], erased: [], sendStatus: null, eraseStatus: null, provisionRequests: 0, confirms: 0, seen: new Set() };
+  const email = { requireCredential: false, credential: '', offerKey: true, dailyLimit: 3, requestsToday: 0, seq: 0, pendingKey: '', pendingKeyId: '', key: '', keyId: '', previousKey: '', sends: [], calls: [], suppressions: [], erased: [], sendStatus: null, eraseStatus: null, provisionRequests: 0, confirms: 0, dropConfirmAnswers: 0, seen: new Set() };
   const newKey = () => randomBytes(32).toString('base64url');
   app.post('/api/hub/email/provision-request', (req, res) => {
     email.provisionRequests += 1;
@@ -186,6 +188,11 @@ export function mountFakeEmailHub(app) {
       email.key = email.pendingKey;
       email.keyId = email.pendingKeyId;
       email.pendingKey = '';
+      if (email.dropConfirmAnswers > 0) {
+        email.dropConfirmAnswers -= 1;
+        req.socket.destroy();
+        return undefined;
+      }
       return res.json({ ok: true, keyId: email.keyId });
     }
     if (given && given === email.key) return res.json({ ok: true, keyId: email.keyId });

@@ -29,16 +29,28 @@
  * A key made for another hub address is never sent to this one. No key is logged or returned by a
  * route.
  *
+ * One provisioning run at a time across every process that serves the site: a run (request,
+ * answer, confirm) holds {dataPath}/cms/private/state/email-key.lock from its first read to its last
+ * write, and every change of the record is made under it on a record read inside it. A tick, the
+ * owner's button and a hub hint in different processes therefore never overwrite each other's key,
+ * pending key or request count, and never confirm keys out of order. An automatic run does not wait
+ * for the lock (another process is provisioning; the next tick looks again); a hint or the owner
+ * waits up to RUN_LOCK_WAIT_MS. A run that does not get the lock changes nothing and answers 'busy'.
+ * The lock is stale after KEY_LOCK_STALE_MS of wall-clock time or at once when its process is gone.
+ *
  * verify() checks x-asoldi-signature: t=<unix seconds>,v1=<hex HMAC-SHA256(key, t + "." + METHOD +
- * " " + path with query + "\n" + body)> against the committed key (and the previous one inside its
- * grace time), within ±300 s. The method and path are signed, so a signature seen on one call does
- * not open another path or query. A signature made with anything else, the site key included, is
- * refused.
+ * " " + path with query + "\n" + body)> against the committed key, the previous one inside its
+ * grace time, and a stored pending key, within ±300 s. The pending key counts because the hub may
+ * have committed it while its answer to the confirm was lost: the hub then signs with it until this
+ * CMS confirms it again (the engine does that on its next tick, without a new request). The method
+ * and path are signed, so a signature seen on one call does not open another path or query. A
+ * signature made with anything else, the site key included, is refused.
  */
 import { createHash, createHmac, timingSafeEqual } from 'crypto';
 import { existsSync, mkdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { writeJsonAtomic } from '../atomic-write.js';
+import { acquireWaiting, createFileLock } from '../file-lock.js';
 import { hubTarget } from '../hub-credential.js';
 import { zonedDate } from '../scheduler.js';
 import { cmsSecretsDir } from '../secret.js';
@@ -56,6 +68,12 @@ export const AUTO_REQUESTS_PER_DAY = 2;
 export const HUB_REQUESTS_PER_DAY = 3;
 /** A key-rotation hint asks at most this often. */
 export const HINT_GAP_MS = 60_000;
+/** How long a change of the key record outside a run waits for the key lock. */
+export const KEY_LOCK_WAIT_MS = 5_000;
+/** How long a hint's or the owner's run waits for another process's run (two hub calls of 10 s at most). */
+export const RUN_LOCK_WAIT_MS = 25_000;
+/** A key lock older than this (wall clock) is taken over. */
+export const KEY_LOCK_STALE_MS = 2 * 60_000;
 const KEY_RE = /^[A-Za-z0-9_-]{43}$/;
 const KEY_ID_RE = /^ek_\d{1,9}$/;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -78,6 +96,11 @@ function sameText(a, b) {
 /** {dataPath}/cms/private/secrets/email-key.json */
 export function emailKeyPath(dataPath) {
     return join(cmsSecretsDir(dataPath), EMAIL_KEY_FILE);
+}
+
+/** {dataPath}/cms/private/state/email-key.lock: held while a process changes the key record. */
+export function emailKeyLockPath(dataPath) {
+    return join(String(dataPath || ''), 'cms', 'private', 'state', 'email-key.lock');
 }
 
 function hmacHex(key, text) {
@@ -132,12 +155,15 @@ export function verifySignature({ header, method = 'POST', path = '', body = '',
 
 /**
  * The emailKey of one site. Options: dataPath, hubUrl, siteKey, hubFetch (the credential-carrying
- * fetch), clock, log, provisionGapMs, timeoutMs.
+ * fetch), clock, log, provisionGapMs, timeoutMs, lockWaitMs, runWaitMs, lock (file-lock options for
+ * the key lock: pid, alive; tests simulate processes with them).
  */
-export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args) => globalThis.fetch(...args), clock = () => Date.now(), log = console, provisionGapMs = PROVISION_GAP_MS, timeoutMs = 10_000 } = {}) {
+export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args) => globalThis.fetch(...args), clock = () => Date.now(), log = console, provisionGapMs = PROVISION_GAP_MS, timeoutMs = 10_000, lockWaitMs = KEY_LOCK_WAIT_MS, runWaitMs = RUN_LOCK_WAIT_MS, lock: lockOptions = {} } = {}) {
     const hub = hubTarget(hubUrl);
     const linked = Boolean(hub && clean(siteKey) && dataPath);
     const file = () => emailKeyPath(dataPath);
+    // Staleness on the wall clock, never on a test clock, so processes whose clocks differ still exclude each other.
+    const keyLock = dataPath ? createFileLock(emailKeyLockPath(dataPath), { staleMs: KEY_LOCK_STALE_MS, clock: () => Date.now(), ...lockOptions }) : null;
     let inFlight = null;
 
     function empty() {
@@ -184,11 +210,38 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
         writeJsonAtomic(file(), { ...record, version: 1, hubOrigin: hub?.origin || '' }, { mode: 0o600 });
     }
 
+    /** Run fn under the key lock; throws code 'busy' (and runs nothing) when it stays held. */
+    function locked(fn) {
+        if (!keyLock || !acquireWaiting(keyLock, { waitMs: lockWaitMs, stepMs: 5 }))
+            throw Object.assign(new Error('The email key lock stayed busy.'), { code: 'busy' });
+        try {
+            return fn();
+        }
+        finally {
+            keyLock.release();
+        }
+    }
+
+    /** Change the record: mutate(record read inside the lock) returns the new record, or null for no change. */
     function update(mutate) {
-        const next = mutate(read());
-        if (next)
-            write(next);
-        return next;
+        return locked(() => {
+            const next = mutate(read());
+            if (next)
+                write(next);
+            return next;
+        });
+    }
+
+    /** Take the key lock for a whole run, waiting up to waitMs without blocking the process. */
+    async function acquireRun(waitMs) {
+        const until = Date.now() + Math.max(0, Number(waitMs) || 0);
+        for (;;) {
+            if (keyLock.tryAcquire())
+                return true;
+            if (Date.now() >= until)
+                return false;
+            await new Promise((resolve) => setTimeout(resolve, 25));
+        }
     }
 
     /** { keyId, key } of the committed key, or null. */
@@ -225,12 +278,13 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
     }
 
     /**
-     * True when the signature was made for this method, path and body with the committed key, or
-     * the previous one inside its grace time.
+     * True when the signature was made for this method, path and body with the committed key, the
+     * previous one inside its grace time, or a stored pending key (the hub may have committed it
+     * while the answer to the confirm was lost).
      */
     function verify({ header, method = 'POST', path = '', body = '', now = clock() } = {}) {
         const record = read();
-        const keys = [record.committed?.key];
+        const keys = [record.committed?.key, record.pending?.key];
         const until = Date.parse(record.previous?.until || '');
         if (record.previous?.key && Number.isFinite(until) && until > now)
             keys.push(record.previous.key);
@@ -296,15 +350,36 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
     async function runProvision({ source }) {
         if (!linked)
             return { ok: false, code: 'not-linked' };
-        let record = read();
-        if (record.pending)
-            return confirm(record.pending);
+        // One run at a time across processes: an automatic run does not wait, a hint or the owner does.
+        if (!(await acquireRun(source === 'auto' ? 0 : runWaitMs)))
+            return { ok: false, code: 'busy' };
+        try {
+            return await runHeld({ source });
+        }
+        finally {
+            keyLock.release();
+        }
+    }
+
+    /** A provisioning run; the caller holds the key lock. */
+    async function runHeld({ source }) {
         const now = clock();
-        const held = heldBack(record, source, now);
-        if (held)
-            return { ok: false, code: held };
-        // The time goes down first, so another process waits too; the request counts once the hub answered.
-        update((r) => ({ ...r, lastRequestAt: new Date(now).toISOString() }));
+        // A stored pending key, the gate and the request time in one step. The time goes down first,
+        // so the next run waits too; the request counts once the hub answered.
+        const gate = locked(() => {
+            const record = read();
+            if (record.pending)
+                return { pending: record.pending };
+            const held = heldBack(record, source, now);
+            if (held)
+                return { held };
+            write({ ...record, lastRequestAt: new Date(now).toISOString() });
+            return {};
+        });
+        if (gate.pending)
+            return confirm(gate.pending);
+        if (gate.held)
+            return { ok: false, code: gate.held };
         let response;
         try {
             response = await post('/api/hub/email/provision-request');
@@ -328,7 +403,7 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
         const pending = validEntry({ keyId: clean(answer?.keyId, 40), key: clean(answer?.emailKey, 100) });
         if (!pending)
             return { ok: false, code: 'no-key' };
-        record = update((r) => ({ ...r, pending: { ...pending, receivedAt: new Date(clock()).toISOString() } }));
+        const record = update((r) => ({ ...r, pending: { ...pending, receivedAt: new Date(clock()).toISOString() } }));
         return confirm(record.pending);
     }
 
@@ -343,7 +418,7 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
         if (!inFlight) {
             inFlight = runProvision({ source: from }).catch((error) => {
                 log.warn?.(`[cms] Email key provisioning failed (${error?.code || 'error'}).`);
-                return { ok: false, code: 'error' };
+                return { ok: false, code: error?.code === 'busy' ? 'busy' : 'error' };
             }).finally(() => {
                 inFlight = null;
             });
@@ -363,5 +438,10 @@ export function createEmailKey({ dataPath, hubUrl, siteKey, hubFetch = (...args)
         return first.code === 'refused' ? provision({ source: 'owner' }) : first;
     }
 
-    return { linked, current, status, headers, verify, provision, reconnect, path: file };
+    /** True when a pending key is stored (provision() then only confirms it, with no new request). */
+    function hasPending() {
+        return Boolean(read().pending);
+    }
+
+    return { linked, current, status, headers, verify, provision, reconnect, hasPending, path: file };
 }

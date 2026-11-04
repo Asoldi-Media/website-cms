@@ -407,6 +407,35 @@ test('reconnect with a pending key the hub no longer knows drops it and asks for
   });
 });
 
+test('a confirm whose answer is lost after the hub committed the key: hub calls signed with that key verify at once, and the next tick confirms it without a new request', async () => {
+  await withSite(async ({ base, email, dataPath, cms }) => {
+    const engine = cms.emailEngine;
+    await cms.hubConfig.get({ fresh: true });
+    email.dropConfirmAnswers = 1;
+    const result = await engine.reconnect();
+    assert.equal(result.code, 'hub-unreachable', JSON.stringify(result));
+    assert.equal(email.keyId, 'ek_2', 'the hub committed the new key');
+    assert.equal(engine.key.current().keyId, 'ek_1', 'the CMS never saw the answer');
+    assert.equal(readKeyFile(dataPath).pending.keyId, 'ek_2', 'and keeps the key as pending');
+    const requests = email.provisionRequests;
+    // The hub signs with its current key: a hint verifies at once, with the stored pending key.
+    const hint = await signedPost(`${base}/email/hub-event`, email.key, { type: 'suppression', siteId: 'site_1', at: new Date().toISOString() });
+    assert.equal(hint.status, 200);
+    assert.equal((await signedPost(`${base}/email/hub-event`, OTHER_KEY, { type: 'suppression', siteId: 'site_1', at: new Date().toISOString() })).status, 401, 'another key still gets 401');
+    // The hub's wake runs the tick, which confirms the stored key.
+    const wake = await signedPost(`${base}/email/tick`, email.key, { type: 'wake', siteId: 'site_1', at: new Date().toISOString() });
+    assert.equal(wake.status, 200);
+    assert.equal((await wake.json()).ran, true);
+    assert.deepEqual(engine.key.current(), { keyId: 'ek_2', key: email.key }, 'the tick confirmed the key the hub holds');
+    assert.equal(readKeyFile(dataPath).pending, null);
+    assert.equal(readKeyFile(dataPath).previous.keyId, 'ek_1');
+    assert.equal(email.provisionRequests, requests, 'without a new request');
+    // Calls to the hub now carry the new key: with the old one gone at the hub, a test send still works.
+    email.previousKey = '';
+    assert.equal((await engine.sendTest({ to: 'eier@example.com' })).status, 200);
+  });
+});
+
 test('provision requests are rationed: at most two automatic ones per Oslo day, a hint may add a third, the owner always asks; a new day starts over', async () => {
   const dataPath = tempDir();
   let now = Date.parse('2026-11-04T07:00:00Z');

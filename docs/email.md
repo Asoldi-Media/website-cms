@@ -49,7 +49,17 @@ never logged, never in a heartbeat body). It is fetched by pull (the hub's
 2. The key in the answer is stored as pending.
 3. `POST <hub>/api/hub/email/provision/confirm` with `x-email-key: <pending key>`. On 200 the key
    is committed and the one before it still verifies the hub's calls for 10 minutes; on 401 the
-   pending key is dropped and the committed one stays.
+   pending key is dropped and the committed one stays. When the answer to a confirm is lost (the hub
+   may have committed the key), the key stays pending: it already verifies the hub's calls, and the
+   next tick (or the next hub answer with the email block) confirms it again without a new request.
+
+One provisioning run (request, answer, confirm) at a time across every process that serves the
+site: a run holds `cms/private/state/email-key.lock` from its first read to its last write, so two
+processes never overwrite each other's key, pending key or request count, and never confirm keys
+out of order. An automatic run does not wait for the lock (another process is provisioning; the next
+tick looks again); a hint or the owner's button waits up to 25 seconds and otherwise answers
+`busy` without changing anything. The lock is stale after 2 minutes of wall-clock time, or at once
+when its process is gone.
 
 The committed key is only ever replaced by a newly confirmed one; the CMS never deletes it. It asks
 for a key:
@@ -74,8 +84,8 @@ The hub signs its calls with the emailKey:
 `x-asoldi-signature: t=<unix seconds>,v1=<hex HMAC-SHA256(emailKey, t + "." + METHOD + " " + path + "\n" + body)>`,
 where `path` is the request path with its query as the CMS receives it (for example
 `/api/cms/email/suppressions?since=2026-11-04T08%3A00%3A00.000Z`). The CMS accepts a signature within
-±300 seconds made with its committed key (or the previous key inside its grace time) for exactly
-that method, path and body; anything else, a signature made with the site key or seen on another
+±300 seconds made with its committed key, the previous key inside its grace time, or a stored
+pending key (see the lost confirm above) for exactly that method, path and body; anything else, a signature made with the site key or seen on another
 call included, gets 401. The body is the exact request body (the empty string for a GET); when the
 host app already parsed JSON, the CMS checks the compact JSON form, which is what the hub sends.
 
@@ -155,7 +165,7 @@ shows the stamps.
 | `GET /api/cms/email/status` | staff | mode, reason, key id and times (never the key), last tick, due steps |
 | `GET /api/cms/email/quota` | staff | `{ mode, quota }`: the hub's quota view for the site (engine mode) |
 | `POST /api/cms/email/test` | owner | `{ to, subject?, text? }`: a test mail (kind `test`, subject `[TEST] …`); the hub delivers it only to a confirmed owner or a listed test address |
-| `POST /api/cms/email/reconnect` | owner | pull and confirm a new key; the key in use stays until then. 200 with the new key id; 202 with `code` when no new key came (`no-key` when the hub gave none, for example after its 3 requests of the day; `hub-unreachable`, `hub-error`) |
+| `POST /api/cms/email/reconnect` | owner | pull and confirm a new key; the key in use stays until then. 200 with the new key id; 202 with `code` when no new key came (`no-key` when the hub gave none, for example after its 3 requests of the day; `hub-unreachable`, `hub-error`; `busy` when another process of the site was provisioning for 25 seconds) |
 | `GET /api/cms/email/outbox` | staff | the local outbox (local mode) |
 
 The route feature table guards these routes like every other: the engine's routes need `email`,
