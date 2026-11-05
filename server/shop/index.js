@@ -38,6 +38,8 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
   const hub = createHubClient({ hubUrl, siteKey, credential: hubCredential });
   const checkoutsPath = join(dataPath, 'cms', 'checkouts.json');
   const finalizing = new Map();
+  // The email state (server/email/email-state.js), set by createCmsRoutes once it exists; null for a bare shop.
+  let emailState = null;
 
   function rememberOrigin(origin) {
     if (!origin) return;
@@ -407,7 +409,13 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
     if (session.ref !== row.ref || session.status !== 'expired') return { ok: false, message: 'Session is not expired.' };
     stock.release(row.ref);
     patchCheckout(row.ref, { status: 'expired', expiredAt: new Date().toISOString() });
-    const email = String(row.email || '').toLowerCase();
+    let email = String(row.email || '').toLowerCase();
+    // With the engine on, the address typed on the payment page counts when the cart page had none.
+    if (!email && emailState?.active() && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(session.customerEmail || '').trim())) {
+      email = String(session.customerEmail).trim().toLowerCase();
+      patchCheckout(row.ref, { email });
+      if (row.consent) emailState.recordCartReminder({ email, granted: true, textHash: row.consentEvidence?.reminder?.textHash || '' });
+    }
     const triedAgain = rows.some((r) => r.ref !== row.ref && String(r.email || '').toLowerCase() === email && Date.parse(r.createdAt) > Date.parse(row.createdAt));
     if (!row.consent || !email || row.reminderSentAt || triedAgain) return { ok: true, reminded: false };
     const token = randomBytes(24).toString('base64url');
@@ -619,6 +627,9 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
   }
 
   return {
+    setEmailState(state) {
+      emailState = state;
+    },
     clearTestData,
     archiveTestData,
     archiveAndClearTestData,

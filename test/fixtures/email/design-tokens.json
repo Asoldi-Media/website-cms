@@ -1,0 +1,66 @@
+[
+  {
+    "id": "bakery",
+    "siteName": "Brød og Blomst",
+    "language": "nb",
+    "design": { "logoText": "BRØD OG BLOMST", "accent": "#8B2E16", "background": "#FAF3E8", "surface": "#FFFFFF", "text": "#2A1A12", "muted": "#6E5A4E", "font": "Georgia, 'Times New Roman', serif", "radius": 4, "footerText": "Brød og Blomst · Testby" },
+    "seed": null,
+    "shopAccent": ""
+  },
+  {
+    "id": "outdoor",
+    "siteName": "Fjellvær",
+    "language": "nb",
+    "design": { "logoUrl": "https://images.example.com/fjellvaer/logo.png", "accent": "#F2C200", "accentText": "#FFFFFF", "background": "#EEF1EC", "surface": "#FFFFFF", "text": "#1B2A1F", "muted": "#9A9A9A", "font": "Poppins, Arial, Helvetica, sans-serif", "radius": 8, "footerText": "Fjellvær · Utstyr for turen" },
+    "seed": null,
+    "shopAccent": ""
+  },
+  {
+    "id": "dental",
+    "siteName": "Tannlege Eksempel",
+    "language": "nb",
+    "design": {},
+    "seed": { "brand": { "name": "Tannlege Eksempel", "logoText": "TANNLEGE EKSEMPEL", "colors": { "primary": "#0B6E7F" } }, "theme": { "colors": { "background": "#F3F8F9", "surface": "#FFFFFF", "text": "#102A30", "muted": "#4D6870" }, "fonts": { "body": "Inter, Arial, sans-serif" }, "radius": "6px", "classes": { "button": "btn-teal", "card": "card-rounded" } } },
+    "shopAccent": ""
+  },
+  {
+    "id": "jeweller",
+    "siteName": "Gullverk",
+    "language": "nb",
+    "design": { "logoText": "GULLVERK", "accent": "#111111", "background": "#FFFFFF", "surface": "#FFFFFF", "text": "#111111", "muted": "#555555", "font": "'Playfair Display', Georgia, serif", "radius": 0 },
+    "seed": null,
+    "shopAccent": ""
+  },
+  {
+    "id": "restaurant",
+    "siteName": "Spiskammeret",
+    "language": "nb",
+    "design": { "logoText": "Spiskammeret", "accent": "#C0392B", "background": "#2B2B2B", "surface": "#FFFFFF", "text": "#FFFFFF", "muted": "#B5B5B5", "font": "Arial, Helvetica, sans-serif", "radius": 12 },
+    "seed": null,
+    "shopAccent": ""
+  },
+  {
+    "id": "saas",
+    "siteName": "Skyverk",
+    "language": "en",
+    "design": { "logoUrl": "https://images.example.com/skyverk/mark.png", "logoText": "Skyverk", "accent": "#5B5BD6", "background": "#F6F7FB", "surface": "#FFFFFF", "text": "#1C1D2B", "muted": "#5E6073", "font": "Inter, Arial, sans-serif", "radius": 10, "footerText": "Skyverk Ltd" },
+    "seed": null,
+    "shopAccent": ""
+  },
+  {
+    "id": "salon",
+    "siteName": "Hårverk",
+    "language": "nb",
+    "design": {},
+    "seed": null,
+    "shopAccent": "#E91E8C"
+  },
+  {
+    "id": "craftsman",
+    "siteName": "Treverk Snekker",
+    "language": "nb",
+    "design": { "accent": "not-a-colour", "background": "#ece6dc", "text": "#cccccc", "muted": "#dddddd", "radius": 99, "font": "x" },
+    "seed": { "theme": { "colors": { "accent": "#7A4B1F" } } },
+    "shopAccent": "#334455"
+  }
+]
