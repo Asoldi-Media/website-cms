@@ -146,6 +146,21 @@ test('dictionaries: English has every Norwegian key and plural form, and every m
   assert.equal(nbDict['app.poweredBy'], 'Levert av Asoldi');
 });
 
+test('a panel area adds its own texts when its chunk loads, without changing the shell\'s dictionaries', async () => {
+  const i18n = await loadI18n();
+  assert.equal(i18n.t('areaTest.title'), 'areaTest.title', 'not there before the area loads');
+  i18n.addTexts({ nb: { 'areaTest.title': 'Tittel', 'areaTest.rows': { one: '{count} rad', other: '{count} rader' } }, en: { 'areaTest.title': 'Title', 'areaTest.rows': { one: '{count} row', other: '{count} rows' } } });
+  assert.equal(i18n.t('areaTest.title'), 'Tittel');
+  assert.equal(i18n.translate('areaTest.title', {}, 'en'), 'Title');
+  assert.equal(i18n.translate('areaTest.rows', { count: 2 }, 'en'), '2 rows');
+  assert.equal(i18n.translate('areaTest.rows', { count: 1 }, 'nb'), '1 rad');
+  i18n.addTexts({ nb: { 'areaTest.other': 'Annen' } });
+  assert.equal(i18n.translate('areaTest.other', {}, 'en'), 'Annen', 'a missing English text still falls back to Norwegian');
+  i18n.addTexts(undefined);
+  assert.equal(i18n.translate('nav.orders', {}, 'en'), enDict['nav.orders'], 'the shell texts are unchanged');
+  assert.ok(!('areaTest.title' in nbDict) && !('areaTest.title' in enDict), 'nb.json and en.json themselves are not changed');
+});
+
 test('the admin page is Norwegian by default', () => {
   assert.match(readFileSync(new URL('../admin-index.html', import.meta.url), 'utf8'), /<html lang="nb">/);
 });

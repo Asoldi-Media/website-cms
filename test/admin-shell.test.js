@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { importJsx } from './_jsx.js';
 import { GROUPS, ROUTES } from '../client/app/routes.js';
-import { effectiveFromLegacy, featuresFromLegacy, featuresFromResponse, findRoute, firstPath, lockReason, navGroups, resolvePath, routeAccess, screenLock, settingsSections, switchOnPath } from '../client/app/access.js';
+import { effectiveFromLegacy, featuresAfterError, featuresFromLegacy, featuresFromResponse, findRoute, firstPath, lockReason, navGroups, resolvePath, routeAccess, screenLock, settingsSections, switchOnPath } from '../client/app/access.js';
+import { ADMIN_HEAD_ATTR, enterAdminHead } from '../client/app/head.js';
 import { ADMIN_SCOPE, enterAdminScope } from '../client/app/scope.js';
 import { authErrorKey, paymentsReturnUrl } from '../client/app/session.js';
 
@@ -174,6 +175,25 @@ test('with the features endpoint absent, the legacy hub flags give the tabs the 
   // The social sync placeholder is gone even when the old flag is on.
   assert.ok(!ROUTES.some((r) => /social/i.test(r.id) || /social/i.test(r.path)));
   assert.ok(!effectiveFromLegacy({ socialSync: true }).has('social'));
+});
+
+test('only a CMS without the features endpoint (404) uses the legacy flags; other failures keep what the shell shows', () => {
+  const tree = featuresFromResponse({ rev: 3, effective: { shop: true, blog: true }, nodes: [] });
+  const notFound = { status: 404 };
+  // No endpoint: the legacy flags, also after a tree was shown (a CMS rolled back).
+  assert.equal(featuresAfterError(notFound, undefined), null);
+  assert.equal(featuresAfterError(notFound, tree), null);
+  for (const error of [{ status: 500 }, { status: 503 }, { status: 0, code: 'network' }, { status: 403 }, new Error('boom'), null]) {
+    const name = JSON.stringify(error);
+    assert.equal(featuresAfterError(error, tree), tree, `${name}: the tree stays`);
+    assert.equal(featuresAfterError(error, null), null, `${name}: the legacy flags stay`);
+    assert.equal(featuresAfterError(error, undefined), 'failed', `${name}: nothing yet, so a retry instead of the legacy flags`);
+    assert.equal(featuresAfterError(error, 'failed'), 'failed', name);
+  }
+  // The shell keeps the previous value through a state updater, and shows a retry while it has none.
+  const shell = readFileSync(new URL('../client/app/Shell.jsx', import.meta.url), 'utf8');
+  assert.match(shell, /\.catch\(\(error\) => live && setTree\(\(previous\) => featuresAfterError\(error, previous\)\)\)/);
+  assert.match(shell, /t\('features\.retry'\)/);
 });
 
 test('a writer sees the blog and media only; owner-only routes never open for other ranks', () => {
@@ -346,4 +366,76 @@ test('the admin scope is on <html> while an admin is mounted, and only then', ()
   const source = readFileSync(new URL('../client/ClientCMS.jsx', import.meta.url), 'utf8');
   assert.match(source, /enterAdminScope\(\)/);
   assert.match(source, /import '\.\.\/admin-dist\/client-cms\.css';/);
+});
+
+/** A stand-in document: <html> attributes, the head's elements and the title. */
+function standInDocument({ lang = null, title = '', metas = [] } = {}) {
+  const attrs = new Map(lang === null ? [] : [['lang', lang]]);
+  const head = [];
+  const element = (tag) => {
+    const own = new Map();
+    const el = {
+      tag,
+      getAttribute: (name) => (own.has(name) ? own.get(name) : null),
+      setAttribute: (name, value) => own.set(name, String(value)),
+      remove: () => {
+        const at = head.indexOf(el);
+        if (at >= 0) head.splice(at, 1);
+      },
+    };
+    return el;
+  };
+  const doc = {
+    title,
+    head: { appendChild: (el) => head.push(el) },
+    documentElement: { getAttribute: (n) => (attrs.has(n) ? attrs.get(n) : null), setAttribute: (n, v) => attrs.set(n, String(v)), removeAttribute: (n) => attrs.delete(n) },
+    createElement: element,
+  };
+  for (const content of metas) {
+    const meta = element('meta');
+    meta.setAttribute('name', 'robots');
+    meta.setAttribute('content', content);
+    head.push(meta);
+  }
+  const robots = () => head.filter((el) => el.tag === 'meta' && el.getAttribute('name') === 'robots').map((el) => el.getAttribute('content'));
+  return { doc, head, robots, lang: () => doc.documentElement.getAttribute('lang') };
+}
+
+test('a React host that shows the admin gets noindex while it is open, then its own lang, title and robots back', () => {
+  // The host's index.html says index,follow: the admin still adds its own noindex next to it.
+  const page = standInDocument({ lang: 'de', title: 'Host home', metas: ['index,follow'] });
+  const leave = enterAdminHead(page.doc);
+  assert.deepEqual(page.robots(), ['index,follow', 'noindex,nofollow']);
+  assert.equal(page.head.at(-1).getAttribute(ADMIN_HEAD_ATTR), 'robots');
+  // The admin sets its language and title while it is open (AdminApp and Shell do this).
+  page.doc.documentElement.setAttribute('lang', 'nb');
+  page.doc.title = 'Ordrer · Nettbutikk';
+  const second = enterAdminHead(page.doc);
+  second();
+  second();
+  assert.deepEqual(page.robots(), ['index,follow', 'noindex,nofollow'], 'another admin is still mounted');
+  leave();
+  assert.deepEqual(page.robots(), ['index,follow'], 'only the host meta is left');
+  assert.equal(page.lang(), 'de');
+  assert.equal(page.doc.title, 'Host home');
+  leave();
+  assert.deepEqual(page.robots(), ['index,follow'], 'a second undo changes nothing');
+  // A host without a lang attribute or a robots meta gets exactly that back.
+  const bare = standInDocument({ title: 'Shop' });
+  const undo = enterAdminHead(bare.doc);
+  assert.deepEqual(bare.robots(), ['noindex,nofollow']);
+  bare.doc.documentElement.setAttribute('lang', 'en');
+  bare.doc.title = 'Hjem · Shop';
+  undo();
+  assert.deepEqual(bare.robots(), []);
+  assert.equal(bare.lang(), null);
+  assert.equal(bare.doc.title, 'Shop');
+  assert.equal(typeof enterAdminHead(null), 'function', 'no document (server render): nothing to do');
+  // ClientCMS takes the head over before the first paint and gives it back when it unmounts; the
+  // admin itself no longer adds a robots meta that would stay on the host's pages.
+  const source = readFileSync(new URL('../client/ClientCMS.jsx', import.meta.url), 'utf8');
+  assert.match(source, /const leaveHead = enterAdminHead\(\);/);
+  assert.match(source, /leaveHead\(\);\s*leaveScope\(\);/);
+  const admin = readFileSync(new URL('../client/app/AdminApp.jsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(admin, /robots/);
 });

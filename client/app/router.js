@@ -37,7 +37,9 @@ export function toHash(path, query = {}) {
 }
 
 let snapshot = parseHash(win ? win.location.hash : '');
+let adminPath = null; // the page the shell mounted on: once a host app has left it, the address is the host's
 const commit = (hash) => { snapshot = parseHash(hash); for (const fn of [...listeners]) fn(); };
+const away = () => adminPath !== null && win.location.pathname !== adminPath;
 
 /** The question asked before leaving unsaved work (the shell installs its ConfirmDialog). */
 export const setLeaveAsk = (fn) => { ask = typeof fn === 'function' ? fn : async () => true; };
@@ -45,28 +47,26 @@ export const setLeaveAsk = (fn) => { ask = typeof fn === 'function' ? fn : async
 // Back, forward, links and typed URLs all arrive here; unsaved work can keep the user on the page.
 win?.addEventListener('hashchange', async () => {
   const before = snapshot.hash;
-  if (win.location.hash === before) return;
+  if (win.location.hash === before || away()) return;
   if (hasUnsavedWork() && !(await ask())) return win.history.replaceState(null, '', before);
   commit(win.location.hash);
 });
 
-/** Go to '/orders/1' or '#/orders/1'. replace (redirects) skips the guard and the history entry. */
+/** Go to '/orders/1' or '#/orders/1'. replace (redirects) skips the guard and the history entry. Off the admin's page it does nothing. */
 export function navigate(to, { replace = false } = {}) {
   const hash = String(to).startsWith('#') ? String(to) : `#${to}`;
-  if (!win) return;
+  if (!win || away()) return;
   if (!replace) win.location.hash = hash;
-  else {
-    win.history.replaceState(null, '', `${win.location.pathname}${win.location.search}${hash}`);
-    commit(hash);
-  }
+  else { win.history.replaceState(null, '', `${win.location.pathname}${win.location.search}${hash}`); commit(hash); }
 }
 
 /** The current route outside React. */
 export const currentRoute = () => snapshot;
 
-/** Listen for route changes. The first listener (the shell mounting) re-reads the address: a host app's pushState fires no hashchange. */
+/** Listen for route changes. The first listener (the shell mounting) notes the admin's page and re-reads the address: a host app's pushState fires no hashchange. */
 export function subscribeRoute(fn) {
   listeners.add(fn);
+  if (listeners.size === 1 && win) adminPath = win.location.pathname;
   if (listeners.size === 1 && win && parseHash(win.location.hash).hash !== snapshot.hash) commit(win.location.hash);
   return () => listeners.delete(fn);
 }

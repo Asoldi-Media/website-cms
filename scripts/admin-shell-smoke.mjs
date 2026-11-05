@@ -10,8 +10,10 @@
  *  - the Asoldi sign-in landing (/api/cms/admin/sso) and the local-open sign-in still sign in,
  *    and a used sign-in link does not;
  *  - the Stripe/PayPal return (/admin?payments=stripe) opens #/settings/payments;
- *  - without GET /api/cms/features the legacy menu shows; a writer never reaches owner-only
- *    routes; the language switch works and is remembered;
+ *  - without GET /api/cms/features the legacy menu shows, and a failing features request (a server
+ *    error) shows a retry instead of the legacy menu; a writer never reaches owner-only routes;
+ *  - the language switch works and is remembered, and in English the home page, every settings
+ *    page and the shop pages show no Norwegian text from the dictionaries; no route shows a text key;
  *  - a shop module switched off shows "Ikke aktivert" with a link to Funksjoner; switching the
  *    email view to the lists and back keeps an unsaved template name;
  *  - the ./ClientCMS export's stylesheet (admin-dist/client-cms.css) styles a host page only while
@@ -28,7 +30,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import dns from 'node:dns/promises';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -45,6 +47,24 @@ const OUT = path.resolve(args.out || path.join(ROOT, 'test-results', 'admin'));
 const PRESET = path.resolve(args.preset || path.join(ROOT, 'test', 'fixtures', 'dev-hub', 'shop.json'));
 const INITIAL_JS_LIMIT = 300 * 1024;
 const NB = JSON.parse(readFileSync(path.join(ROOT, 'client', 'i18n', 'nb.json'), 'utf8'));
+
+/** Every dictionary merged (the shell's and each panel area's): { nb, en }. */
+function allTexts() {
+  const dirs = [path.join(ROOT, 'client', 'i18n')];
+  const panels = path.join(ROOT, 'client', 'panels');
+  for (const name of readdirSync(panels)) if (existsSync(path.join(panels, name, 'nb.json'))) dirs.push(path.join(panels, name));
+  const texts = { nb: {}, en: {} };
+  for (const dir of dirs) for (const lang of ['nb', 'en']) Object.assign(texts[lang], JSON.parse(readFileSync(path.join(dir, `${lang}.json`), 'utf8')));
+  return texts;
+}
+const TEXTS = allTexts();
+/** Text keys ('nav.orders', 'shopOps.toFulfil'): one on screen means a text that was never loaded. */
+const TEXT_KEYS = Object.keys(TEXTS.nb);
+/** Norwegian wording that English says differently: the longest part of each text between its {placeholders}. */
+const NB_ONLY = [...new Set(Object.entries(TEXTS.nb).flatMap(([key, value]) => (typeof value === 'string' ? [[key, value]] : Object.entries(value).map(([form, text]) => [key, text, form])))
+  .filter(([key, text, form]) => text !== (form ? TEXTS.en[key]?.[form] : TEXTS.en[key]))
+  .map(([, text]) => text.split(/\{\w+\}/).map((part) => part.trim()).sort((a, b) => b.length - a.length)[0])
+  .filter((part) => part.length >= 5 && /\p{L}{3}/u.test(part)))];
 // The shell's own check (CMS_LOCAL_OPEN) must only apply to the dev server, not to the sign-in CMS below.
 delete process.env.CMS_LOCAL_OPEN;
 
@@ -194,9 +214,11 @@ async function expectedAccess(origin, token) {
   };
 }
 
-/** Runs in the page: visible text that shows a raw enum (snake_case) or a feature key. */
-function rawEnums() {
+/** Runs in the page: visible text that shows a raw enum (snake_case), a feature key or a text key. */
+function rawEnums(textKeys = []) {
   const found = [];
+  // A key as a whole word ('shopOps.toFulfil'), not inside an address or a longer name.
+  const keys = textKeys.map((k) => [k, new RegExp(`(^|[^\\w.@])${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\w|\\.\\w)`)]);
   const skip = 'code, pre, textarea, input, select, option, script, style, iframe, svg, [data-raw-ok]';
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
@@ -208,8 +230,16 @@ function rawEnums() {
     const hit = text.match(/\b[a-z]+_[a-z_]+\b/) || text.match(/\b(shop|email|blog|site|seo|forms|content|reviews|social|integrations|users|analytics|changeRequests|experiments|i18n)\.[a-zA-Z]+(\.[a-zA-Z]+)*\b/)
       || text.match(/\b(notEntitled|feature_off|feature_locked|employee|writer|member)\b/);
     if (hit) found.push(`${hit[0]} in "${text.trim().slice(0, 60)}"`);
+    const key = keys.find(([, re]) => re.test(text));
+    if (key) found.push(`text key ${key[0]} in "${text.trim().slice(0, 60)}"`);
   }
   return found;
+}
+
+/** Runs in the page: the Norwegian wordings in the list that the main area or the menus show. */
+function norwegianOn(list) {
+  const text = [...document.querySelectorAll('main, nav, header, aside')].map((el) => el.innerText).join('\n');
+  return list.filter((nb) => text.includes(nb));
 }
 
 async function main() {
@@ -271,8 +301,9 @@ async function main() {
         page.on('console', (m) => {
           if (m.type() !== 'error') return;
           const source = m.location()?.url || '';
-          // GET /api/cms/features answers 404 on a CMS without the features endpoint: the shell falls back on purpose.
-          if (/status of 404/.test(m.text()) && /\/api\/cms\/features$/.test(source)) return;
+          // GET /api/cms/features answers 404 on a CMS without the features endpoint: the shell falls back on
+          // purpose. The 503 is the failing-features check below.
+          if (/status of (404|503)/.test(m.text()) && /\/api\/cms\/features$/.test(source)) return;
           // This network has no way out; calls to other hosts are listed as notes below, not failures.
           if (/^https?:/.test(source) && !ownHosts.has(new URL(source).host)) return;
           errors.push(`console on ${where()}: ${m.text()} ${source}`);
@@ -325,6 +356,25 @@ async function main() {
     }
     check(!(await page.locator('text=/Social sync|Dashboard \\(soon\\)/').count()), 'no social sync or "Dashboard (soon)" placeholder');
 
+    // A features request that fails with a server error never swaps in the legacy menu: the shell
+    // offers a retry, and the retry loads the menu (from the endpoint, or the hub flags on a 404).
+    const failing = await desk.newPage();
+    let failFeatures = true;
+    await failing.route('**/api/cms/features', (r) => (failFeatures ? r.fulfill({ status: 503, contentType: 'application/json', body: '{"message":"busy"}' }) : r.continue()));
+    await failing.goto(`${base}/admin/#/home`);
+    await failing.waitForSelector(`main button:has-text("${NB['features.retry']}")`, { timeout: 20000 }).catch(() => {});
+    const retryShown = await failing.locator(`main [role="alert"]:has-text("${NB['features.failedTitle']}") button:has-text("${NB['features.retry']}")`).count();
+    const navWhileFailing = (await failing.locator('nav[aria-label="Hovedmeny"] > ul > li > a').allTextContents()).map((t) => t.trim());
+    failFeatures = false;
+    if (retryShown) await failing.click(`main button:has-text("${NB['features.retry']}")`);
+    await failing.waitForFunction((n) => document.querySelectorAll('nav[aria-label="Hovedmeny"] > ul > li > a').length === n, expected.nav.length, { timeout: 15000 }).catch(() => {});
+    await settle(failing);
+    const navAfterRetry = (await failing.locator('nav[aria-label="Hovedmeny"] > ul > li > a').allTextContents()).map((t) => t.trim());
+    check(retryShown === 1 && navWhileFailing.length <= 1 && JSON.stringify(navAfterRetry) === JSON.stringify(expected.nav),
+      `a failing features request (503) shows a retry, not the legacy menu, and the retry loads the menu (${navAfterRetry.length} groups)`,
+      `failing features: retry ${retryShown}, menu while failing ${JSON.stringify(navWhileFailing)}, after retry ${JSON.stringify(navAfterRetry)}`);
+    await failing.close();
+
     // Every route at both widths.
     const routes = await routePaths();
     for (const width of [1440, 390]) {
@@ -342,7 +392,7 @@ async function main() {
         if (await p.locator(`text=${NB['error.screenTitle']}`).count()) fail(`${where}: the panel failed to render`);
         const overflow = await p.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
         if (overflow.scroll > overflow.client) fail(`${where}: horizontal scroll ${overflow.scroll} > ${overflow.client}`);
-        for (const hit of await p.evaluate(rawEnums)) fail(`${where}: raw value on screen: ${hit}`);
+        for (const hit of await p.evaluate(rawEnums, TEXT_KEYS)) fail(`${where}: raw value on screen: ${hit}`);
         const templates = r.path.startsWith('/marketing/email/templates') && !expected.isOff(r.route);
         // The editor is large: on its own routes, wait until it has drawn (a busy machine can take a while).
         if (templates) await p.waitForSelector('.gjs-editor', { timeout: 60000 }).catch(() => {});
@@ -490,6 +540,19 @@ async function main() {
     const englishNav = (await page.locator('nav[aria-label="Main menu"] > ul > li > a').allTextContents()).map((s) => s.trim());
     check(englishNav[0] === 'Home' && (await h1(page)) === 'Home' && (await page.evaluate(() => document.documentElement.lang)) === 'en', 'language switch to English is kept after a reload', `English: ${JSON.stringify(englishNav)} "${await h1(page)}"`);
     writeFileSync(path.join(OUT, 'home-en-1440.png'), await page.screenshot({ fullPage: true }));
+    // In English the translated pages show no Norwegian wording from the dictionaries: the home page
+    // with its shop overview, every settings page and the shop pages.
+    const translated = routes.filter((r) => ['home', 'customers', 'bookings', 'reviews', 'settings'].includes(r.route.group) || ['marketing.subscriptions', 'orders.abandoned'].includes(r.id));
+    const norwegian = [];
+    for (const r of translated) {
+      await page.goto(`${base}/admin/#${r.path}`);
+      await settle(page);
+      for (const nb of await page.evaluate(norwegianOn, NB_ONLY)) norwegian.push(`#${r.path}: "${nb}"`);
+      if (r.id === 'home' || r.id === 'settings.store') writeFileSync(path.join(OUT, `${r.id}-en-1440.png`), await page.screenshot({ fullPage: true }));
+    }
+    check(norwegian.length === 0, `English: ${translated.length} translated pages show no Norwegian wording (${NB_ONLY.length} checked)`, `English pages show Norwegian: ${norwegian.slice(0, 12).join('; ')}`);
+    await page.goto(`${base}/admin/#/home`);
+    await settle(page);
     await page.locator('aside button[aria-haspopup="menu"]').click();
     await page.click('[role="menuitem"]:has-text("Norsk")');
     await page.waitForFunction(() => document.documentElement.lang === 'nb');

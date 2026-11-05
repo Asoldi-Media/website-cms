@@ -1,0 +1,5 @@
+{
+  "shopUi.ownerOnly": "Only the owner (admin) can change this. You can look, but not save.",
+  "shopUi.requestFailed": "Error {status}",
+  "shopUi.failed": "Something went wrong."
+}

@@ -5,7 +5,9 @@
  *  - a missing English text falls back to Norwegian, a missing key shows the key;
  *  - the language is the user's saved choice (GET /api/cms/admin/me lang), else the browser's
  *    localStorage cms.lang, else nb. setLang() updates <html lang>, localStorage and every useT().
- * Dictionaries are flat JSON files (nb.json, en.json); scripts/i18n-check.mjs keeps them in step.
+ * Dictionaries are flat JSON files: the shell's (nb.json, en.json, part of the first load) and one
+ * pair per panel area (client/panels/<area>/nb.json and en.json), which the area's texts.js adds
+ * with addTexts() when its chunk loads. scripts/i18n-check.mjs keeps them in step.
  */
 import { useSyncExternalStore } from 'react';
 import nb from './nb.json';
@@ -15,7 +17,7 @@ import { fmtFor, localeFor, number } from './fmt.js';
 export const LANGS = Object.freeze(['nb', 'en']);
 export const DEFAULT_LANG = 'nb';
 export const LANG_STORAGE_KEY = 'cms.lang';
-const DICTIONARIES = Object.freeze({ nb, en });
+const DICTIONARIES = Object.freeze({ nb: { ...nb }, en: { ...en } });
 
 /** 'nb', 'en' or '' for anything else ('no', 'nb-NO' and 'nn' count as nb; 'en-GB' as en). */
 export function normalizeLang(value) {
@@ -131,6 +133,15 @@ export function subscribeLang(fn) {
 /** React hook: { t, lang, fmt, setLang } for the current language. */
 export function useT() {
   return useSyncExternalStore(subscribeLang, () => bound, () => bound);
+}
+
+/**
+ * Add a panel area's texts, { nb: { key: text }, en: { key: text } }. Each area's texts.js calls it
+ * when the area's chunk loads, before any of its panels renders, so the first load carries only the
+ * shell's texts. Area keys never repeat another dictionary's key (scripts/i18n-check.mjs).
+ */
+export function addTexts(texts) {
+  for (const lang of LANGS) Object.assign(DICTIONARIES[lang], texts?.[lang]);
 }
 
 /** The flat dictionary for a language (read-only; for tests and tools). */

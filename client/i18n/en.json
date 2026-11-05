@@ -96,6 +96,10 @@
   "locked.pendingText": "This part of the CMS is not available yet.",
   "locked.openFeatures": "Open features",
 
+  "features.failedTitle": "Could not load the menu",
+  "features.failedText": "The CMS did not say which parts are switched on. Try again in a moment.",
+  "features.retry": "Try again",
+
   "member.title": "No access yet",
   "member.text": "This login has no parts of the CMS. Ask the website owner for access.",
 

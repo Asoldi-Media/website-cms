@@ -56,13 +56,18 @@ test('the admin passes: 0 findings outside the unchanged panels, and en.json cov
   assert.deepEqual(result.failures, []);
   assert.equal(result.strict.violations, 0);
   assert.equal(result.coverage, 1);
-  // The shell, the settings frame and the landing page are among the clean files.
-  for (const file of ['client/app/Shell.jsx', 'client/app/AdminApp.jsx', 'client/panels/settings/screens.jsx', 'client/panels/settings/StaffPanel.jsx', 'client/panels/home/screens.jsx', 'client/ui/DataTable.jsx']) {
-    assert.equal(result.byFile[file], 0, file);
-  }
+  // The shell, every settings page, the landing page with its shop overview, and the shop pages
+  // and shared pieces they use are among the clean files, and none of them may go back on the list.
+  const clean = [
+    'client/app/Shell.jsx', 'client/app/AdminApp.jsx', 'client/ui/DataTable.jsx',
+    'client/panels/settings/screens.jsx', 'client/panels/settings/StaffPanel.jsx', 'client/panels/settings/ShopSettingsPanel.jsx', 'client/panels/settings/PaymentsPanel.jsx',
+    'client/panels/home/screens.jsx', 'client/panels/shop/ShopOpsPanels.jsx', 'client/panels/shared/shop-ui.jsx',
+  ];
+  for (const file of clean) assert.equal(result.byFile[file], 0, file);
   const pending = JSON.parse(readFileSync(path.join(ROOT, 'scripts/i18n-check.pending.json'), 'utf8'));
   for (const file of Object.keys(pending)) assert.match(file, /^client\/panels\//, `${file}: only unchanged panels may wait`);
-  for (const file of ['client/app/Shell.jsx', 'client/panels/settings/screens.jsx', 'client/panels/home/screens.jsx']) assert.ok(!(file in pending), file);
+  for (const file of clean) assert.ok(!(file in pending), file);
+  for (const file of Object.keys(pending)) assert.doesNotMatch(file, /^client\/panels\/(settings|home)\//, `${file}: the settings and home pages are translated`);
 });
 
 test('negative control: a new literal, a grown pending count or a stale entry fails the run', () => {
@@ -99,5 +104,54 @@ test('npm run test:ui-lint runs the check and exits 0', () => {
   assert.equal(pkg.scripts['test:ui-lint'], 'node scripts/i18n-check.mjs');
   const out = execFileSync(process.execPath, [path.join(ROOT, 'scripts/i18n-check.mjs')], { cwd: ROOT, encoding: 'utf8' });
   assert.match(out, /i18n-check: 0 violation\(s\) in \d+ checked file\(s\)/);
-  assert.match(out, /en\.json covers 100\.0% of \d+ nb\.json keys/);
+  assert.match(out, /en covers 100\.0% of \d+ nb keys in \d+ dictionaries/);
+});
+
+test('panel areas bring their own texts: used only inside the area, loaded by its texts.js, never repeating a key', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cms-i18n-areas-'));
+  const write = (file, text) => {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    writeFileSync(path.join(root, file), typeof text === 'string' ? text : JSON.stringify(text));
+  };
+  const failures = () => runCheck({ root, parser, pending: {} }).failures.map((v) => `${v.rule}:${v.file}`).sort();
+  try {
+    write('client/i18n/nb.json', { 'nav.home': 'Hjem' });
+    write('client/i18n/en.json', { 'nav.home': 'Home' });
+    write('client/i18n/allowlist.json', []);
+    write('client/panels/pay/nb.json', { 'pay.title': 'Betaling', 'pay.count': { one: '{count} betaling', other: '{count} betalinger' } });
+    write('client/panels/pay/en.json', { 'pay.title': 'Payments', 'pay.count': { one: '{count} payment', other: '{count} payments' } });
+    write('client/panels/pay/texts.js', "import { addTexts } from '../../i18n/index.js';\nimport nb from './nb.json';\nimport en from './en.json';\n\naddTexts({ nb, en });\n");
+    write('client/panels/pay/PayPanel.jsx', "import './texts.js';\nexport const Pay = ({ t, n }) => <h2>{t('pay.title')} {t('pay.count', { count: n })} {t('nav.home')}</h2>;");
+    write('client/panels/pay/deep/Row.jsx', "import '../texts.js';\nexport const Row = ({ t, k }) => <p>{t(`pay.${k}`)}</p>;");
+    write('client/panels/home/Home.jsx', "export const Home = ({ t }) => <p>{t('nav.home')}</p>;");
+    assert.deepEqual(failures(), []);
+    const result = runCheck({ root, parser, pending: {} });
+    assert.equal(result.dictionaries, 2);
+    assert.equal(result.keys, 3);
+    assert.equal(result.coverage, 1);
+    // The area's keys without its texts.js: they would show as keys until something else loads them.
+    write('client/panels/pay/PayPanel.jsx', "export const Pay = ({ t }) => <h2>{t('pay.title')}</h2>;");
+    write('client/panels/pay/deep/Row.jsx', "export const Row = ({ t, k }) => <p>{t(`pay.${k}`)}</p>;");
+    assert.deepEqual(failures(), ['texts-not-loaded:client/panels/pay/PayPanel.jsx', 'texts-not-loaded:client/panels/pay/deep/Row.jsx']);
+    write('client/panels/pay/PayPanel.jsx', "import './texts.js';\nexport const Pay = ({ t }) => <h2>{t('pay.title')}</h2>;");
+    write('client/panels/pay/deep/Row.jsx', "import '../texts.js';\nexport const Row = ({ t, k }) => <p>{t(`pay.${k}`)}</p>;");
+    // Another area (or the shell) may not use them: its chunk does not load them.
+    write('client/panels/home/Home.jsx', "import '../pay/texts.js';\nexport const Home = ({ t }) => <p>{t('pay.title')}</p>;");
+    write('client/app/Bar.jsx', "export const Bar = ({ t }) => <p>{t('pay.title')}</p>;");
+    assert.deepEqual(failures(), ['unknown-key:client/app/Bar.jsx', 'unknown-key:client/panels/home/Home.jsx']);
+    write('client/panels/home/Home.jsx', "export const Home = ({ t }) => <p>{t('nav.home')}</p>;");
+    write('client/app/Bar.jsx', "export const Bar = ({ t }) => <p>{t('nav.home')}</p>;");
+    // A key the shell already has, a missing English text, a missing plural form.
+    write('client/panels/pay/nb.json', { 'pay.title': 'Betaling', 'nav.home': 'Hjem', 'pay.count': { one: '{count} betaling', other: '{count} betalinger' }, 'pay.new': 'Ny' });
+    write('client/panels/pay/en.json', { 'pay.title': 'Payments', 'nav.home': 'Home', 'pay.count': 'payments' });
+    assert.deepEqual(failures(), ['duplicate-key:client/panels/pay/nb.json', 'missing-en:client/panels/pay/en.json', 'missing-en:client/panels/pay/en.json']);
+    write('client/panels/pay/nb.json', { 'pay.title': 'Betaling' });
+    write('client/panels/pay/en.json', { 'pay.title': 'Payments' });
+    // An area dictionary that nothing adds.
+    write('client/panels/pay/texts.js', 'export {};\n');
+    assert.deepEqual(failures(), ['texts-module:client/panels/pay/texts.js']);
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
