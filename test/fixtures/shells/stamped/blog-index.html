@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<title>Demo blog</title>
+</head>
+<body data-asoldi-page-kind="blog-index">
+<main data-cms-region="main">
+  <h1>Blogg</h1>
+  <div class="grid">
+    <article class="post-card" data-cms-slot="listing.item">
+      <img data-cms-slot="listing.item.image" src="/demo/a.jpg" alt="Demo">
+      <h2><a data-cms-slot="listing.item.href" href="/demo-post"><span data-cms-slot="listing.item.name">Demo post</span></a></h2>
+      <p data-cms-slot="listing.item.excerpt">Demo excerpt</p>
+      <time data-cms-slot="listing.item.date">1. januar 2020</time>
+      <span data-cms-slot="listing.item.author">Demo Author</span>
+    </article>
+  </div>
+  <p data-cms-slot="listing.empty" hidden>Ingen innlegg</p>
+</main>
+</body>
+</html>
