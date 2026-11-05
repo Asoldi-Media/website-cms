@@ -473,13 +473,18 @@ test('a stage that changes nothing does not parse the page again, and a product 
   const run = () => fillProduct(page, { product, products: [product], categories: [], ctx });
   const warm = run();
   assert.ok(warm.html.includes('Nol'));
-  const times = [];
-  for (let i = 0; i < 15; i += 1) {
-    const start = process.hrtime.bigint();
-    run();
-    times.push(Number(process.hrtime.bigint() - start) / 1e6);
-  }
-  times.sort((a, b) => a - b);
-  // The unfixed code re-parsed the page in eight stages (about 250 ms); one cached parse and one splice stay far below.
-  assert.ok(times[7] < 60, `median ${times[7].toFixed(1)} ms`);
+  const median = (fn) => {
+    const times = [];
+    for (let i = 0; i < 15; i += 1) {
+      const start = process.hrtime.bigint();
+      fn();
+      times.push(Number(process.hrtime.bigint() - start) / 1e6);
+    }
+    return times.sort((x, y) => x - y)[7];
+  };
+  // Measured against one parse of the same page, so a loaded machine does not matter. The unfixed code parsed the page in
+  // eight stages (roughly 8 to 10 parses); the fill now costs less than three.
+  const fill = median(run);
+  const parse = median(() => indexHtml(page));
+  assert.ok(fill < parse * 3, `fill ${fill.toFixed(1)} ms against one parse ${parse.toFixed(1)} ms`);
 });

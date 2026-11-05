@@ -450,14 +450,8 @@ test('a derived shell is parsed once per index.html version, then reused', () =>
     const second = loadShell({ seed, publicPath: dir, cache });
     assert.equal(second.index, first.index, 'the same parsed shell');
     assert.equal(cache.stats().misses, 1);
-    const times = [];
-    for (let i = 0; i < 15; i += 1) {
-      const start = process.hrtime.bigint();
-      renderInShell({ seed, publicPath: dir, body: '<p>x</p>', cache });
-      times.push(Number(process.hrtime.bigint() - start) / 1e6);
-    }
-    times.sort((a, b) => a - b);
-    assert.ok(times[14] < 25, `slowest ${times[14].toFixed(1)} ms`);
+    for (let i = 0; i < 15; i += 1) renderInShell({ seed, publicPath: dir, body: '<p>x</p>', cache });
+    assert.equal(cache.stats().misses, 1, 'fifteen renders, still one parse');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
