@@ -246,3 +246,17 @@ test('plain text with an angle bracket is stored unchanged, and a broken image i
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('telling markup from plain text stays linear in the length of a long description', () => {
+  // 300 KB of tag-like tokens with no ">" and no "=": every read checks this text, so the check must not be quadratic.
+  const long = '<zz '.repeat(75000);
+  const started = performance.now();
+  assert.equal(isDescriptionMarkup(long), false);
+  const took = performance.now() - started;
+  assert.ok(took < 1500, `took ${Math.round(took)} ms`);
+  assert.equal(isDescriptionMarkup(`${'<zz '.repeat(10)}<zz onclick=x`), true);
+  assert.equal(isDescriptionMarkup(`${'<zz '.repeat(10)}<p`), true);
+  // A closing tag counts by its name too.
+  assert.equal(isDescriptionMarkup('Tekst</p>'), true);
+  assert.equal(isDescriptionMarkup('Tekst </zz> slutt'), false);
+});

@@ -6,8 +6,12 @@ import { htmlToText } from './sanitize.js';
 
 const ELEMENTS = new Set(('a abbr acronym address applet area article aside audio b base basefont bdi bdo bgsound big blink blockquote body br button canvas caption center cite code col colgroup data datalist dd del details dfn dialog dir div dl dt em embed fieldset figcaption figure font footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe image img input ins isindex kbd keygen label legend li link listing main map mark marquee math menu menuitem meta meter multicol nav nextid nobr noembed noframes noscript object ol optgroup option output p param picture plaintext portal pre progress q rb rp rt rtc ruby s samp script search section select slot small source spacer span strike strong style sub summary sup svg table tbody td template textarea tfoot th thead time title tr track tt u ul var video wbr xmp').split(' '));
 
+const TAG_NAME = /\/?([a-zA-Z][a-zA-Z0-9-]*)/y;
+
 /**
  * True when the text contains a comment or doctype, a known element name, or a tag with an attribute value.
+ * A tag runs from its `<` to the next `>` (or the end of the text), so the text is read one `>`-separated piece at a
+ * time and the work stays linear in its length (descriptions are checked on every read).
  * @param {unknown} value
  */
 export function isDescriptionMarkup(value) {
@@ -16,27 +20,22 @@ export function isDescriptionMarkup(value) {
         return false;
     if (text.includes('<!'))
         return true;
-    for (let i = 0; i < text.length; i += 1) {
-        if (text[i] !== '<')
-            continue;
-        const next = text[i + 1];
-        if (!next || !/[a-zA-Z/]/.test(next))
-            continue;
-        const close = text.indexOf('>', i + 1);
-        const token = text.slice(i + 1, close === -1 ? text.length : close);
-        if (token.includes('='))
-            return true;
-        const name = /^\/?([a-zA-Z][a-zA-Z0-9-]*)/.exec(token);
-        if (name && ELEMENTS.has(name[1].toLowerCase()))
-            return true;
-        const inner = token.indexOf('<');
-        if (inner >= 0) {
-            i += inner;
-            continue;
+    for (const piece of text.split('>')) {
+        let first = -1;
+        for (let at = piece.indexOf('<'); at !== -1; at = piece.indexOf('<', at + 1)) {
+            const next = piece[at + 1];
+            if (!next || !/[a-zA-Z/]/.test(next))
+                continue;
+            if (first === -1)
+                first = at;
+            TAG_NAME.lastIndex = at + 1;
+            const name = TAG_NAME.exec(piece);
+            if (name && ELEMENTS.has(name[1].toLowerCase()))
+                return true;
         }
-        if (close === -1)
-            break;
-        i = close;
+        // Every tag that starts in this piece ends at the same `>`, so an `=` after the first one is an attribute value.
+        if (first !== -1 && piece.indexOf('=', first) !== -1)
+            return true;
     }
     return false;
 }
