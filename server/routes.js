@@ -1653,14 +1653,16 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     });
     // The shop mode (shop-mode.js): a shop that is not in `sell` mode takes no cart additions and no orders.
     // The same matcher as the storefront handlers (router.post), so a trailing slash or other letter case is held too.
-    router.post(['/cart/add', '/checkout'], (req, res, next) => {
+    const shopModeGuard = (req, res, next) => {
         const { mode } = shopMode.resolve();
         if (modeSells(mode))
             return next();
         const message = { closed: 'Nettbutikken er ikke åpen ennå.', display: 'Nettbutikken viser bare produktene akkurat nå.' }[mode] || 'Nettbutikken er ikke i bruk.';
         res.setHeader('Cache-Control', 'no-store');
         return wantsJson(req) ? res.status(409).json({ code: `shop-${mode}`, mode, message }) : res.status(409).type('html').send(`<!doctype html><meta charset="utf-8"><title>${message}</title><p>${message}</p>`);
-    });
+    };
+    router.post('/cart/add', shopModeGuard);
+    router.post('/checkout', shopModeGuard);
     mountPayments(router, shop, { adminAuth, ownerAuth: allow(), siteOrigin });
     mountStorefront(router, shop, { siteOrigin });
     mountAccount(router, shop, shopOps, { siteOrigin, privateDir });
