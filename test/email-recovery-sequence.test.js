@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { api, browser, createProduct, payStripe, shopSettings } from './_shop-harness.js';
 import { withEmailSite } from './_email-site.js';
-import { tickAt } from './_email-recovery.js';
+import { quietScheduler, tickAt } from './_email-recovery.js';
 import { createEmailEngine } from '../server/email/index.js';
 import { emailIntentsPath, readIntents } from '../server/email/jobs.js';
 import { hashToken } from '../server/shop/index.js';
@@ -386,6 +386,7 @@ test('a step more than 24 hours late is skipped and the next step still goes', a
 test('a fourth sequence to one address within 30 days stops as frequency', async () => {
   await withEmailSite(async ({ base, admin, cms, dataPath, email }) => {
     const product = await prepare(base, admin, { steps: [{ delayMinutes: 60 }] });
+    await quietScheduler(cms);
     const earlier = new Date(Date.now() - 5 * DAY).toISOString();
     const stored = readIntents(dataPath);
     for (const n of [1, 2, 3]) {
@@ -404,28 +405,31 @@ test('a fourth sequence to one address within 30 days stops as frequency', async
 });
 
 test('the first tick turns a reminder of the old one-email flow from the last 7 days into an intent with step 0 sent', async () => {
-  await withEmailSite(async ({ base, admin, cms, dataPath, email }) => {
-    const product = await prepare(base, admin, { steps: [{ delayMinutes: 60 }, { delayMinutes: 4320 }] });
-    const now = Date.now();
-    const recent = new Date(now - 2 * DAY).toISOString();
-    const old = new Date(now - 9 * DAY).toISOString();
-    for (const [ref, at, address] of [['chk_recent', recent, 'nylig@example.com'], ['chk_old', old, 'eldre@example.com']]) {
-      cms.shop.addCheckout({
-        ref,
-        provider: 'stripe',
-        status: 'expired',
-        currency: 'nok',
-        email: address,
-        consent: true,
-        country: 'NO',
-        cart: { items: [{ productId: product.id, variantId: 'default', quantity: 1 }], codes: [], giftcards: [] },
-        priced: { currency: 'nok', totalMinor: 30000, lines: [{ productId: product.id, variantId: 'default', name: 'Lue', quantity: 1, lineTotalMinor: 30000 }] },
-        createdAt: at,
-        expiredAt: at,
-        reminderSentAt: at,
-      });
-    }
-    await cms.emailEngine.tick({ now });
+  const now = Date.now();
+  const recent = new Date(now - 2 * DAY).toISOString();
+  const old = new Date(now - 9 * DAY).toISOString();
+  const row = (ref, at, address) => ({
+    ref,
+    provider: 'stripe',
+    status: 'expired',
+    currency: 'nok',
+    email: address,
+    consent: true,
+    country: 'NO',
+    cart: { items: [{ productId: 'p_lue', variantId: 'default', quantity: 1 }], codes: [], giftcards: [] },
+    priced: { currency: 'nok', totalMinor: 30000, lines: [{ productId: 'p_lue', variantId: 'default', name: 'Lue', quantity: 1, lineTotalMinor: 30000 }] },
+    createdAt: at,
+    expiredAt: at,
+    reminderSentAt: at,
+  });
+  // Written before the site starts, so whichever tick comes first (the scheduler's or the test's) finds them.
+  const seedData = (dataPath) => {
+    mkdirSync(path.join(dataPath, 'cms', 'email'), { recursive: true });
+    writeFileSync(path.join(dataPath, 'cms', 'checkouts.json'), JSON.stringify([row('chk_recent', recent, 'nylig@example.com'), row('chk_old', old, 'eldre@example.com')]));
+    writeFileSync(path.join(dataPath, 'cms', 'email', 'settings.json'), JSON.stringify({ recovery: { steps: [{ delayMinutes: 60 }, { delayMinutes: 4320 }] } }));
+  };
+  await withEmailSite(async ({ cms, dataPath, email }) => {
+    await tickAt(cms, now);
     const migrated = rows(dataPath);
     assert.equal(migrated.length, 1);
     assert.equal(migrated[0].email, 'nylig@example.com');
@@ -437,5 +441,5 @@ test('the first tick turns a reminder of the old one-email flow from the last 7 
     writeFileSync(emailIntentsPath(dataPath), JSON.stringify({ version: 1, items: [] }));
     await tickAt(cms, now + MIN);
     assert.equal(rows(dataPath).length, 0, 'the copy runs once');
-  });
+  }, { seedData });
 });

@@ -7,7 +7,7 @@ import path from 'node:path';
 import express from 'express';
 import { SITE_KEY, api, browser, createProduct, emailBlock, fakeHub, listen, login, payStripe, shopSettings } from './_shop-harness.js';
 import { KEY, withEmailSite } from './_email-site.js';
-import { tickAt } from './_email-recovery.js';
+import { quietScheduler, tickAt } from './_email-recovery.js';
 import { clickToken } from '../server/email/attribution.js';
 import { emailSecretPath } from '../server/email/secrets.js';
 import { emailIntentsPath, readIntents } from '../server/email/jobs.js';
@@ -136,6 +136,7 @@ test('(c) a click is method click, a recent send is email-match, and 8 days is n
     assert.equal(matched.attribution.email.ref, matchedIntent.id);
     assert.equal(matchedIntent.status, 'recovered', 'an order matched by address after a send closes the intent as recovered');
 
+    await quietScheduler(cms);
     const week = new Date(Date.now() - 7 * DAY + MIN).toISOString();
     const eight = new Date(Date.now() - 8 * DAY).toISOString();
     const data = readIntents(dataPath);
@@ -193,7 +194,8 @@ test('(d) paying through the step-0 recover link closes the intent as recovered'
 });
 
 test('(e) the recovery report matches the 41 / 21 / 5 fixture', async () => {
-  await withEmailSite(async ({ base, admin, dataPath }) => {
+  await withEmailSite(async ({ base, admin, cms, dataPath }) => {
+    await quietScheduler(cms);
     await shopSettings(base, admin, { seller: SELLER });
     const at = '2026-06-15T12:00:00.000Z';
     const from = '2026-06-01T00:00:00.000Z';

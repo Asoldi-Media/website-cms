@@ -12,3 +12,12 @@ export async function tickAt(cms, now) {
   }
   throw new Error('the email lease stayed busy');
 }
+
+/**
+ * Stop the site's scheduler (its boot tick comes 10 seconds after the start) and wait for a tick in
+ * progress, so a test that writes rows straight into the files is not raced by a tick of its own.
+ */
+export async function quietScheduler(cms) {
+  cms.scheduler.stop();
+  while (cms.scheduler.running()) await cms.scheduler.running().catch(() => {});
+}
