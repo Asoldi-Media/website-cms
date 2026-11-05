@@ -1,0 +1,93 @@
+{
+  "generator": 1,
+  "templates": {
+    "bakery": {
+      "cart-recovery-1": "39e7be230115ed669a10e283b04b935db6c70e231811b890711e28b7b8deb82f",
+      "cart-recovery-2": "b4c96c0539cc614dc261d617b08a9025abf63ad875e6456e280f43096a8db734",
+      "cart-recovery-3": "05d1e7028671f26e481750bdffbcd18874e169102a0d90baa98581c39edc22de",
+      "welcome": "80344ac10269ae93aacea2282810dc06cca4ee5296c73d02187c86209801bdef",
+      "double-opt-in": "777ac667bab28c1ae119ca325ef3557920a213f609cdab0b879dcb0e84065a2d",
+      "review-request": "7774a2ed19ddc3e8087efbe857531fd3d40f4de972d782dd15ffcabf485bb857",
+      "winback": "eccd145baa85eef5254831778e153f73a4154621a697ba62c139737c4489212c",
+      "back-in-stock": "ac63a86d605bd88a50beecfcfdf31c1025fbc09a2a330ad761373bd6f75b7ab5",
+      "campaign-base": "00259503d8ffc3b6b6ef5d7746aad9179e836f17bf4511621512bbde55b8077a"
+    },
+    "outdoor": {
+      "cart-recovery-1": "a33ee6d3a3eaf4a22cd2aa977a3974d1e224e8bd4c9e6fe5429d4c14aa01aeb9",
+      "cart-recovery-2": "974635efe72137ba4eecc33548c87bfc9cabb58c4bd9f5c07522286df74ac98f",
+      "cart-recovery-3": "11da9aa2568ed8c52c48b7198500df26a99d276d0cff72582ad44d954f3b0d13",
+      "welcome": "fb6932fc4c923cd90fc9720323c72c21818b0b088ea22eb971b34131c2f8f127",
+      "double-opt-in": "f1d86af263b6f5fad5fdc55964a633bf889b8e742ff5923f639d42acb3f5d4dc",
+      "review-request": "a6db530aef3c30d49b36982edb0fa5b22d4a080a879fea2a3012e4fd1b6fa772",
+      "winback": "89fa99385ca555bb0acad4f40ff8d3f908d5a38444ca2bced2abe344736b32fe",
+      "back-in-stock": "417c169ee8eb94bdc17d23026df8a8f0804fef1723e319e159223574adfca59b",
+      "campaign-base": "8e2b6cc53b6907cbda80026982c5bf16f0717b0e76e1639f72d4e803bd918ea6"
+    },
+    "dental": {
+      "cart-recovery-1": "83e73aa9e6722d52665e42f5a7481e5a1250f2bbe4f7efb7f44e0cfab9898a61",
+      "cart-recovery-2": "4323461473a00141c61acaa722b10c060393706f7cf0da00f4ed00e4b01cb368",
+      "cart-recovery-3": "2d5370711b4a8fc050a65071d46ce3572866f0af77b8434a351107b736fbfddc",
+      "welcome": "ffb397f7813b86ae265ac84838e016b035a610baeae6e422f38f10998b0b0ac7",
+      "double-opt-in": "c1bf32d007ac48abbd276c111685193746cc2417c60b308efeeddb97ee06055b",
+      "review-request": "658effabbcd82b6946833b7b218b5d8c3acdb73a04bfa2ae44460105f435392b",
+      "winback": "afa91267a357a6a3de1080f013a73ee0537ee76e19da4b896a3e3e90d054c446",
+      "back-in-stock": "9cfe1557a44b00100efbed3c6bf7979ec4205e26b9a162ff6f6778953c946d94",
+      "campaign-base": "ab8a4ade645a598226cce4de6027b0c8009a0790f4854afa8c4916fe668ea1fe"
+    },
+    "jeweller": {
+      "cart-recovery-1": "ef817f227ed16b2352ac1d7fd6aa5d7cb1fb793ae45d79437408c7beec4552d4",
+      "cart-recovery-2": "e5b2e97aa4c4993173e9cffd75d11cac82d5af8f4ec586cad4c26e1f305dd182",
+      "cart-recovery-3": "0dfd380718ddee56172ad271be51f8d0ee86fd318281034298acb32846c4714e",
+      "welcome": "57774b85691064cf0243d5336ca829bae052a2b9b86e5e731b9fb91cea9b69c7",
+      "double-opt-in": "6292c2ce8abe02cf56ceffa606e9c483e2130c12223e04cc6284d5c5644a04cf",
+      "review-request": "f38cff5fe51c54ef47cc1f59d894a87d20046020850af99c8412d4634fd1911c",
+      "winback": "75b96eefec4b341715296383cfe57cc8bdede1a0d01f1c6be7af1c1e2ffdc406",
+      "back-in-stock": "cbfccd36512050560bbd7323a556c41ddbdf6d3b220617f366fbe4ce02550483",
+      "campaign-base": "3cebfa9f24237b5d158c86b0b58e4491ca195848f37f62f6f400c9496604cf0a"
+    },
+    "restaurant": {
+      "cart-recovery-1": "73cbd0b0aa64699ab10ead08d5b498445cf2047a48e4998fdcff52f0bac3fca7",
+      "cart-recovery-2": "e9fa9514cbfac69a73a045b61e1effdfb3df180fd511336d4677fe6fb357ba83",
+      "cart-recovery-3": "d9ff02bb77daf4024fc23b140abb6051694ccc5eae68e02dc54fd44fd507bd05",
+      "welcome": "781e5535fa93b88f39adfb2060a76d7153f923f964769d273fc163bdfb9a473f",
+      "double-opt-in": "84609c9d46758a6472e9a39ca74228491b9352ca4414859cc3920d5028b23d09",
+      "review-request": "1a5e28dfced4cc4e0f357e07ba0b0e836622f943594ae7de3df45f28de0cab8f",
+      "winback": "b509c9f4292380941a96cff1afbb6cf488f52e0efc621feb959c1bbf6ccc1cca",
+      "back-in-stock": "23308eb20865d307333089a47225770c9c72bd820ec214a50e9f121681db8370",
+      "campaign-base": "ee03ee85ee96873b08bf4e7a4108421c509049b3fb2b5a8b64c55a967f0e6353"
+    },
+    "saas": {
+      "cart-recovery-1": "8465cc3d40f17689ba1d3c5042686f64e7e334fffaa4bb897647a20ed5a0c683",
+      "cart-recovery-2": "63cef92c2072f737c616241cd6ff567a43676e196399619328b1862ee664f74e",
+      "cart-recovery-3": "887c095bd8538da6b1e2c57b2c576298a3c865f9d45b2e0177a60237ab45f9b3",
+      "welcome": "f0feb4eb6ae31382b0d3c46d511d54caf282319d7357bc38a1b7fe27f67d8c24",
+      "double-opt-in": "efd6b610ba1cac28f4ef4280801f4eace498117f1168e7b6e4c144fb860e91dd",
+      "review-request": "1e658e80a9b2b9ac99f1e937aeffc794791683fb4d41e7da583be5cef6b18c1c",
+      "winback": "fb9a4075b627628360b77c96c236a8454d4c2683f4dff60a7a219e7910af84ee",
+      "back-in-stock": "d4988b7d6380cebeda74c03600da74a395138fc8094d17b5bf52796c98779968",
+      "campaign-base": "ad449d9f2fa1581f355944476712fe26010c44219728dc05eb83cb1b324bb613"
+    },
+    "salon": {
+      "cart-recovery-1": "e764a64d051e7c7b9012ec2197e6a1641137dbb5f6412b83643e064a7571ca76",
+      "cart-recovery-2": "a3af1452a581415ea4607cb8f3a062dd57ab39441e50fc88ce0a59b62600e468",
+      "cart-recovery-3": "99566e2364db80a9a80a42657eb6aaa83c9d36ead111bedf2f0f218830c58a9f",
+      "welcome": "cf6ae0aa3100450d02a3071e313467242455d3ba33ebaa52007d30452fe67cf9",
+      "double-opt-in": "af831e557b03fcd41eaccecfd0d3c99678bf250abc696ee4b914420aeab26b30",
+      "review-request": "3c86c5c498e34ed60274b40ca84d39aed5b6205b8fe29a7418c81944d0b0b2b3",
+      "winback": "c992dd646d52ff77bf4fb6d7ce5d21ec8d24b2f51fcc0fe3e29f8ef791848b66",
+      "back-in-stock": "ac51592535eaf8dcf0ceb9644f755e9b08eb5eaf9433d5085f111e718e323425",
+      "campaign-base": "085da66313a0fb930a4c46975b3c87c4eb54c5b83b2f8c3f0cc06d0b0e1bbab0"
+    },
+    "craftsman": {
+      "cart-recovery-1": "b2a7ec2b3512d915a699799cde550b49d29f338f53b6353df4d21506478fe6e9",
+      "cart-recovery-2": "7f20d85b91afd6d08e19d3e9ee9ad3bb258f85660ad2ea7048f9d022af68d774",
+      "cart-recovery-3": "758b11947bcb092c7b016341f9cd71a2dddac580c54ca3f57a398afc823089e6",
+      "welcome": "d43bb2ef28a551500d4a9d382484dd0f1b2fc40bbbb46ba9e9249ba33b9ed924",
+      "double-opt-in": "f6c4df8389e2782970254aaf2280942f1eb9abcb0b368ccfa91ceb9aa348c694",
+      "review-request": "b44112ac81847e1c6dbaf01f6d9260b5e1f038a19e6f4295a2cf56467d4f35fa",
+      "winback": "b75afa99d8034cb6f71b3499614eaa3290d5b23cc3675ae06a74bea144100b7b",
+      "back-in-stock": "0a5b636be176cbffffcc6aaef3bcfe1cf4a6692d787571bc017099656f09d927",
+      "campaign-base": "a3003ceec59b3884d869d52d8353347e990a0d2b1537815f3e94cb525e3f4425"
+    }
+  }
+}

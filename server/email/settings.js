@@ -20,7 +20,7 @@ export const EMAIL_SETTINGS_VERSION = 1;
  */
 export const EMAIL_SECTION_STORE_ONLY = true;
 /** Parts of the email section that are applied (and edited) one by one. */
-export const EMAIL_SPEC_PARTS = Object.freeze(['sender', 'identity', 'recovery', 'welcome', 'winback', 'reviewRequest', 'campaigns', 'ownerNotifications', 'evidence', 'features']);
+export const EMAIL_SPEC_PARTS = Object.freeze(['sender', 'identity', 'recovery', 'welcome', 'winback', 'reviewRequest', 'campaigns', 'ownerNotifications', 'evidence', 'features', 'design', 'signup']);
 const MIN_DELAY = 30;
 const MAX_DELAY = 43_200;
 
@@ -40,6 +40,33 @@ function text(value, max = 200) {
 function int(value, fallback, min, max) {
     const n = Number(value);
     return Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+
+/** Keys of the design tokens (server/email/brand-templates.js resolves the empty ones from the site). */
+export const DESIGN_KEYS = Object.freeze(['logoUrl', 'logoText', 'accent', 'accentText', 'background', 'surface', 'text', 'muted', 'font', 'radius', 'footerText', 'addressOverride']);
+/** Public signup limits (double opt-in mail cooldown and the surge guard). */
+export const SIGNUP_DEFAULTS = Object.freeze({ cooldownDays: 7, maxUnconfirmedSends: 2, alertPerDay: 30, pauseAbovePerDay: 100, minFillSeconds: 3 });
+
+function normalizeDesign(raw) {
+    const src = isPlainObject(raw) ? raw : {};
+    const out = {};
+    for (const key of DESIGN_KEYS) {
+        if (src[key] === undefined || src[key] === null)
+            continue;
+        out[key] = key === 'radius' ? int(src[key], 8, 0, 32) : text(src[key], key === 'font' ? 160 : 200);
+    }
+    return out;
+}
+
+function normalizeSignup(raw) {
+    const src = isPlainObject(raw) ? raw : {};
+    return {
+        cooldownDays: int(src.cooldownDays, SIGNUP_DEFAULTS.cooldownDays, 0, 90),
+        maxUnconfirmedSends: int(src.maxUnconfirmedSends, SIGNUP_DEFAULTS.maxUnconfirmedSends, 1, 10),
+        alertPerDay: int(src.alertPerDay, SIGNUP_DEFAULTS.alertPerDay, 1, 100000),
+        pauseAbovePerDay: int(src.pauseAbovePerDay, SIGNUP_DEFAULTS.pauseAbovePerDay, 1, 100000),
+        minFillSeconds: int(src.minFillSeconds, SIGNUP_DEFAULTS.minFillSeconds, 0, 60),
+    };
 }
 
 function normalizeDiscount(raw) {
@@ -99,7 +126,7 @@ export function normalizeEmailSettings(raw = {}) {
     return {
         ...base,
         sender: { name: text(src.sender?.name ?? base.sender.name, 80), replyTo: text(src.sender?.replyTo, 254) },
-        identity: { legalName: text(src.identity?.legalName, 120), orgNumber: text(src.identity?.orgNumber, 30), address: text(src.identity?.address, 200), email: text(src.identity?.email, 254) },
+        identity: { legalName: text(src.identity?.legalName, 120), orgNumber: text(src.identity?.orgNumber, 30), ...(text(src.identity?.personalName, 120) ? { personalName: text(src.identity?.personalName, 120) } : {}), address: text(src.identity?.address, 200), email: text(src.identity?.email, 254) },
         language: text(src.language, 10) || base.language,
         consent: isPlainObject(src.consent) ? { ...base.consent, ...src.consent } : base.consent,
         recovery: { ...base.recovery, enabled: recovery.enabled !== false, idleMinutes: int(recovery.idleMinutes, 60, 15, 1440), steps: steps.length ? steps : base.recovery.steps },
@@ -112,6 +139,9 @@ export function normalizeEmailSettings(raw = {}) {
             dailyDigest: owner.dailyDigest === true,
         },
         evidence,
+        // Present only when set, so a site that never used them keeps the same file and the same answers.
+        ...(isPlainObject(src.design) ? { design: normalizeDesign(src.design) } : {}),
+        ...(isPlainObject(src.signup) ? { signup: normalizeSignup(src.signup) } : {}),
         meta: { rev: int(src.meta?.rev, 0, 0, 1e9), specRev: int(src.meta?.specRev, 0, 0, 1e9) },
     };
 }
@@ -126,7 +156,7 @@ export function readEmailSettings(dataPath, { editedAt = null } = {}) {
     catch { /* defaults */ }
     const settings = normalizeEmailSettings(raw);
     if (editedAt) {
-        settings.meta.editedAt = Object.fromEntries(EMAIL_SPEC_PARTS.map((part) => [part, editedAt[`email.${part}`] || '']));
+        settings.meta.editedAt = Object.fromEntries(EMAIL_SPEC_PARTS.filter((part) => (part !== 'design' && part !== 'signup') || editedAt[`email.${part}`]).map((part) => [part, editedAt[`email.${part}`] || '']));
     }
     return settings;
 }
@@ -162,7 +192,7 @@ export function applyEmailSpec(current, section, { skip = new Set() } = {}) {
                 next.sender = { ...next.sender, ...pick(value, ['name', 'replyTo']) };
                 break;
             case 'identity':
-                next.identity = { ...next.identity, ...pick(value, ['legalName', 'orgNumber', 'address', 'email']) };
+                next.identity = { ...next.identity, ...pick(value, ['legalName', 'orgNumber', 'personalName', 'address', 'email']) };
                 break;
             case 'recovery': {
                 const steps = value.steps !== undefined ? normalizeRecoverySteps(value.steps, value.discount ?? null) : null;
@@ -186,6 +216,12 @@ export function applyEmailSpec(current, section, { skip = new Set() } = {}) {
                 break;
             case 'evidence':
                 next.evidence = { ...value };
+                break;
+            case 'design':
+                next.design = { ...(next.design || {}), ...pick(value, DESIGN_KEYS) };
+                break;
+            case 'signup':
+                next.signup = { ...(next.signup || {}), ...pick(value, Object.keys(SIGNUP_DEFAULTS)) };
                 break;
             default:
                 break;

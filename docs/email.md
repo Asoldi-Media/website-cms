@@ -153,7 +153,7 @@ take the same write lock. The lease is exclusive within a process too.
 
 `cms/email/settings.json` (server/email/settings.js). `GET` and `PUT /api/cms/email/settings` are
 for the owner (another rank gets 403). `PUT` takes the parts `sender`, `identity`, `recovery`,
-`welcome`, `winback`, `reviewRequest`, `campaigns`, `ownerNotifications`, `consent` and `language`;
+`welcome`, `winback`, `reviewRequest`, `campaigns`, `ownerNotifications`, `design`, `signup`, `consent` and `language`;
 each changed part is stamped as edited in the settings spec's edit map (`email.<part>`), so a later
 `email` section from Asoldi leaves it alone and reports a conflict. `meta.editedAt` in the answer
 shows the stamps.
@@ -171,6 +171,91 @@ shows the stamps.
 The route feature table guards these routes like every other: the engine's routes need `email`,
 while the opt-out hint and the mirror stay open (`retained`), so an opt-out keeps reaching the site
 after email is switched off.
+
+## Contacts, consent and double opt-in
+
+Everything in this section applies only while the engine is on for the site (mode `engine`, `local` or `paused`).
+In `legacy` and `unknown` mode the forms, `POST /leads`, the cart and the template routes behave exactly as before.
+
+**The email state.** A contact is a customer row (`cms/shop/customers.json`); its `emailState` holds the evidence of the
+consent, the double opt-in, the cart reminder choice, a soft opt-in record and the opt-out mirror (`suppression`).
+`eligibility` is computed from the row and also stored on it for filters; it is never typed by hand:
+
+| Value | Meaning |
+|---|---|
+| `eligible` | marketing consent granted on evidence of grade `checkout`, `form-label` or `admin-import`, the double opt-in confirmed when it is required, not suppressed |
+| `pending_doi` | granted, but the double opt-in is required and not confirmed |
+| `unverified` | a consent from before the engine (grade `legacy`), or from `POST /leads` without a confirmation |
+| `suppressed` | the hub's opt-out rows (unsubscribe, bounce, complaint, block) mirrored onto the contact |
+| `none` | no marketing consent |
+
+Evidence is the exact visible text, its `sha256`, the form heading, the button text, the form id, the page, the server time
+and a salted hash of the visitor's address. A terms or privacy box (`termsAccept`) is never consent. A visitor's own
+timestamps and ids are dropped; every time is the server's.
+
+**Sign-ups.** A bound list form with a marketing box needs the box ticked; an e-mail-only form with the purpose
+`newsletter` is itself the request. `POST /leads` with `marketingAccept` is a request too (grade `lead-api`, counted only
+after the confirmation). Turning `consent.doubleOptIn` off waives the confirmation only for a bound form with a consent box; `POST /leads` and an e-mail-only form always confirm. If the hub answers a confirmation mail with `409 duplicate` (it already holds that step), the step moves on, so a later attempt after the cooldown is not refused again. A sole trader without an org number is named by the personal name in the footer (`{{senderPersonalName}}`). Both make the contact `pending_doi` and send the `double-opt-in` mail with a link to
+`GET /api/cms/email/confirm?token=…` (a page with a button, which changes nothing, so mail scanners cannot confirm) and
+`POST /api/cms/email/confirm` (the confirmation). The token is signed with a key derived from the site's email secret and
+valid for 30 days. A site without the `email.newsletter` feature keeps a newsletter form post as an inbox message and
+an owner notice, never as a list lead.
+
+**Limits** (`signup` in the settings, defaults in brackets): one confirmation mail per address per `cooldownDays` (7), at
+most `maxUnconfirmedSends` (2) in all, `alertPerDay` (30) sign-ups a day send the owner a notice, above
+`pauseAbovePerDay` (100) the confirmation mail pauses for the site until the owner calls
+`POST /api/cms/email/signups/resume`. The 11th list sign-up from one address in 15 minutes gets 429. The forms runtime
+asks `GET /api/cms/forms/ts` for a signed render time and sends it as `_ts`; a submission faster than
+`minFillSeconds` (3), older than 24 hours or with an altered `_ts` is accepted and sends no mail and makes no contact. A
+submission without `_ts` (a browser without scripts) is let through.
+
+**Hub rows.** Rows pulled into the opt-out mirror (every tick, a hub event, or a refusal) set `emailState.suppression`; a
+`none` row (resubscribe) clears it. A confirmed new sign-up clears a local opt-out only when the mirror holds none.
+`customer.consent_changed` is emitted with `{ email, from, to, source }` whenever the eligibility changes. Contacts go to
+the hub (`POST /api/hub/email/contacts`) only when the hub's email block says `syncContacts: true`.
+
+**Migration.** The first tick (or the start, when the engine is already on) runs the engine migration once
+(`cms/email/state-meta.json`): every consent from before (marketing accept on a lead, a granted customer consent without
+evidence) gets grade `legacy` and is therefore `unverified`, and the nine system templates are added. The migration
+never makes anything `eligible`.
+
+**Checkout.** The consent boxes come from `consentBlock` (`server/email/consent-block.js`): the cart reminder box, the marketing box
+(`checkout.marketingConsent` in the shop settings: `{ enabled, text }`, off until set), the soft opt-in notice with its
+"Nei takk" box (only with `consent.mode = "softOptIn"`) and the privacy line with a link to the site's privacy page. Every
+box is unticked. With the reminder box ticked a small script makes the e-mail field required and posts the address to
+`/api/cms/cart/options` as JSON on blur (the same address and choice is captured once, as `checkout.email_captured`).
+`POST /checkout` answers 400 "Skriv inn e-post for å få påminnelse" for a ticked box without a valid address, for every
+provider, unless `consent.reminderRequiresEmail` is switched off; then the box counts as ticked, the hub gets
+`reminderConsent: true` (and `reminderTextHash`) without a CMS address, and the address the buyer types on the payment
+page is used when the session expires. The cart cookie gains the compact key `so` (soft opt-out); older cookies parse as
+before. A paid order with the marketing box ticked records the `checkout` evidence (no confirmation needed); without it
+the contact stays at `none`.
+
+## Templates and test mail
+
+The nine system templates (`cart-recovery-1` to `-3`, `welcome`, `double-opt-in`, `review-request`, `winback`,
+`back-in-stock`, `campaign-base`) are generated in Norwegian and English by `server/email/brand-templates.js` from the
+design tokens: the owner's `design` settings, then the site seed's theme and brand, then the shop's checkout accent, then
+defaults (a 600 px table layout, inline styles, a bulletproof button with an MSO fallback, a hidden preheader, the logo or the
+logo text, the footer with the sender block and the unsubscribe link). An accent text, text or muted colour that fails
+contrast 4.5 is replaced. No class name or id of the site's template is read, and the copy never describes what a product does.
+They are stored in `email-templates.json` with the additive fields `system`, `kind`, `version` (and `edited` once the owner
+changes the HTML), so the template editor loads them like any other. A client cannot make or delete a system template.
+
+`server/email/render.js` merges a template: values are HTML-escaped except `cartLines` and `reviewButtons` (built by the CMS),
+`{{#if name}}…{{/if}}` is the only conditional, unknown names are empty and `{{unsubscribeUrl}}` and `{{preferencesUrl}}`
+stay for the hub. The text part is made from the HTML. `checkEmail` blocks a save or a send for: more than 100 KB, an image
+that is not absolute https, has no alt text or sits on a host outside the hub's list (`imageHosts`, when the hub sends one), a
+relative link, a button with contrast below 4.5, a missing unsubscribe link or sender block in a marketing mail, an
+incomplete sender identity (`sender_identity_missing`: legal name, an org number or a personal name, address and e-mail from the shop's seller block, then
+`identity` in the email settings), a subject outside 1 to 150 characters and a text part under 200 characters.
+
+| Route | Who | |
+|---|---|---|
+| `POST /api/cms/email/templates/:id/preview` | staff | `{ kind?, sample? }`: the template with sample data from the shop -> `{ subject, html, text, check }` |
+| `POST /api/cms/email/templates/reset/:key` | owner | put a system template back to the generator's output |
+| `POST /api/cms/email/test-send` | owner | `{ templateId \| automation, to? }`: a `[TEST]` mail (kind `test`); engine mode through the hub, otherwise into the local outbox; 422 when the mail fails the gate |
+| `PUT /api/cms/email-templates/:id` | staff | a system template that fails the gate is refused with 422 and the reasons; other templates are saved and the answer carries `check` as a hint |
 
 ## Heartbeat
 
