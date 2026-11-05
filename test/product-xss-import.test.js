@@ -112,7 +112,9 @@ test('a Shopify HTML body is stored and shown without script, handlers or javasc
   }
 });
 
-test('every corpus vector stays safe through each product write path', { timeout: 180000 }, async () => {
+// About 330 admin requests: half a minute on an idle machine, several minutes when other suites share it. The limit
+// only guards against a hang.
+test('every corpus vector stays safe through each product write path', { timeout: 600000 }, async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'cms-xss-seed-'));
   try {
     const seeded = createStore(root).seedCatalog({
