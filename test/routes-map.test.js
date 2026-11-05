@@ -6,6 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import express from 'express';
 import { ROUTE_KEYS } from '../server/capabilities.js';
+import { normalizeSiteSeed } from '../server/site-seed.js';
 import createCmsRoutes from '../server/routes.js';
 import {
   ACTIVE_ROUTE_LANGUAGES,
@@ -144,6 +145,27 @@ test('isRoutePath accepts a site path and rejects reserved or broken ones', () =
     assert.equal(isRoutePath(value), true, value);
   for (const value of ['', 'a', '//x', '/a b', ' /a', '/a ', '/a\n', '/a?b', '/a#b', '/a\\b', '/a<b', '/a>b', '/a"b', "/a'b", '/a`b', '/a/../b', `/${'a'.repeat(200)}`, '/api', '/api/x', '/API/x', '/admin', '/admin/x', '/Admin', null, 1, undefined, {}])
     assert.equal(isRoutePath(value), false, String(value));
+  assert.equal(isRoutePath(`/${'a'.repeat(299)}`, 300), true);
+  assert.equal(isRoutePath(`/${'a'.repeat(300)}`, 300), false);
+  assert.equal(isRoutePath('/api/x', 300), false);
+});
+
+test('alias paths keep the length the seed reader keeps', () => {
+  for (const length of [200, 201, 250, 300, 301]) {
+    const route = `/${'a'.repeat(length - 1)}`;
+    const raw = { version: 2, site: { language: 'nb', name: 'Example' }, routes: { aliases: { [route]: 'cart' } } };
+    const normalized = normalizeSiteSeed(raw);
+    assert.equal(normalized.version, 2);
+    assert.deepEqual(resolveRoutes(normalized).aliases, normalized.routes.aliases);
+  }
+  const long = `/${'k'.repeat(220)}`;
+  const made = computeSiteRoutes({
+    language: 'nb',
+    funnel: { cart: { mode: 'synthesize' } },
+    pages: [{ route: long, kind: 'cart' }],
+  });
+  assert.equal(made.routes.aliases[long], 'cart');
+  assert.equal(made.collisions.some((row) => row.reason === 'reserved'), false);
 });
 
 test('resolveRoutes keeps version 2 overrides and ignores a version 1 seed', () => {
@@ -267,6 +289,76 @@ test('computeSiteRoutes resolves kinds, funnel modes and collisions', () => {
   assert.equal(computeSiteRoutes({ language: 'nb', funnel: null }).routes.cart, '/handlekurv');
   assert.equal(computeSiteRoutes({ language: 'sv', hasStrings: (lang) => ['nb', 'en', 'sv'].includes(lang) }).routes.cart, '/varukorg');
   assert.equal(computeSiteRoutes().routes.cart, '/handlekurv');
+});
+
+test('a page collision is settled the same way when the seed is read', () => {
+  const pages = [{ kind: 'product-index', route: '/produkter' }, { kind: 'services', route: '/produkter/tilbehor' }];
+  const built = computeSiteRoutes({ language: 'nb', pages });
+  assert.ok(built.collisions.some((row) => row.key === 'product' && row.reason === 'page'));
+  assert.equal(built.routes.product, undefined);
+  const cms = resolveRoutes({ version: 2, site: { language: 'nb' }, routes: built.routes, pages });
+  assert.equal(cms.product, undefined);
+  assert.equal(matchRoute('/produkter/tilbehor', cms), null);
+  assert.equal(matchRoute('/produkter/blue-mug', cms), null);
+  assert.equal(cms.productIndex, '/produkter');
+  const about = [{ kind: 'about', route: '/handlekurv' }];
+  const aboutRoutes = computeSiteRoutes({ language: 'nb', pages: about }).routes;
+  const aboutCms = resolveRoutes({ version: 2, site: { language: 'nb' }, routes: aboutRoutes, pages: about });
+  assert.equal(aboutCms.cart, undefined);
+  assert.equal(matchRoute('/handlekurv', aboutCms), null);
+  const fallbackPages = [{ kind: 'product-page', route: '/tjenester/a' }, { kind: 'services', route: '/tjenester/klipp' }];
+  const fallback = computeSiteRoutes({ language: 'nb', pages: fallbackPages });
+  assert.equal(fallback.routes.product, '/produkter/:slug');
+  assert.ok(fallback.collisions.some((row) => row.key === 'product' && row.path === '/tjenester/:slug' && row.page === '/tjenester/klipp' && row.reason === 'page'));
+  assert.equal(resolveRoutes({ version: 2, site: { language: 'nb' }, routes: fallback.routes, pages: fallbackPages }).product, '/produkter/:slug');
+  const both = [
+    { kind: 'product-page', route: '/tjenester/a' },
+    { kind: 'services', route: '/tjenester/klipp' },
+    { kind: 'services', route: '/produkter/extra' },
+  ];
+  const blocked = computeSiteRoutes({ language: 'nb', pages: both });
+  assert.equal(blocked.routes.product, undefined);
+  assert.ok(blocked.collisions.some((row) => row.path === '/produkter/:slug' && row.page === '/produkter/extra' && row.reason === 'page'));
+  const explicit = resolveRoutes({
+    version: 2,
+    site: { language: 'nb' },
+    routes: { product: '/tjenester/:slug', cart: '/handlekurv' },
+    pages: [{ kind: 'services', route: '/tjenester/klipp' }, { kind: 'about', route: '/handlekurv' }],
+  });
+  assert.equal(explicit.product, '/produkter/:slug');
+  assert.equal(explicit.cart, undefined);
+  assert.equal(resolveRoutes({ version: 2, site: { language: 'nb' }, routes: { cart: '/sekk' }, pages: null }).cart, '/sekk');
+  assert.equal(resolveRoutes({ version: 2, site: { language: 'nb' }, routes: { cart: '/sekk' }, pages: [null, { kind: 'about' }] }).cart, '/sekk');
+  assert.deepEqual(resolveRoutes({
+    version: 2,
+    site: { language: 'nb' },
+    routes: { aliases: { '/gammel': 'notFound', '/': 'cart' } },
+    pages: [{ kind: 'about', route: '/annet' }, { kind: 'about', route: '/' }],
+  }).aliases, { '/gammel': 'notFound' });
+  const fixtures = [
+    { language: 'nb', pages },
+    { language: 'nb', pages: about },
+    { language: 'nb', pages: fallbackPages },
+    { language: 'nb', funnel: { cart: { mode: 'synthesize' } }, pages: [{ route: '/kurven', kind: 'cart' }, { route: '/kurven', kind: 'about' }] },
+    { language: 'nb', funnel: { cart: { mode: 'synthesize' } }, pages: [{ route: '/kurven/', kind: 'cart' }, { route: '/kurven', kind: 'about' }] },
+    { language: 'nb', pages: [{ route: '/meny', kind: 'menu' }] },
+    { language: 'nb', pages: [{ route: '/produkt/a', kind: 'product-page' }] },
+    { language: 'en', pages: [{ kind: 'about', route: '/cart' }] },
+    { language: 'nb', funnel: { cart: { mode: 'bind', route: '/sekk' } }, pages: [{ route: '/other', kind: 'cart' }] },
+    { language: 'nb', pages: [{ route: '/mug', kind: 'product-page' }] },
+  ];
+  for (const input of fixtures) {
+    const computed = computeSiteRoutes(input);
+    const read = resolveRoutes({ version: 2, site: { language: input.language }, routes: computed.routes, pages: input.pages }, {});
+    assert.deepEqual(read, computed.routes);
+  }
+  const slashed = computeSiteRoutes({
+    language: 'nb',
+    funnel: { cart: { mode: 'synthesize' } },
+    pages: [{ route: '/kurven/', kind: 'cart' }, { route: '/kurven', kind: 'about' }],
+  });
+  assert.equal(slashed.routes.aliases['/kurven/'], undefined);
+  assert.ok(slashed.collisions.some((row) => row.reason === 'page' && row.path === '/kurven/' && row.kind === 'about'));
 });
 
 test('matchRoute picks the most specific pattern and ignores api and admin', () => {

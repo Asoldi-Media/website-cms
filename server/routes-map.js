@@ -113,11 +113,14 @@ export function defaultRoutes(language, opts) {
     return { ...DEFAULT_ROUTES[routeLanguage(language, opts)] };
 }
 
+/** Alias paths follow the seed reader, which keeps 300 characters. Route keys stay at 200. */
+const ALIAS_PATH_MAX = 300;
+
 /** True when `value` is a site path the route table may store. Same rule as the seed reader. */
-export function isRoutePath(value) {
+export function isRoutePath(value, max = 200) {
     if (typeof value !== 'string')
         return false;
-    if (!value || value.length > 200 || !value.startsWith('/') || value.startsWith('//'))
+    if (!value || value.length > max || !value.startsWith('/') || value.startsWith('//'))
         return false;
     if (/\s|[?#\\<>"'`]/.test(value) || value.split('/').includes('..'))
         return false;
@@ -134,7 +137,8 @@ function plainObject(value) {
 export function resolveRoutes(seed, opts) {
     if (siteSeedVersion(seed) < 2 || !plainObject(seed.routes))
         return null;
-    const routes = defaultRoutes(seed.site?.language, opts);
+    const defaults = defaultRoutes(seed.site?.language, opts);
+    const routes = { ...defaults };
     for (const key of ROUTE_KEYS) {
         if (isRoutePath(seed.routes[key]))
             routes[key] = seed.routes[key];
@@ -143,10 +147,12 @@ export function resolveRoutes(seed, opts) {
     const raw = seed.routes.aliases;
     if (plainObject(raw)) {
         for (const [from, key] of Object.entries(raw)) {
-            if (isRoutePath(from) && ROUTE_KEYS.includes(key))
+            if (isRoutePath(from, ALIAS_PATH_MAX) && ROUTE_KEYS.includes(key))
                 aliases[from] = key;
         }
     }
+    const pages = Array.isArray(seed.pages) ? seed.pages : [];
+    settleCollisions(routes, aliases, pages, defaults);
     routes.aliases = aliases;
     return routes;
 }
@@ -373,6 +379,7 @@ export function computeSiteRoutes({ language, pages = [], funnel = {}, hasString
     const list = Array.isArray(pages) ? pages : [];
     const steps = plainObject(funnel) ? funnel : {};
     const routes = defaultRoutes(language, { hasStrings });
+    const defaults = { ...routes };
     const aliases = {};
     const collisions = [];
     const indexPage = firstKind(list, 'product-index') || firstKind(list, 'menu');
@@ -404,40 +411,76 @@ export function computeSiteRoutes({ language, pages = [], funnel = {}, hasString
                 take(routes, collisions, key, page.route);
         }
         else if (mode === 'synthesize' && page && typeof page.route === 'string' && page.route !== routes[key]) {
-            if (isRoutePath(page.route))
+            if (isRoutePath(page.route, ALIAS_PATH_MAX))
                 aliases[page.route] = key;
             else
                 collisions.push({ key, path: page.route, reason: 'reserved' });
         }
     }
+    collisions.push(...settleCollisions(routes, aliases, list, defaults));
+    return { routes: { ...routes, aliases }, collisions };
+}
+
+/** One trailing slash off a path. `/` stays `/`. */
+function withoutOneSlash(path) {
+    return path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
+}
+
+/** Pages of another kind whose route the pattern matches. */
+function pagesClaimed(key, pattern, pages) {
+    const kinds = ROUTE_KINDS[key];
+    const found = [];
+    for (const page of pages) {
+        if (!page || typeof page.route !== 'string' || kinds.includes(page.kind))
+            continue;
+        const hit = matchRoute(page.route, { [key]: pattern });
+        if (hit && hit.key === key)
+            found.push(page);
+    }
+    return found;
+}
+
+/**
+ * Drop a route that would render a page of another kind.
+ * A different language default is kept when that default is free.
+ * Aliases compare with one trailing slash removed.
+ */
+function settleCollisions(routes, aliases, pages, defaults) {
+    const collisions = [];
     for (const key of PATH_KEYS) {
         const pattern = routes[key];
-        const kinds = ROUTE_KINDS[key];
-        let remove = false;
-        for (const page of list) {
-            if (!page || typeof page.route !== 'string' || kinds.includes(page.kind))
-                continue;
-            const hit = matchRoute(page.route, { [key]: pattern });
-            if (hit && hit.key === key) {
-                collisions.push({ key, path: pattern, page: page.route, kind: page.kind, reason: 'page' });
-                remove = true;
+        const claimed = pagesClaimed(key, pattern, pages);
+        if (!claimed.length)
+            continue;
+        for (const page of claimed)
+            collisions.push({ key, path: pattern, page: page.route, kind: page.kind, reason: 'page' });
+        const fallback = defaults[key];
+        const fallbackClaimed = pagesClaimed(key, fallback, pages);
+        if (fallback !== pattern && fallbackClaimed.length === 0)
+            routes[key] = fallback;
+        else {
+            delete routes[key];
+            if (fallback !== pattern) {
+                for (const page of fallbackClaimed)
+                    collisions.push({ key, path: fallback, page: page.route, kind: page.kind, reason: 'page' });
             }
         }
-        if (remove)
-            delete routes[key];
     }
     for (const from of Object.keys(aliases)) {
-        const key = aliases[from];
-        const kinds = ROUTE_KINDS[key];
-        for (const page of list) {
-            if (!page || page.route !== from || kinds.includes(page.kind))
+        const kinds = ROUTE_KINDS[aliases[from]] || [];
+        let drop = false;
+        for (const page of pages) {
+            if (!page || typeof page.route !== 'string' || withoutOneSlash(page.route) !== withoutOneSlash(from))
                 continue;
-            collisions.push({ key, path: from, page: page.route, kind: page.kind, reason: 'page' });
-            delete aliases[from];
-            break;
+            if (kinds.includes(page.kind))
+                continue;
+            collisions.push({ key: aliases[from], path: from, page: page.route, kind: page.kind, reason: 'page' });
+            drop = true;
         }
+        if (drop)
+            delete aliases[from];
     }
-    return { routes: { ...routes, aliases }, collisions };
+    return collisions;
 }
 
 const LEGACY_CONTENT = Object.freeze({
