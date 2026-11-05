@@ -42,7 +42,10 @@ test('cmsCapabilities keeps every earlier key and appends seo', () => {
   assert.ok(keys.indexOf('seo') >= EARLIER_KEYS.length);
   assert.deepEqual(SEO_FEELERS, SEO_FEELER_NAMES);
   assert.deepEqual(caps.seoFeelers, SEO_FEELER_NAMES);
-  assert.deepEqual(caps.seo, { seedVersion: 1, feelers: ['contentHead', 'sitemap', 'robots', 'hostGuard', 'redirects'] });
+  assert.equal(caps.seo.seedVersion, 1);
+  // Append-only: these five come first; a later release may add feelers after them.
+  assert.deepEqual(caps.seo.feelers.slice(0, 5), ['contentHead', 'sitemap', 'robots', 'hostGuard', 'redirects']);
+  assert.equal(new Set(caps.seo.feelers).size, caps.seo.feelers.length);
   assert.equal(caps.seo.feelers.every((name) => !name.startsWith('seo.')), true);
   assert.equal(typeof buildContentHead, 'function');
   assert.equal(typeof applyHead, 'function');
