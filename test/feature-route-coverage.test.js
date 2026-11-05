@@ -6,6 +6,7 @@ import path from 'node:path';
 import createCmsRoutes from '../server/routes.js';
 import { ROUTE_CLASSES, ROUTE_FEATURES, routeFeatureFor } from '../server/feature-routes.js';
 import { FEATURE_NODES } from '../server/features.js';
+import { withShop } from './_shop-harness.js';
 
 /** Every route and mount of the router, as 'METHOD /path' and 'USE /prefix'. */
 function routerSurface() {
@@ -39,6 +40,23 @@ test('feature routes: every route of the CMS router has a feature key or a class
     const row = useRows.find((r) => layer.regexp.test(r.slice(4)));
     assert.ok(row, `middleware ${layer.name} at ${layer.regexp} has no USE row`);
   }
+});
+
+test('feature routes: every method and path is registered once on the CMS router (a guard is middleware, not a second route)', () => {
+  const { routes } = routerSurface();
+  const twice = [...new Set(routes.filter((route, i) => routes.indexOf(route) !== i))];
+  assert.deepEqual(twice, [], `registered more than once: ${twice.join(', ')}`);
+});
+
+test('feature routes: OPTIONS on the checkout path lists every method it has, the shop mode guard included', async () => {
+  await withShop(async ({ base }) => {
+    for (const route of ['/checkout', '/CHECKOUT/', '/cart/add']) {
+      const res = await fetch(`${base}${route}`, { method: 'OPTIONS' });
+      assert.equal(res.status, 200, route);
+      const allow = String(res.headers.get('allow') || '').split(',').sort().join(',');
+      assert.equal(allow, route === '/cart/add' ? 'POST' : 'GET,HEAD,POST', route);
+    }
+  });
 });
 
 test('feature routes: every key is a registry key (no aliases) or a route class', () => {

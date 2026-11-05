@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<title>Demo pricing</title>
+</head>
+<body>
+<main data-cms-region="main">
+  <h1>Planer</h1>
+  <div class="plans">
+    <section class="plan" data-cms-item="product:plan-a">
+      <h3 data-cms-slot="product.name">Demo plan A</h3>
+      <p class="amount" data-cms-slot="product.price">kr 100,-</p>
+      <span class="old">før 199,-</span>
+      <ul data-cms-slot="product.included"><li>Demo feature</li></ul>
+      <a class="btn" data-cms-slot="product.cta" href="/demo">Velg</a>
+    </section>
+    <section class="plan" data-cms-item="product:plan-b">
+      <h3 data-cms-slot="product.name">Demo plan B</h3>
+      <p class="amount" data-cms-slot="product.price">kr 200,-</p>
+      <s data-cms-slot="product.comparePrice">kr 399,-</s>
+      <ul data-cms-slot="product.included"><li>Demo feature</li></ul>
+    </section>
+    <section class="plan" data-cms-item="product:plan-gone">
+      <h3 data-cms-slot="product.name">Demo plan C that does not exist</h3>
+      <p class="amount" data-cms-slot="product.price">kr 300,-</p>
+    </section>
+    <section class="plan keep" data-cms-item="product:plan-gone" data-cms-missing="keep">
+      <h3 data-cms-slot="product.name">Kept demo plan</h3>
+    </section>
+  </div>
+</main>
+</body>
+</html>
