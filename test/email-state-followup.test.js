@@ -70,3 +70,28 @@ test('an edited marketing template that keeps only the legal name fails the send
     const tokens = checkEmail('<p><a href="{{unsubscribeUrl}}">x</a> {{senderLegalName}} {{senderPersonalName}} {{senderAddress}}</p>', { kind: 'campaign', identity });
     assert.ok(!tokens.errors.some((e) => e.code === 'sender_block_missing'));
 });
+
+test('the sender block check accepts every form the generator and renderEmail produce, and still fails a missing block', () => {
+    const identity = { legalName: 'Hansen & Sønn AS', orgNumber: '123 456 780', personalName: '', address: 'Eksempelgata 1 & 2, 0000 Testby', email: 'post@example.com' };
+    const link = '<a href="{{unsubscribeUrl}}">x</a>';
+    const ok = (html, extra = {}) => !checkEmail(`<p>${link} ${html}</p>`, { kind: 'campaign', identity, ...extra }).errors.some((e) => e.code === 'sender_block_missing');
+    // merge fields
+    assert.ok(ok('{{senderLegalName}} {{senderOrgNumber}} {{senderAddress}}'));
+    // identity values as literal text, raw and with each entity form
+    assert.ok(ok('Hansen & Sønn AS 123 456 780 Eksempelgata 1 & 2, 0000 Testby'));
+    assert.ok(ok('Hansen &amp; Sønn AS 123 456 780 Eksempelgata 1 &amp; 2, 0000 Testby'));
+    assert.ok(ok('Hansen &#38; Sønn AS 123 456 780 Eksempelgata 1 &#38; 2, 0000 Testby'));
+    // the design address override, literal and as merge field
+    const design = resolveDesign({ design: { addressOverride: 'Postboks 1, 0000 Testby' } });
+    assert.ok(ok('{{senderLegalName}} {{senderOrgNumber}} Postboks 1, 0000 Testby', { design }));
+    // negative controls
+    assert.ok(!ok('{{senderLegalName}} {{senderOrgNumber}} Postboks 1, 0000 Testby'), 'override text without the design is not the address');
+    assert.ok(!ok('Hansen &amp; Sønn AS 123 456 780'), 'no address');
+    // the generator's own output for every system template passes, raw and rendered, with the override set
+    for (const key of ['cart-recovery-1', 'welcome', 'review-request', 'winback', 'back-in-stock', 'campaign-base']) {
+        const t = generateSystemTemplate(key, { design });
+        assert.equal(checkEmail(t.html, { kind: key, identity, design }).errors.some((e) => e.code === 'sender_block_missing'), false, key);
+        const r = renderEmail(t, { identity, design, kind: key });
+        assert.equal(r.check.errors.some((e) => e.code === 'sender_block_missing'), false, `${key} rendered`);
+    }
+});

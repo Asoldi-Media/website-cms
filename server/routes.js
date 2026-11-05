@@ -1549,7 +1549,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         if (!emailState.active())
             return null;
         const ctx = await emailState.renderContext();
-        return checkEmail(template.html, { kind: template.kind || 'campaign', identity: ctx.identity, subject: template.system ? template.subject : null, imageHosts: emailEngine.status().emailConfig?.imageHosts || null });
+        return checkEmail(template.html, { kind: template.kind || 'campaign', identity: ctx.identity, design: ctx.design, subject: template.system ? template.subject : null, imageHosts: emailEngine.status().emailConfig?.imageHosts || null });
     }
     router.post('/email-templates', adminAuth, async (req, res) => {
         const body = clientTemplateBody(req.body);
