@@ -404,7 +404,11 @@ export function createStore(dataPath) {
         getOrderById(id) {
             return this.getAllOrders().find((order) => order.id === id) || null;
         },
-        createOrder(input) {
+        /**
+         * Add an order. `assignNumber(order)` (optional) is called once the order is valid and returns its
+         * number, so an order that is refused never uses a number of a gap-free series.
+         */
+        createOrder(input, { assignNumber = null } = {}) {
             const orders = this.getAllOrders();
             const now = new Date().toISOString();
             const order = normalizeOrder({
@@ -420,9 +424,42 @@ export function createStore(dataPath) {
             if (!order.productName && !order.productId) {
                 return { ok: false, error: 'Product is required' };
             }
+            if (typeof assignNumber === 'function') {
+                order.number = String(assignNumber(order) || order.number);
+            }
             orders.push(order);
             writeJson(ORDERS_PATH, orders);
             return { ok: true, order };
+        },
+        /**
+         * Add many orders with one read and one write (the historic import). Each input is checked like
+         * createOrder; `assignNumber(order)` runs for the valid ones only. Returns { orders, rejected: [{ index, error }] }.
+         */
+        createOrders(inputs, { assignNumber = null } = {}) {
+            const orders = this.getAllOrders();
+            const created = [];
+            const rejected = [];
+            const now = new Date().toISOString();
+            (Array.isArray(inputs) ? inputs : []).forEach((input, index) => {
+                const order = normalizeOrder({ ...input, id: nextId(), createdAt: now, updatedAt: now, purchasedAt: input?.purchasedAt || now });
+                if (!order.customerName && !order.customerEmail) {
+                    rejected.push({ index, error: 'Customer name or email is required' });
+                    return;
+                }
+                if (!order.productName && !order.productId) {
+                    rejected.push({ index, error: 'Product is required' });
+                    return;
+                }
+                if (typeof assignNumber === 'function') {
+                    order.number = String(assignNumber(order) || order.number);
+                }
+                orders.push(order);
+                created.push(order);
+            });
+            if (created.length) {
+                writeJson(ORDERS_PATH, orders);
+            }
+            return { orders: created, rejected };
         },
         updateOrder(id, input) {
             const orders = this.getAllOrders();

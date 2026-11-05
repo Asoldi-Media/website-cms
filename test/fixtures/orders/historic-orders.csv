@@ -1,0 +1,10 @@
+Ordrenummer;Dato;Kunde;E-post;Telefon;Totalt;Valuta;Varer;Adresse;Postnummer;By;Land
+G-100;2024-03-05;Lise Test;lise@example.test;+4700000001;1 250,00;NOK;2x Honning;Gate 1;0150;Oslo;NO
+G-101;2024-04-11;Ola Prøve;ola@example.test;;499,50;NOK;Ullsokker;;;;NO
+G-102;2024-06-20;Lise Test;lise@example.test;;300;NOK;Honning;;;;
+G-103;2025-01-15;Lise Test;lise@example.test;;"2 000,00";NOK;Gavekurv;;;;
+G-104;2025-02-01;;kari@example.test;;150;NOK;Såpe;;;;
+G-105;ikke-en-dato;Per Feil;per@example.test;;100;NOK;Ting;;;;
+G-106;2025-02-02;Per Minus;per2@example.test;;-5;NOK;Ting;;;;
+G-107;2025-02-03;;;;100;NOK;Ting;;;;
+G-108;2025-02-04;Per Post;ikke-epost;;100;NOK;Ting;;;;

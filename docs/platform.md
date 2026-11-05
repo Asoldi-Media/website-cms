@@ -159,7 +159,27 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
 - A section is written only when the owner has not changed it in the admin, or when `force`
   names it; otherwise it is left alone and reported as a conflict. Saving shop settings in the
   admin stamps the sections that changed. One edit map in `state/settings-spec.json`
-  (`{ appliedRev, appliedSource, editedAt, conflicts, rejected, deferred, history }`).
+  (`{ appliedRev, appliedSource, editedAt, conflicts, rejected, deferred, history, sections }`).
+- **The ledger also remembers what a spec wrote.** `sections` holds, per section, `{ appliedRev,
+  appliedHash, at }`: the hash is of the section's value (sorted keys) right after the write. A section
+  counts as edited when it has an edit time, **or** when its value no longer hashes to `appliedHash`.
+  That catches a save made by an older CMS after a rollback (it knows no edit map), so rev 2 after
+  a 2.3, 2.2, 2.3 round trip reports a conflict instead of overwriting the owner's value. A forced
+  section is written and its hash replaced. The `email` section is not hashed (its parts have their
+  own edit keys).
+- **The seed fills what the hub did not decide.** `applyUnheld(spec)` applies the sections of the
+  seed's `setup` (`specFromSeed` in `server/setup-source.js`) that no earlier spec decided here, without
+  moving the applied revision. It runs after the seed is read and after each hub spec. Sections that
+  were written, kept, in conflict, forced, rejected or removed are never taken from the seed again.
+- **Promotion.** A spec may carry `promotion: { at, by, archive }`. When it turns `shop.orders.testMode`
+  from true to false and `archive` is true, the CMS first writes the test data to
+  `cms/private/test-archive-<time>.json` (test orders with the bookings, gift cards, subscriptions,
+  downloads, checkouts and customers they made, and the leads and form answers received before `at`),
+  reads the file back, and only then saves the setting and clears that data (the shop's
+  `archiveAndClearTestData()`). If the archive cannot be written nothing is saved or cleared and the
+  section is reported as rejected. The archive is a registered personal-data store: kept 30 days,
+  an erase removes the rows that name the address. The section is still guarded by the edit map: a
+  spec that must promote a site whose owner changed the orders settings has to force `shop.orders`.
 - **Sites from before 2.3.0:** the migration `2.3.0-settings-owner-edits` (also run at every
   start before any spec, which changes nothing once done) stamps each shop settings section whose
   stored value differs from the defaults, since before 2.3.0 only the owner wrote the shop
@@ -170,15 +190,16 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
   between an owner's save and its stamp. When the lock stays busy for 3 seconds the work goes on
   without it and the edit map is merged with the file just before each write.
 - Sections: `shop.seller`, `shop.tax`, `shop.shipping`, `shop.checkout`, `shop.orders` and
-  `shop.bookings` go to the shop settings; `general`, `shop.mode`, `shop.menuOrdering`,
-  `reviews`, `social`, `integrations`, `legal`, `compliance` and `wizards` to
-  `cms/site-settings.json` until they get stores of their own (reported as `stored`, not
-  `applied`); `email` to the email settings and `contentTypes` to the content type store
-  (`server/content-types-store.js`), both also reported as `stored` while nothing sends from or
-  renders them (`EMAIL_SECTION_STORE_ONLY`, `CONTENT_TYPES_STORE_ONLY`: the track that reads the
-  store sets its flag to false and the kept value is applied at the next start). `customFields`,
-  `content.seed` and `blog` have no store yet (reported as skipped), and so has `privacy`
-  (`privacy.retention.mode`: `report` by default, `delete`; the retention job registers its handler). An invalid section is left out with its error
+  `shop.bookings` go to the shop settings; `shop.mode` to `cms/shop-mode.json` (see
+  [orders.md](orders.md)); `general`, `shop.menuOrdering`, `reviews`, `social`, `integrations`,
+  `legal`, `compliance` and `wizards` to `cms/site-settings.json` until they get stores of their own
+  (reported as `stored`, not `applied`); `email` to the email settings and `contentTypes` to the
+  content type store (`server/content-types-store.js`), both also reported as `stored` while nothing
+  sends from or renders them (`EMAIL_SECTION_STORE_ONLY`, `CONTENT_TYPES_STORE_ONLY`: the track that
+  reads the store sets its flag to false and the kept value is applied at the next start).
+  `customFields`, `content.seed` and `blog` have no store yet (reported as skipped), and so has
+  `privacy` (`privacy.retention.mode`: `report` by default, `delete`; the retention job registers its
+  handler). An invalid section is left out with its error
   paths; the rest of the revision applies.
 - **Deferred sections:** a stored or skipped section is also kept in `deferred` with its value,
   revision and force flag, because the applied revision moves on and the hub does not send it

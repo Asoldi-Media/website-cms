@@ -4,8 +4,8 @@
  * appears only as a 12-character fingerprint and the hub only as where its address came from.
  */
 import { createHash } from 'crypto';
-import { accessSync, constants, existsSync } from 'fs';
-import { resolve, sep } from 'path';
+import { accessSync, constants, existsSync, statSync } from 'fs';
+import { join, resolve, sep } from 'path';
 import { CONTRACT_VERSION, SEED_VERSION, SHOP_MODES } from './capabilities.js';
 
 /** The only top-level keys the health body may carry. */
@@ -133,6 +133,23 @@ export function createHealth({ packageVersion = '0.0.0', packageBuild = 'dev', s
     const source = HUB_SOURCES.includes(hubSource) ? hubSource : 'unknown';
     const notChecked = Object.freeze({ reachable: false, checkedAt: null, at: 0, providersReady: Object.freeze([]), testOrders: 0 });
     let hubState = notChecked;
+    // The test order count follows the orders file (its size and time), not the hub check that runs every 5 minutes:
+    // a promotion that clears the test orders shows as 0 at once.
+    let testCount = { key: '', value: 0 };
+    function liveTestOrders(hub) {
+        if (!dataPath || !shop?.store?.getAllOrders)
+            return hub.testOrders || 0;
+        try {
+            const info = statSync(join(dataPath, 'cms', 'orders.json'));
+            const key = `${info.mtimeMs}:${info.size}`;
+            if (key !== testCount.key)
+                testCount = { key, value: countTestOrders() };
+            return testCount.value;
+        }
+        catch {
+            return hub.testOrders || 0;
+        }
+    }
     let inFlight = null;
     const loadedSeedHash = String(seedHash || '');
     function countTestOrders() {
@@ -211,7 +228,7 @@ export function createHealth({ packageVersion = '0.0.0', packageBuild = 'dev', s
         catch {
             // an unknown mode is reported as ''
         }
-        return { mode: SHOP_MODES.includes(mode) ? mode : '', testMode, testOrders: hub.testOrders || 0, providersReady: [...hub.providersReady] };
+        return { mode: SHOP_MODES.includes(mode) ? mode : '', testMode, testOrders: liveTestOrders(hub), providersReady: [...hub.providersReady] };
     }
     async function body() {
         const current = seed() || {};
