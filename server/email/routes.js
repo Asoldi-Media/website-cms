@@ -24,6 +24,11 @@
  *   GET  /email/confirm?token=            public: the double opt-in page (changes nothing)
  *   POST /email/confirm { token }         public: confirm the double opt-in
  *   POST /email/signups/resume            owner: let the double opt-in mail go again after a signup surge
+ * Cart recovery and attribution (server/email/recovery.js, attribution.js; 404 disabled while the engine is off):
+ *   GET  /email/recovery/intents?status=&page=   staff: the cart-recovery intents, the address only while contactable
+ *   GET  /email/reports?from=&to=                staff: recovery figures from intents and orders, plus the hub's stats
+ *   GET  /email/c/:token                         public: the signed click redirect (sets asoldi_em); works while
+ *                                                the email secret exists, also after the engine is off
  * Test clock (only with CMS_EMAIL_TEST_CLOCK=1 or NODE_ENV=test, loopback only):
  *   POST /email/_tick         { now, daily? } run the tick (and a daily slot) at a simulated time
  * The route feature table (server/feature-routes.js) guards them like every other route.
@@ -36,6 +41,7 @@ import { hostnameFromHostHeader, isLoopbackOrPrivateHostname } from '../local-op
 import { requireOwner } from '../ranks.js';
 import { EMAIL_SIGNATURE_HEADER } from './key.js';
 import { EMAIL_SPEC_PARTS, normalizeEmailSettings, readEmailSettings, writeEmailSettings } from './settings.js';
+import { recoveryStepsValid } from './recovery.js';
 
 /** Parts of the settings the owner may change here (evidence and toggles come from elsewhere). */
 export const OWNER_EMAIL_PARTS = Object.freeze(EMAIL_SPEC_PARTS.filter((part) => part !== 'evidence' && part !== 'features'));
@@ -84,7 +90,7 @@ function parsedBody(req) {
  * Mount the routes. deps: engine (server/email/index.js), dataPath, adminAuth (staff), ownerAuth
  * (any signed-in rank; the route checks the owner), settingsSpec, clock.
  */
-export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAuth, settingsSpec, clock = () => Date.now(), testClock = false, emailState = null, templates = null, store = null, shop = null, siteOrigin = () => '' }) {
+export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAuth, settingsSpec, clock = () => Date.now(), testClock = false, emailState = null, templates = null, store = null, shop = null, siteOrigin = () => '', recovery = null, attribution = null }) {
     const rawText = express.text({ type: () => true, limit: SIGNED_BODY_LIMIT });
 
     function signedByHub(req, res, next) {
@@ -130,6 +136,10 @@ export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAut
 
     router.put('/email/settings', ownerAuth, owner, (req, res) => {
         const body = isPlainObject(req.body) ? req.body : {};
+        if (isPlainObject(body.recovery) && Object.prototype.hasOwnProperty.call(body.recovery, 'steps') && !recoveryStepsValid(body.recovery.steps)) {
+            res.status(400).json({ message: 'Recovery steps must be 1 to 3, with delays from 30 minutes to 30 days, each longer than the one before.', code: 'invalid_steps' });
+            return;
+        }
         const unknown = Object.keys(body).filter((key) => !OWNER_EMAIL_PARTS.includes(key) && !OTHER_OWNER_FIELDS.includes(key));
         if (unknown.length) {
             res.status(400).json({ message: `Unknown settings: ${unknown.join(', ')}`, code: 'unknown_fields', fields: unknown });
@@ -181,6 +191,33 @@ export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAut
         const answer = await engine.hub.quota();
         res.status(answer.status === 200 ? 200 : 502).json(answer.status === 200 ? { mode: 'engine', quota: answer.body } : { mode: 'engine', quota: null, code: answer.body?.code || 'hub_error' });
     });
+
+    const recoveryOff = (res) => {
+        if (emailState?.active?.())
+            return false;
+        res.status(404).json({ message: 'Not found', code: 'disabled' });
+        return true;
+    };
+
+    if (recovery && attribution) {
+        router.get('/email/recovery/intents', adminAuth, (req, res) => {
+            res.set('Cache-Control', 'no-store');
+            if (recoveryOff(res))
+                return;
+            const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
+            res.json(recovery.list({ status: String(req.query.status || ''), page }));
+        });
+
+        router.get('/email/reports', adminAuth, async (req, res) => {
+            res.set('Cache-Control', 'no-store');
+            if (recoveryOff(res))
+                return;
+            res.json(await attribution.report({ from: String(req.query.from || ''), to: String(req.query.to || '') }));
+        });
+
+        // Public: a link in mail already sent. 404 until the email secret exists, and that 404 creates nothing.
+        router.get('/email/c/:token', (req, res) => attribution.handleClick(req, res));
+    }
 
     /** Sample merge values from the shop's own data (latest product and order), so a preview looks like the real mail. */
     function sampleValues(ctx, origin, now) {

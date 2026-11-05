@@ -76,6 +76,8 @@ export function readCart(req, secret) {
       note: clean(data.n, 500),
       // "Nei takk" on the soft opt-in notice (compact key so); older cookies have none.
       ...(data.so === 1 ? { softOptOut: true } : {}),
+      ...(typeof data.ri === 'string' && /^int_[a-f0-9]{8,32}$/.test(data.ri) ? { ri: data.ri } : {}),
+      ...(Number.isInteger(data.rs) && data.rs >= 0 && data.rs <= 2 ? { rs: data.rs } : {}),
     };
   } catch {
     return emptyCart();
@@ -102,6 +104,8 @@ export function encodeCart(cart, secret) {
   if (cart.consent) data.k = 1;
   if (cart.softOptOut) data.so = 1;
   if (cart.note) data.n = cart.note;
+  if (typeof cart.ri === 'string' && /^int_[a-f0-9]{8,32}$/.test(cart.ri)) data.ri = cart.ri;
+  if (Number.isInteger(cart.rs) && cart.rs >= 0 && cart.rs <= 2) data.rs = cart.rs;
   const body = Buffer.from(JSON.stringify(data)).toString('base64url');
   return `${body}.${sign(secret, body)}`;
 }
