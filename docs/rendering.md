@@ -89,11 +89,17 @@ Rules:
 - A slot with no data is hidden and emptied (unless it says `data-cms-missing="keep"`), so no demo text stays.
 - A `data-cms-listing` element is its own listing: `source=catalog|posts`, `category=`, `ids=` (in that order), `limit=`,
   `group=none`. A `listing.group` element makes a product listing group by category, in category order, with products
-  that have no category last.
+  that have no category last. On a category page a listing that does not name a `category=` or `ids=` shows that page's
+  category; one that names either keeps its own choice.
 - **Compare-at price (førpris).** `product.comparePrice` and `listing.item.comparePrice` show a price only for a product
   on sale with a real førpris (the lowest price of the 30 days before the reduction). A raw `comparePrice` value is never
   shown. A card without one also loses any strikethrough price or "før 499,-" text the template carries, and a bare "Før"
-  label around the empty slot.
+  label around the empty slot (also one in an element of its own next to the slot). On a product page only a struck price in
+  the small block that holds the product's price slot goes; a promo in the footer or a banner stays as the template wrote it.
+- An image slot inside `<picture>` replaces the template's `<source>` elements, which would otherwise win over the image.
+- **Cost.** The template page is parsed once and cached by content; a stage that changes nothing hands the parsed page to the
+  next one, and the last stage (own slots, compare-at rule, cart slots, page title, `data-cms-ssr`) is one parse and one
+  splice. A derived shell is cut and parsed once per `index.html` version.
 - `product.buy`, `product.related` and `cart.crossSell` come from `ctx.fragments`; without a fragment they are hidden.
 - Output carries `<html data-cms-ssr="1">`.
 
@@ -128,4 +134,7 @@ passed to `injectSiteRuntimes` as `cmsConfig`) before the content runtime, which
 - A version 2 page (`__CMS__.ssr` or `__CMS__.contract >= 2`) never falls back to the first product or post: an unknown
   one hides its slots. It builds links from `routes`, fills `data-cms-listing` and `data-cms-item` blocks, and does not add
   the floating cart button.
-- A page without `__CMS__` behaves exactly as before, including the first-product and first-post fallbacks.
+- A page without `__CMS__` behaves exactly as before, including the first-product and first-post fallbacks and the filling of a
+  product or blog index that holds a `data-cms-listing`.
+- On a version 2 page the text fields of a product are escaped and post html is cleaned (scripts, frames, event handlers,
+  `javascript:` links removed) before it is written, also on pages the server did not fill.

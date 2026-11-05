@@ -418,3 +418,68 @@ test('a ?code= notice built from a request value is escaped', () => {
   const out = fillPage(page, { kind: 'cart', ctx: ctxOf({ pageTitle: `Kode ${code}` }) }).html;
   assert.equal(out, '<div data-cms-slot="page.title">Kode &lt;script&gt;alert(1)&lt;/script&gt;</div>');
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Review fixes
+
+const ALFA = mk({ id: 'p1', name: 'Alfa', price: 100, categoryId: 'c1' });
+const BETA = mk({ id: 'p2', name: 'Beta', price: 200, categoryId: 'c2' });
+const CAT_ITEM = '<div data-cms-slot="listing.item"><b data-cms-slot="listing.item.name">demo</b></div>';
+const namesOf = (html) => [...html.matchAll(/<b data-cms-slot="listing\.item\.name">([^<]*)<\/b>/g)].map((m) => m[1]);
+
+test('a category page filters a data-cms-listing root without its own category, unless the root names ids', () => {
+  const ctx = ctxOf({ categoryId: 'c1' });
+  const data = { kind: 'product-category', products: [ALFA, BETA], categories: CATEGORIES, ctx };
+  assert.deepEqual(namesOf(fillPage(`<section data-cms-listing="source=catalog">${CAT_ITEM}</section>`, data).html), ['Alfa']);
+  assert.deepEqual(namesOf(fillPage(`<section data-cms-listing="source=catalog&category=c2">${CAT_ITEM}</section>`, data).html), ['Beta']);
+  assert.deepEqual(namesOf(fillPage(`<section data-cms-listing="source=catalog&ids=p2">${CAT_ITEM}</section>`, data).html), ['Beta']);
+});
+
+test('an extra inside a listing.group template is removed from every generated group', () => {
+  const html = `<div data-cms-listing="source=catalog&group=category"><div data-cms-slot="listing.group"><h2 data-cms-slot="listing.group.name">x</h2>${CAT_ITEM}<p data-cms-listing-extra>STATIC</p></div></div>`;
+  const out = fillPage(html, { kind: 'product-index', products: [ALFA, BETA], categories: CATEGORIES, ctx: ctxOf({}) }).html;
+  assert.equal(out.includes('STATIC'), false);
+  assert.deepEqual(namesOf(out), ['Alfa', 'Beta']);
+});
+
+test('the førpris cleanup covers a currency symbol after the label, a label in its own element, and stays inside the product block', () => {
+  const product = mk({ id: 'p9', name: 'Nol', price: 299 });
+  const ctx = ctxOf({});
+  const fill = (html) => fillProduct(html, { product, products: [product], categories: [], ctx }).html;
+  const wasEnglish = fill('<html><body><div><span data-cms-slot="product.price">1</span> <span>Was $499</span></div></body></html>');
+  assert.equal(wasEnglish.includes('Was $499'), false);
+  const labelBeside = fill('<html><body><div><span data-cms-slot="product.price">1</span> <small>Før</small> <s data-cms-slot="product.comparePrice">x</s></div></body></html>');
+  assert.equal(labelBeside.includes('Før'), false);
+  const promo = '<footer><p>Sommersalg! <s>kr 999</s> nå kr 499</p><span>Før 1 299,-</span></footer>';
+  const page = fill(`<html><body><main><h1 data-cms-slot="product.name">x</h1><p data-cms-slot="product.price">1</p><s>kr 888</s></main>${promo}</body></html>`);
+  assert.ok(page.includes(promo), 'the footer promo is the template’s own content');
+  assert.equal(page.includes('kr 888'), false, 'the struck price next to the product price goes');
+});
+
+test('an image slot in a picture drops the template’s source elements', () => {
+  const product = mk({ id: 'p9', name: 'Nol', price: 299, imageUrl: '/media/p.jpg' });
+  const html = '<html><body><picture><source srcset="/demo.webp" type="image/webp"><img data-cms-slot="product.image" src="/demo.jpg"></picture></body></html>';
+  const out = fillProduct(html, { product, products: [product], categories: [], ctx: ctxOf({}) }).html;
+  assert.equal(out.includes('/demo.webp'), false);
+  assert.ok(out.includes('/media/p.jpg'));
+});
+
+test('a stage that changes nothing does not parse the page again, and a product page of 100 KB and more fills fast', () => {
+  const card = '<div class="col"><div class="card"><img src="/a.jpg" alt="x"><div class="body"><h3>Lorem ipsum dolor</h3><p>Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod</p><a href="/x">Les mer</a></div></div></div>\n';
+  const page = `<!doctype html><html><head><title>t</title></head><body><main><h1 data-cms-slot="product.name">Demo</h1><p data-cms-slot="product.price">kr 9</p></main><section>${card.repeat(620)}</section></body></html>`;
+  assert.ok(page.length > 100000);
+  const product = mk({ id: 'p9', name: 'Nol', price: 299 });
+  const ctx = ctxOf({});
+  const run = () => fillProduct(page, { product, products: [product], categories: [], ctx });
+  const warm = run();
+  assert.ok(warm.html.includes('Nol'));
+  const times = [];
+  for (let i = 0; i < 15; i += 1) {
+    const start = process.hrtime.bigint();
+    run();
+    times.push(Number(process.hrtime.bigint() - start) / 1e6);
+  }
+  times.sort((a, b) => a - b);
+  // The unfixed code re-parsed the page in eight stages (about 250 ms); one cached parse and one splice stay far below.
+  assert.ok(times[7] < 60, `median ${times[7].toFixed(1)} ms`);
+});

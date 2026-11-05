@@ -200,3 +200,44 @@ test('SSR output and the browser runtime agree on the cart badge and the hidden 
     assert.equal(result.records.length, 0, `count ${count}`);
   }
 });
+
+test('without window.__CMS__ a product index that holds a data-cms-listing is filled as it always was', async () => {
+  const html = '<html><body data-asoldi-page-kind="product-index"><div data-cms-listing="limit=1"><div data-cms-slot="listing.item"><b data-cms-slot="listing.item.name">demo</b></div></div></body></html>';
+  const names = async (script) => textOf((await run({ html, script, path: '/products' })).document, 'listing.item.name');
+  assert.deepEqual(await names(legacyScript()), await names(contentRuntimeScript()));
+  assert.ok((await names(contentRuntimeScript())).includes('Første'));
+});
+
+test('on a version 2 page that is not server-filled, catalog text and post html cannot become markup', async () => {
+  const evil = '<img src=x onerror=alert(1)>';
+  const html = '<html><body><div data-cms-item="product:first"><div data-cms-slot="product.description"></div></div></body></html>';
+  const prior = PRODUCTS[0].description;
+  PRODUCTS[0].description = evil;
+  try {
+    const result = await run({ html, config: { contract: 2 } });
+    const box = result.document.querySelector('[data-cms-slot="product.description"]');
+    assert.equal(box.querySelector('img'), null);
+    assert.ok(box.textContent.includes('onerror'));
+    const legacy = await run({ html, config: null });
+    assert.equal(legacy.document.querySelector('[data-cms-slot="product.description"]').querySelector('img'), null, 'v1 does not fill pinned items');
+  } finally {
+    PRODUCTS[0].description = prior;
+  }
+});
+
+test('a version 2 post body drops scripts, event handlers and javascript: links but keeps the text', async () => {
+  const body = '<p onclick="x()">Hei <a href="javascript:alert(1)">lenke</a></p><script>alert(1)</script><img src="/ok.jpg" onerror="x()">';
+  const html = '<html><body data-asoldi-page-kind="blog-post"><div data-cms-slot="post.body"></div></body></html>';
+  const saved = POSTS[0].blocks;
+  POSTS[0].blocks = [{ type: 'paragraph', html: body }];
+  try {
+    const result = await run({ html, path: '/blogg/forste', config: { contract: 2 } });
+    const box = result.document.querySelector('[data-cms-slot="post.body"]');
+    const text = box.innerHTML;
+    assert.ok(box.textContent.includes('Hei'));
+    assert.doesNotMatch(text, /onclick|onerror|javascript:|<script/i);
+    assert.ok(text.includes('/ok.jpg'));
+  } finally {
+    POSTS[0].blocks = saved;
+  }
+});

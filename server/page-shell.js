@@ -11,7 +11,7 @@
  * of the shell's own text (html-splice.js), so the rest of the shell is returned byte for byte.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { compileFile, compileHtml, indexHtml, sharedCompileCache, Splicer } from './html-splice.js';
 import { applyPatchesToHtml } from './site-hydrator.js';
@@ -132,20 +132,31 @@ export function loadShell({ seed, publicPath, warn = defaultWarn, cache = shared
     }
     if (seed?.shell?.allowDerived) {
       const home = insidePublic(publicPath, 'index.html');
-      if (home && existsSync(home)) {
+      if (home) {
         try {
-          const derived = deriveShell(readFileSync(home, 'utf8'));
+          // The cut is made once per (index.html, mtimeMs); a request after that reuses the parsed shell.
+          const key = `derived:${home}:${statSync(home).mtimeMs}`;
+          const hit = cache.get(key);
+          if (hit && !hit.none) return { index: hit, source: 'derived', key, warnings };
+          const derived = hit ? '' : deriveShell(readFileSync(home, 'utf8'));
           if (derived) {
-            const index = compileHtml(derived, cache);
-            return { index, source: 'derived', key: `derived:${sha1(derived)}`, warnings };
+            const index = indexHtml(derived);
+            cache.set(key, index, index.bytes);
+            return { index, source: 'derived', key, warnings };
           }
+          if (!hit) cache.set(key, { none: true }, 64);
           note('A shell could not be derived from index.html (no header and footer): using the neutral shell.');
-        } catch {
+        } catch (error) {
+          if (error.code === 'ENOENT') return neutralLoaded(seed, cache, warnings);
           note('A shell could not be derived from index.html: using the neutral shell.');
         }
       }
     }
   }
+  return neutralLoaded(seed, cache, warnings);
+}
+
+function neutralLoaded(seed, cache, warnings) {
   const html = neutralShell(seed);
   return { index: compileHtml(html, cache), source: 'neutral', key: `neutral:${sha1(html)}`, warnings };
 }
@@ -244,6 +255,19 @@ export function applyHead(html, head) {
   return splicer.apply();
 }
 
+const HEAD_TAGS = new Set(['title', 'meta', 'link', 'style', 'script', 'base', 'noscript', 'template']);
+
+/** Where the head content of a page without a <head> start tag lies: after the doctype and <html>, up to the first body content. */
+function implicitHeadRange(index, htmlEl) {
+  let start = htmlEl ? htmlEl.openEnd : 0;
+  if (!htmlEl) {
+    const doctype = /^s*<!doctype[^>]*>/i.exec(index.html);
+    if (doctype) start = doctype[0].length;
+  }
+  const first = index.elements.find((el) => el.openStart >= start && el.tag !== 'html' && !HEAD_TAGS.has(el.tag) && !index.closest(index.parentOf(el), (a) => HEAD_TAGS.has(a.tag)));
+  return [start, first ? Math.max(start, first.openStart) : start];
+}
+
 function styleTags(seed) {
   return `<style id="cms-theme">${themeCss(seed)}</style>${cmsUiStyleTag()}`;
 }
@@ -298,10 +322,13 @@ export function renderInShell({ seed, body = '', head = null, kind = '', pageTit
     const styled = close >= 0 ? written.slice(0, close) + styleTags(seed) + written.slice(close) : written + styleTags(seed);
     splicer.replace(headEl, styled);
   } else {
-    const headText = writeHead('<head></head>', effectiveHead || {});
-    const close = headText.lastIndexOf('</head>');
-    const text = close >= 0 ? headText.slice(0, close) + styleTags(seed) + headText.slice(close) : headText + styleTags(seed);
-    splicer.insertAt(html ? html.openEnd : 0, text);
+    // No <head> start tag (valid HTML): the head tags sit loose before the first body content. They are handed to the
+    // head writer inside an explicit <head>, so the page ends up with one title, description, canonical and robots.
+    const [start, end] = implicitHeadRange(index, html);
+    const original = index.slice(start, end);
+    const written = effectiveHead ? writeHead(`<head>${original}</head>`, effectiveHead) : `<head>${original}</head>`;
+    const close = written.lastIndexOf('</head>');
+    splicer.replaceRange(start, end, close >= 0 ? written.slice(0, close) + styleTags(seed) + written.slice(close) : written + styleTags(seed));
   }
   return { html: splicer.apply(), source: loaded.source, warnings: loaded.warnings };
 }

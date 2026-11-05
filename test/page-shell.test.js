@@ -420,3 +420,45 @@ test('negative control: an unconstrained selector would be caught by the specifi
   assert.ok(specificity('.cms-btn')[1] > 0);
   assert.ok(specificity('.cms-ui button')[1] > 0);
 });
+
+test('a shell without a <head> start tag still gets exactly one title, description, canonical and robots', () => {
+  const dir = site({
+    '_cms/shell.html': '<!doctype html><html><title>Old</title><meta name=description content=old><link rel=canonical href=https://example.com/old><meta name=robots content=index><body><header>H</header><main data-cms-region=main>x</main><footer>F</footer></body></html>',
+  });
+  try {
+    const { html } = renderInShell({ seed: seedOf(), publicPath: dir, body: '<p>in</p>', head: { title: 'New', description: 'D', canonical: 'https://example.com/new', robots: 'noindex,follow' } });
+    const index = indexHtml(html);
+    const count = (test) => index.findAll(test).length;
+    assert.equal(count((el) => el.tag === 'title'), 1);
+    assert.equal(count((el) => el.tag === 'meta' && el.attribs.name === 'description'), 1);
+    assert.equal(count((el) => el.tag === 'link' && el.attribs.rel === 'canonical'), 1);
+    assert.equal(count((el) => el.tag === 'meta' && el.attribs.name === 'robots'), 1);
+    assert.ok(html.includes('<header>H</header>') && html.includes('<footer>F</footer>'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a derived shell is parsed once per index.html version, then reused', () => {
+  const home = `<!doctype html><html><head><title>t</title></head><body><header>H</header><main>${'<p>lorem ipsum dolor sit amet</p>'.repeat(9000)}</main><footer>F</footer></body></html>`;
+  const dir = site({ 'index.html': home });
+  try {
+    const seed = seedOf({ shell: { file: '_cms/shell.html', allowDerived: true } });
+    const cache = new CompileCache();
+    const first = loadShell({ seed, publicPath: dir, cache });
+    assert.equal(first.source, 'derived');
+    const second = loadShell({ seed, publicPath: dir, cache });
+    assert.equal(second.index, first.index, 'the same parsed shell');
+    assert.equal(cache.stats().misses, 1);
+    const times = [];
+    for (let i = 0; i < 15; i += 1) {
+      const start = process.hrtime.bigint();
+      renderInShell({ seed, publicPath: dir, body: '<p>x</p>', cache });
+      times.push(Number(process.hrtime.bigint() - start) / 1e6);
+    }
+    times.sort((a, b) => a - b);
+    assert.ok(times[14] < 25, `slowest ${times[14].toFixed(1)} ms`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -16,12 +16,21 @@
  *   fillRelated(html, {product, products, ...})              product.related
  *   fillPage(html, {kind, ...})                              all of the above for a page kind
  */
-import { indexHtml, Splicer } from './html-splice.js';
+import { compileHtml, HtmlIndex, indexHtml, Splicer } from './html-splice.js';
 import { formatDate, formatMoney, parseAmount } from './format.js';
 import { esc, htmlToText, richText, renderBlocks, safeUrl } from './sanitize.js';
 import { productVariants, variantPricing } from './shop/product.js';
 
 const SLOT = 'data-cms-slot';
+
+/**
+ * Pages travel between the fill stages either as text or as an already parsed index. A stage that changes nothing
+ * hands its input back untouched, so the next stage does not parse the same page again.
+ * @param {string|HtmlIndex} page
+ */
+const ix = (page) => (page instanceof HtmlIndex ? page : indexHtml(page));
+const textOf = (page) => (page instanceof HtmlIndex ? page.html : page);
+const finish = (sp, page) => (sp.edits.length ? sp.apply() : page);
 const MISSING = 'data-cms-missing';
 
 const TEXTS = {
@@ -106,8 +115,13 @@ export function cartHref(ctx) {
  * `{hide: true}` and `{show: false}` to keep a hidden element hidden.
  */
 function runSlots(html, resolve, { skip } = {}) {
-  const index = indexHtml(html);
+  const index = ix(html);
   const sp = new Splicer(index);
+  planSlots(sp, index, resolve, skip);
+  return finish(sp, html);
+}
+
+function planSlots(sp, index, resolve, skip) {
   for (const el of index.elements) {
     const slot = el.attribs[SLOT];
     if (!slot) continue;
@@ -115,7 +129,6 @@ function runSlots(html, resolve, { skip } = {}) {
     const action = resolve(slot, el, index);
     if (action) applyAction(sp, el, index, action);
   }
-  return sp.apply();
 }
 
 function backgroundUrl(url) {
@@ -137,6 +150,9 @@ function applyAction(sp, el, index, action) {
     const url = safeUrl(action.src, { schemes: ['http', 'https'] });
     if (!url) return applyAction(sp, el, index, { hide: true });
     if (el.tag === 'img') {
+      // A <source> in the same <picture> would win over the img and keep showing the template's picture.
+      const picture = index.parentOf(el);
+      if (picture?.tag === 'picture') for (const child of index.childrenOf(picture)) if (child.tag === 'source') sp.remove(child);
       sp.setAttr(el, 'src', url);
       if ('srcset' in el.attribs) sp.setAttr(el, 'srcset', null);
       if (action.alt != null) sp.setAttr(el, 'alt', action.alt);
@@ -339,7 +355,7 @@ function postItemActions(post, ctx) {
 // The førpris rule: a card without a real førpris keeps no compare-at price
 
 const WAS_LABEL = '(?:før(?:pris)?|was|opprinnelig(?:\\s+pris)?|ordinær(?:\\s+pris)?|ordinar(?:\\s+pris)?|tidligere(?:\\s+pris)?|normalpris)';
-const AMOUNT = '(?:kr\\.?\\s*)?-?\\d[\\d\\s.,]*(?:,-|:-|\\s*kr\\.?|\\s*nok|\\s*,-)?';
+const AMOUNT = '(?:(?:kr\\.?|[$€£])\\s*)?-?\\d[\\d\\s.,]*(?:,-|:-|\\s*kr\\.?|\\s*nok|\\s*,-)?';
 const WAS_PRICE = new RegExp(`^${WAS_LABEL}\\s*:?\\s*${AMOUNT}$`, 'i');
 const PRICE_ONLY = new RegExp(`^(?:[$€£]\\s*)?${AMOUNT}(?:\\s*[$€£])?$`, 'i');
 const WAS_LABEL_ONLY = new RegExp(`^(?:${WAS_LABEL}|\\s|:)*$`, 'i');
@@ -366,9 +382,34 @@ function isStrikeLike(el, index) {
  * @param {string} html the card (or the page, for a product page)
  * @param {{valid: boolean, skipCards?: boolean}} options
  */
-function cleanComparePrice(html, { valid, skipCards = false }) {
-  const index = indexHtml(html);
+const PRICE_SLOTS = new Set(['product.price', 'product.comparePrice']);
+/** Largest block that still counts as "the price area" of a product page, in elements. */
+const PRICE_BLOCK_MAX = 40;
+
+/**
+ * On a whole page, a static struck price belongs to the product only when it sits in the small block that also holds
+ * the product's price slot; a promo in the footer or a banner is the template's own content and stays.
+ */
+function priceBlockTest(index) {
+  const holders = new Set();
+  for (const slot of index.elements) {
+    if (!PRICE_SLOTS.has(slot.attribs[SLOT])) continue;
+    for (let at = index.parentOf(slot); at && !holders.has(at.i); at = index.parentOf(at)) holders.add(at.i);
+  }
+  return (el) => {
+    const block = index.closest(el, (a) => a.i !== el.i && holders.has(a.i));
+    return !!block && block.tag !== 'body' && block.tag !== 'html' && index.descendants(block).length <= PRICE_BLOCK_MAX;
+  };
+}
+
+function cleanComparePrice(html, options) {
+  const index = ix(html);
   const sp = new Splicer(index);
+  return planCleanComparePrice(sp, index, options) ? sp.apply() : html;
+}
+
+/** The edits of cleanComparePrice, planned on a splicer the caller owns. True when it planned any. */
+function planCleanComparePrice(sp, index, { valid, skipCards = false }) {
   let changed = false;
   const remove = (el) => {
     sp.remove(el);
@@ -376,7 +417,8 @@ function cleanComparePrice(html, { valid, skipCards = false }) {
   };
   // A slot that is a card itself (a listing item, a group, a related list) holds the card's other content.
   const inLeafSlot = (el) => !!index.closest(el, (a) => !!a.attribs[SLOT] && !CARD_SLOTS.has(a.attribs[SLOT]));
-  const staticStrike = index.elements.filter((el) => !inLeafSlot(el) && (!skipCards || !insideCard(el, index)) && isStrikeLike(el, index));
+  const inPriceBlock = skipCards ? priceBlockTest(index) : null;
+  const staticStrike = index.elements.filter((el) => !inLeafSlot(el) && (!skipCards || !insideCard(el, index)) && isStrikeLike(el, index) && (!inPriceBlock || inPriceBlock(el)));
   // Leaf-most only: a wrapper that merely holds a struck price is reached through its child.
   for (const el of staticStrike) if (!staticStrike.some((other) => other !== el && index.within(other, el))) remove(el);
   if (!valid) {
@@ -387,11 +429,20 @@ function cleanComparePrice(html, { valid, skipCards = false }) {
       if (wrapper && wrapper.tag !== 'body' && !wrapper.attribs[SLOT]) {
         const own = index.slice(wrapper.innerStart, slot.openStart) + index.slice(slot.end, wrapper.innerEnd);
         const siblings = index.childrenOf(wrapper);
-        if (siblings.length === 1 && WAS_LABEL_ONLY.test(own.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').trim()) && own.trim() !== '') remove(wrapper);
+        if (siblings.length === 1 && WAS_LABEL_ONLY.test(own.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').trim()) && own.trim() !== '') {
+          remove(wrapper);
+          continue;
+        }
+        // A label in an element of its own right before the slot ('<small>Før</small> <s slot>').
+        const before = siblings.filter((sibling) => sibling.end <= slot.openStart).pop();
+        if (before && !hasSlot(before, index) && index.slice(before.end, slot.openStart).trim() === '') {
+          const text = index.textOf(before);
+          if (text && WAS_LABEL_ONLY.test(text)) remove(before);
+        }
       }
     }
   }
-  return changed ? sp.apply() : html;
+  return changed;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -566,6 +617,7 @@ function fillGroup(groupHtml, group, kind, ctx, categories) {
   const index = indexHtml(named);
   const sp = new Splicer(index);
   planItems(sp, index, null, group.items, kind, ctx, categories);
+  planExtras(sp, index, null, group.items.length);
   return sp.apply();
 }
 
@@ -577,7 +629,7 @@ function fillGroup(groupHtml, group, kind, ctx, categories) {
  * @param {{products?: object[], posts?: object[], categories?: object[], ctx: object, source?: 'catalog'|'posts'}} data
  */
 export function fillListings(html, { products = [], posts = [], categories = [], ctx, source = '' }) {
-  const index = indexHtml(html);
+  const index = ix(html);
   const roots = index.findAll((el) => 'data-cms-listing' in el.attribs).filter((el) => !index.closest(index.parentOf(el), (a) => 'data-cms-listing' in a.attribs));
   const sp = new Splicer(index);
   let hasProducts = false;
@@ -590,7 +642,7 @@ export function fillListings(html, { products = [], posts = [], categories = [],
     const kind = (query.source || source) === 'posts' ? 'post' : 'product';
     if (kind === 'product') hasProducts = true;
     const all = kind === 'post' ? posts : products;
-    const items = selectItems(all, query, { kind, categories, categoryId: scope ? '' : ctx.categoryId });
+    const items = selectItems(all, query, { kind, categories, categoryId: query.ids.length ? '' : ctx.categoryId });
     const groupTemplates = index.findAll((el) => el.attribs[SLOT] === 'listing.group', scope || undefined);
     if (groupTemplates.length && kind === 'product' && query.group !== 'none') {
       const groups = groupItems(items, categories);
@@ -608,7 +660,7 @@ export function fillListings(html, { products = [], posts = [], categories = [],
     const used = new Set(products.map((product) => String(product.categoryId)));
     planFilters(sp, index, null, categories.filter((category) => used.has(String(category.id))), ctx);
   }
-  return sp.apply();
+  return finish(sp, html);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -619,7 +671,7 @@ export function fillListings(html, { products = [], posts = [], categories = [],
  * or left as it is when it carries `data-cms-missing="keep"`.
  */
 export function fillPinnedItems(html, { products = [], categories = [], ctx }) {
-  const index = indexHtml(html);
+  const index = ix(html);
   const pinned = index.findAll((el) => /^product:[\w-]+$/.test(el.attribs['data-cms-item'] || ''));
   if (!pinned.length) return html;
   const sp = new Splicer(index);
@@ -636,7 +688,7 @@ export function fillPinnedItems(html, { products = [], categories = [], ctx }) {
     const item = productItemActions(product, ctx, categories);
     sp.replace(el, fillCard(index.slice(el.openStart, el.end), { map: { ...full.map, ...item.map }, href: item.href, compareValid: full.compareValid }));
   }
-  return sp.apply();
+  return finish(sp, html);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -644,7 +696,7 @@ export function fillPinnedItems(html, { products = [], categories = [], ctx }) {
 
 /** Show or hide `data-cms-when` elements for the catalog type, shop mode and features of this request. */
 export function applyWhen(html, ctx, { catalogType = '' } = {}) {
-  const index = indexHtml(html);
+  const index = ix(html);
   const whens = index.findAll((el) => 'data-cms-when' in el.attribs);
   if (!whens.length) return html;
   const active = new Set(['all', catalogType || ctx.catalogType || 'normal']);
@@ -659,7 +711,7 @@ export function applyWhen(html, ctx, { catalogType = '' } = {}) {
     if (show && 'hidden' in el.attribs) sp.setAttr(el, 'hidden', null);
     if (!show && !('hidden' in el.attribs)) sp.setAttr(el, 'hidden', true);
   }
-  return sp.apply();
+  return finish(sp, html);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -667,15 +719,19 @@ export function applyWhen(html, ctx, { catalogType = '' } = {}) {
 
 /** `cart.count`, `cart.link`, `cart.total` and `cart.crossSell`. */
 export function fillCart(html, { ctx }) {
+  return runSlots(html, cartResolver(ctx));
+}
+
+function cartResolver(ctx) {
   const count = Math.max(0, Math.floor(Number(ctx.cart?.count) || 0));
   const total = ctx.cart?.total;
-  return runSlots(html, (slot) => {
+  return (slot) => {
     if (slot === 'cart.count') return count > 0 ? { text: String(count) } : { text: '0', hidden: true };
     if (slot === 'cart.link') return { href: cartHref(ctx) };
     if (slot === 'cart.total') return total == null ? hideAction : { text: money(ctx, total) };
     if (slot === 'cart.crossSell') return ctx.fragments.crossSell ? { html: ctx.fragments.crossSell } : hideAction;
     return undefined;
-  });
+  };
 }
 
 /** Products related to `product`: the ids it names, else up to `limit` others of its category. */
@@ -692,7 +748,7 @@ export function relatedProducts(product, products, { limit = 4, ids = null } = {
 
 /** The `product.related` slot: a ready-made fragment, else the cards of its own `listing.item` template. */
 export function fillRelated(html, { product, products = [], categories = [], ctx }) {
-  const index = indexHtml(html);
+  const index = ix(html);
   const slots = index.findAll((el) => el.attribs[SLOT] === 'product.related');
   if (!slots.length) return html;
   const sp = new Splicer(index);
@@ -709,19 +765,37 @@ export function fillRelated(html, { product, products = [], categories = [], ctx
       sp.setInner(slot, '');
     }
   }
-  return sp.apply();
+  return finish(sp, html);
 }
 
-function fillPageTitle(html, ctx) {
-  if (!ctx.pageTitle) return html;
-  return runSlots(html, (slot) => (slot === 'page.title' ? { text: ctx.pageTitle } : undefined));
+function titleResolver(ctx) {
+  return (slot) => (slot === 'page.title' && ctx.pageTitle ? { text: ctx.pageTitle } : undefined);
+}
+
+/**
+ * The last stage of every page fill, in one parse and one splice: the entity's own slots (outside cards), the compare-at
+ * rule, the cart slots, the page title and the `data-cms-ssr` mark.
+ * @param {string|HtmlIndex} page
+ * @param {{ctx: object, map?: object, compare?: {valid: boolean}}} options
+ * @returns {string}
+ */
+function finishPage(page, { ctx, map = null, compare = null }) {
+  const index = ix(page);
+  const sp = new Splicer(index);
+  const cart = cartResolver(ctx);
+  const title = titleResolver(ctx);
+  planSlots(sp, index, (slot, el) => cart(slot) || title(slot) || (map && !insideCard(el, index) ? map[slot] : undefined));
+  if (compare) planCleanComparePrice(sp, index, { valid: compare.valid, skipCards: true });
+  const root = index.find((el) => el.tag === 'html');
+  if (root) sp.setAttr(root, 'data-cms-ssr', '1');
+  return sp.edits.length ? sp.apply() : textOf(page);
 }
 
 /** `<html data-cms-ssr="1">`, so the browser runtime knows the page is filled. */
 export function markSsr(html) {
-  const index = indexHtml(html);
+  const index = ix(html);
   const root = index.find((el) => el.tag === 'html');
-  if (!root || root.attribs['data-cms-ssr'] === '1') return html;
+  if (!root || root.attribs['data-cms-ssr'] === '1') return textOf(html);
   const sp = new Splicer(index);
   sp.setAttr(root, 'data-cms-ssr', '1');
   return sp.apply();
@@ -738,28 +812,21 @@ export function markSsr(html) {
 export function fillProduct(html, { product, products = [], categories = [], ctx }) {
   if (!product) return { notFound: true };
   const { map, compareValid } = productActions(product, ctx, categories);
-  let out = applyWhen(html, ctx, { catalogType: product.productType || ctx.catalogType });
+  let out = applyWhen(compileHtml(html), ctx, { catalogType: product.productType || ctx.catalogType });
   out = fillPinnedItems(out, { products, categories, ctx });
   out = fillRelated(out, { product, products, categories, ctx });
   out = fillListings(out, { products, categories, ctx });
-  out = runSlots(out, (slot) => map[slot], { skip: insideCard });
-  out = cleanComparePrice(out, { valid: compareValid, skipCards: true });
-  out = fillCart(out, { ctx });
-  out = fillPageTitle(out, ctx);
-  return { html: markSsr(out) };
+  return { html: finishPage(out, { ctx, map, compare: { valid: compareValid } }) };
 }
 
 /** A blog post page. Returns `{notFound: true}` for an unknown post. */
 export function fillPost(html, { post, posts = [], products = [], categories = [], ctx }) {
   if (!post) return { notFound: true };
   const map = postActions(post, ctx);
-  let out = applyWhen(html, ctx);
+  let out = applyWhen(compileHtml(html), ctx);
   out = fillPinnedItems(out, { products, categories, ctx });
   out = fillListings(out, { products, posts, categories, ctx });
-  out = runSlots(out, (slot) => map[slot], { skip: insideCard });
-  out = fillCart(out, { ctx });
-  out = fillPageTitle(out, ctx);
-  return { html: markSsr(out) };
+  return { html: finishPage(out, { ctx, map }) };
 }
 
 /**
@@ -768,10 +835,8 @@ export function fillPost(html, { post, posts = [], products = [], categories = [
  */
 export function fillPage(html, { kind = '', products = [], posts = [], categories = [], ctx }) {
   const source = kind === 'blog-index' ? 'posts' : kind === 'product-index' || kind === 'product-category' ? 'catalog' : '';
-  let out = applyWhen(html, ctx);
+  let out = applyWhen(compileHtml(html), ctx);
   out = fillPinnedItems(out, { products, categories, ctx });
   out = fillListings(out, { products, posts, categories, ctx, source });
-  out = fillCart(out, { ctx });
-  out = fillPageTitle(out, ctx);
-  return { html: markSsr(out) };
+  return { html: finishPage(out, { ctx }) };
 }
