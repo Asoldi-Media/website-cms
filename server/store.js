@@ -2,7 +2,7 @@
 import { readFileSync, existsSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import bcrypt from 'bcryptjs';
-import { assignHandles, nextHandle, normalizeCategory, normalizeProduct, pruneProductRefs, slugifyHandle, upgradeLegacyProduct } from './catalog.js';
+import { assignHandles, nextHandle, normalizeCategory, normalizePrice, normalizeProduct, pruneProductRefs, slugifyHandle, upgradeLegacyProduct } from './catalog.js';
 import { normalizeOrder, normalizeSettings } from './orders.js';
 import { filterLeads, normalizeLead, normalizeList, slugifyListName } from './leads.js';
 import { normalizePost, publishDuePost, slugify as slugifyPost } from './blog.js';
@@ -415,6 +415,12 @@ export function createStore(dataPath) {
                     images.push({ url, alt: '' });
                 merged.images = images;
                 merged.imageUrl = url;
+            }
+            // A new price without a label (an admin form or the site editor that knows only `price`) must show:
+            // the old label would hide it.
+            if (Object.prototype.hasOwnProperty.call(body, 'price') && !Object.prototype.hasOwnProperty.call(body, 'priceLabel') &&
+                current.priceLabel && normalizePrice(body.price) !== current.price) {
+                merged.priceLabel = '';
             }
             if (Object.prototype.hasOwnProperty.call(body, 'categoryId') && !Object.prototype.hasOwnProperty.call(body, 'categoryIds')) {
                 const categoryId = String(body.categoryId || '');

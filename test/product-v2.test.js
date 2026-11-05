@@ -196,6 +196,21 @@ test('legacy image and category writes keep the mirror, and a deleted category l
   }
 });
 
+test('a price label stays while the price stays, and goes when a save changes only the price', () => {
+  const { dir, store } = tempStore();
+  try {
+    const created = store.createProduct({ name: 'Plan', productType: 'tiers', price: 1499, priceLabel: '1499,-/mnd', plan: { interval: 'month', ctaMode: 'contact' } });
+    const id = created.product.id;
+    assert.equal(store.updateProduct(id, { price: '1499', name: 'Plan' }).product.priceLabel, '1499,-/mnd');
+    assert.equal(store.updateProduct(id, { price: 1599, priceLabel: '1599,-/mnd' }).product.priceLabel, '1599,-/mnd');
+    const priced = store.updateProduct(id, { price: 1699 }).product;
+    assert.equal(priced.priceLabel, '');
+    assert.equal(priced.price, 1699);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('dangling related ids are dropped on read, and a draft or a coming-soon product is not buyable', () => {
   const products = assignHandles([
     normalizeProduct({ id: 'a', name: 'A', price: 10, relatedIds: ['a', 'missing', 'b'], upsellIds: ['gone'] }),

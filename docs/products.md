@@ -50,7 +50,7 @@ New products are `active` unless the save says `draft`. The public catalog and `
 
 ## Price label and plans
 
-A tier whose price was display text is stored as a number, the original text in `priceLabel`, and a plan whose call to action is contact. `1499,-/mnd` becomes price `1499`, label `1499,-/mnd`, interval `month`. Text with no number becomes price `0` and an empty interval. Product pages and listing cards show `priceLabel` whenever it is set (in the browser runtime and when the server fills the page), so the visitor still reads the original text. A contact plan has no purchasable price: it cannot be put in the cart, and the shop's own product page keeps asking the visitor to get in touch.
+A tier whose price was display text is stored as a number, the original text in `priceLabel`, and a plan whose call to action is contact. `1499,-/mnd` becomes price `1499`, label `1499,-/mnd`, interval `month`. Text with no number becomes price `0` and an empty interval. Product pages and listing cards show `priceLabel` whenever it is set (in the browser runtime and when the server fills the page), so the visitor still reads the original text. A contact plan has no purchasable price: it cannot be put in the cart, and the shop's own product page keeps asking the visitor to get in touch. A save that changes the price without sending a label (the current admin form or the site editor) clears the label, so the new price shows.
 
 ## Startup migration
 
