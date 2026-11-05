@@ -56,8 +56,8 @@ Not personal data: the visit tracker keeps a daily visitor hash, device class an
 block log keeps routes and keys; settings hold the business's own contact details.
 
 The `privacy.retention` job (daily at 04:10 Oslo time) runs each store's own rule. In this version
-finished checkouts and promotion archives are removed automatically; leads, the form inbox and customers stay until
-the owner removes them, because removing a business's records on its behalf needs its decision.
+only finished checkouts, closed email steps and promotion archives are removed automatically; contacts, leads, the form inbox and other customers stay
+until the owner removes them, because removing a business's records on its behalf needs its decision.
 
 ## The customer record
 
