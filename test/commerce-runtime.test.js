@@ -1,6 +1,6 @@
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
@@ -10,6 +10,8 @@ import { CMS_COMMANDS } from '../server/capabilities.js';
 import { COMMERCE_RUNTIME_TAG, COMMAND_HANDLERS, LEGACY_COMMERCE_ROUTES, commandFallback, commerceRoutes, commerceRuntimeScript, commerceStrings } from '../server/commerce-runtime.js';
 import { injectSiteRuntimes } from '../server/site-hydrator.js';
 import createCmsRoutes from '../server/routes.js';
+import { analyticsTrackerScript } from '../server/analytics-tracker.js';
+import { ROUTE_FEATURES, featureBlocksPath } from '../server/feature-routes.js';
 
 const REGISTRY = JSON.parse(readFileSync(new URL('./fixtures/contract-v2-requests.json', import.meta.url), 'utf8')).rows;
 const ROUTES = {
@@ -48,7 +50,7 @@ function listeners(registry, node, type, capture) {
 }
 
 /** linkedom ignores capture, so record listeners and dispatch the path ourselves. */
-function openPage(html, { routes = ROUTES, language = 'nb', fetchImpl, storage, cmsRoutes, script } = {}) {
+function openPage(html, { routes = ROUTES, language = 'nb', fetchImpl, storage, cmsRoutes, script, extra } = {}) {
   const { document } = parseHTML(`<html><body>${html}</body></html>`);
   const registry = new WeakMap();
   const focusLog = [];
@@ -67,9 +69,18 @@ function openPage(html, { routes = ROUTES, language = 'nb', fetchImpl, storage, 
         const capture = options === true || !!(options && options.capture);
         registry.set(this, (registry.get(this) || []).filter((entry) => !(entry.type === type && entry.listener === listener && entry.capture === capture)));
       };
+      const previousDispatch = Object.prototype.hasOwnProperty.call(cursor, 'dispatchEvent') ? cursor.dispatchEvent : undefined;
+      cursor.dispatchEvent = function dispatchEvent(event) {
+        const sent = fire(this, event.type, event);
+        return !sent.defaultPrevented;
+      };
       restore.push(() => {
         cursor.addEventListener = add;
         cursor.removeEventListener = remove;
+        if (previousDispatch)
+          cursor.dispatchEvent = previousDispatch;
+        else
+          delete cursor.dispatchEvent;
       });
       break;
     }
@@ -104,12 +115,34 @@ function openPage(html, { routes = ROUTES, language = 'nb', fetchImpl, storage, 
       remember(registry, window, type, listener, options);
     },
     removeEventListener() {},
+    dispatchEvent(event) {
+      return !fire(window, event.type, event).defaultPrevented;
+    },
+    CustomEvent: class CustomEvent {
+      constructor(type, init = {}) {
+        this.type = type;
+        this.bubbles = !!(init && init.bubbles);
+        this.detail = init && init.detail;
+      }
+    },
   };
   window.window = window;
+  const previousDocumentDispatch = Object.prototype.hasOwnProperty.call(document, 'dispatchEvent') ? document.dispatchEvent : undefined;
+  document.dispatchEvent = function dispatchEvent(event) {
+    return !fire(document, event.type, event).defaultPrevented;
+  };
+  restore.push(() => {
+    if (previousDocumentDispatch)
+      document.dispatchEvent = previousDocumentDispatch;
+    else
+      delete document.dispatchEvent;
+  });
   if (cmsRoutes)
     window.__CMS__ = { routes: cmsRoutes };
   const source = script || commerceRuntimeScript({ routes, language });
   new Function('window', 'document', source)(window, document);
+  if (extra)
+    extra(window, document);
   function fire(target, type, init = {}) {
     const chain = [];
     let node = target;
@@ -128,7 +161,7 @@ function openPage(html, { routes = ROUTES, language = 'nb', fetchImpl, storage, 
       currentTarget: null,
       bubbles: init.bubbles !== false,
       defaultPrevented: false,
-      detail: init.detail == null ? 1 : init.detail,
+      detail: type === 'click' && (init.detail == null) ? 1 : init.detail,
       button: init.button == null ? 0 : init.button,
       ctrlKey: !!init.ctrlKey,
       metaKey: !!init.metaKey,
@@ -179,6 +212,44 @@ function openPage(html, { routes = ROUTES, language = 'nb', fetchImpl, storage, 
 
 function flush() {
   return new Promise((resolve) => setImmediate(resolve));
+}
+
+function runCollect(win, document, posts) {
+  const source = analyticsTrackerScript({ ctaPath: '/handlekurv' });
+  const fetch = (url, opts) => {
+    posts.push({ url: String(url), body: opts && opts.body });
+    return Promise.resolve({ ok: true });
+  };
+  const location = {
+    origin: 'http://site.invalid',
+    href: 'http://site.invalid/',
+    host: 'site.invalid',
+    pathname: '/',
+    search: '',
+  };
+  new Function('window', 'document', 'fetch', 'localStorage', 'location', 'navigator', 'setInterval', 'crypto', 'URL', source)(
+    win,
+    document,
+    fetch,
+    memoryStorage(),
+    location,
+    { userAgent: 'test' },
+    () => 0,
+    { getRandomValues(buf) { return buf; } },
+    URL,
+  );
+}
+
+function eventsOf(posts, type) {
+  const events = [];
+  for (const post of posts) {
+    const body = JSON.parse(post.body || '{}');
+    for (const event of body.events || []) {
+      if (event.type === type)
+        events.push(event);
+    }
+  }
+  return events;
 }
 
 function catalogOf(products) {
@@ -462,6 +533,60 @@ describe('commerce runtime in the browser', { concurrency: false }, () => {
     }
   });
 
+  test('a command click still reaches the site analytics', async () => {
+    const posts = [];
+    const page = openPage('<button id="add" data-cms-command="cart.add" data-cms-product="p1">Legg i handlekurv</button><a id="cart" data-cms-command="cart.open" href="/handlekurv">Handlekurv</a><button id="plain">Legg i handlekurv</button>', {
+      extra(win, document) {
+        runCollect(win, document, posts);
+      },
+    });
+    try {
+      const order = [];
+      const button = page.document.getElementById('add');
+      button.addEventListener('click', () => order.push('vendor'));
+      page.fire(button, 'click', { detail: 1, button: 0 });
+      await flush();
+      assert.deepEqual(order, []);
+      assert.equal(eventsOf(posts, 'add_to_cart').length, 1);
+      page.fire(page.document.getElementById('cart'), 'click', { detail: 1, button: 0 });
+      await flush();
+      assert.deepEqual(eventsOf(posts, 'cta').map((event) => event.href), ['/handlekurv']);
+      const modified = page.fire(page.document.getElementById('cart'), 'click', { detail: 1, button: 0, ctrlKey: true });
+      await flush();
+      assert.equal(modified.defaultPrevented, false);
+      assert.deepEqual(eventsOf(posts, 'cta').map((event) => event.href), ['/handlekurv', '/handlekurv']);
+      const beforePlain = eventsOf(posts, 'add_to_cart').length;
+      page.fire(page.document.getElementById('plain'), 'click', { detail: 1, button: 0 });
+      await flush();
+      assert.equal(eventsOf(posts, 'add_to_cart').length, beforePlain + 1);
+    }
+    finally {
+      page.close();
+    }
+  });
+
+  test('without the command event the analytics script records no add to cart', async () => {
+    const source = commerceRuntimeScript({ routes: ROUTES, language: 'nb' });
+    const silent = source.replace('announce(el, command);', '');
+    assert.notEqual(silent, source);
+    const posts = [];
+    const page = openPage('<button id="add" data-cms-command="cart.add" data-cms-product="p1">Legg i handlekurv</button>', {
+      script: silent,
+      extra(win, document) {
+        runCollect(win, document, posts);
+      },
+    });
+    try {
+      page.fire(page.document.getElementById('add'), 'click', { detail: 1, button: 0 });
+      await flush();
+      assert.equal(eventsOf(posts, 'add_to_cart').length, 0);
+      assert.equal(eventsOf(posts, 'pageview').length, 1);
+    }
+    finally {
+      page.close();
+    }
+  });
+
   test('window.__CMS__.routes replaces the embedded routes', () => {
     const page = openPage('<a id="cart" data-cms-command="cart.open" href="/old">Cart</a>', {
       cmsRoutes: { ...ROUTES, cart: '/bag' },
@@ -571,7 +696,7 @@ async function withCms(seed, fn) {
     const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
   });
   try {
-    await fn(`http://127.0.0.1:${server.address().port}`);
+    await fn(`http://127.0.0.1:${server.address().port}`, data);
   }
   finally {
     router.cms.scheduler.stop();
@@ -580,6 +705,29 @@ async function withCms(seed, fn) {
     rmSync(publicDir, { recursive: true, force: true });
   }
 }
+
+test('the commerce runtime is a core route and is not recorded as a shop block', async () => {
+  assert.equal(ROUTE_FEATURES['GET /commerce-runtime.js'], 'core');
+  await withCms(V2, async (origin, data) => {
+    const runtime = await get(`${origin}/api/cms/commerce-runtime.js`);
+    assert.equal(runtime.status, 200);
+    const file = featureBlocksPath(data);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const afterRuntime = existsSync(file) ? readFileSync(file, 'utf8') : '';
+    assert.equal(afterRuntime.includes('GET /commerce-runtime.js'), false);
+    await get(`${origin}/api/cms/catalog`);
+    const started = Date.now();
+    let text = afterRuntime;
+    while (Date.now() - started < 2000) {
+      text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+      if (text.includes('GET /catalog'))
+        break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.match(text, /GET \/catalog/);
+    assert.equal(text.includes('GET /commerce-runtime.js'), false);
+  });
+});
 
 test('GET /commerce-runtime.js is cached and carries the site cart route', async () => {
   await withCms(V2, async (origin) => {

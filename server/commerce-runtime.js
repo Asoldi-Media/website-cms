@@ -323,12 +323,20 @@ function navigate(el, command){
   if (!target) target = el.getAttribute('href') || '';
   go(target);
 }
+function announce(el, command){
+  try {
+    var CE = window.CustomEvent;
+    if (typeof CE !== 'function' || !el.dispatchEvent) return;
+    el.dispatchEvent(new CE('cms:command', { bubbles: true, cancelable: false, detail: { command: command } }));
+  } catch (err) {}
+}
 function onClick(e){
   var el = e.target && e.target.closest && e.target.closest('[data-cms-command]');
   if (!el) return;
   var command = el.getAttribute('data-cms-command') || '';
   if (!COMMANDS[command]) return;
   if (String(el.tagName).toUpperCase() === 'FORM') return;
+  announce(el, command);
   e.stopImmediatePropagation();
   var href = el.getAttribute('href');
   var modified = !!(e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || (typeof e.button === 'number' && e.button !== 0));

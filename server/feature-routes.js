@@ -68,7 +68,7 @@ export const ROUTE_FEATURES = Object.freeze({
     'GET /forms-runtime.js': 'forms',
     'GET /site-hydrator.js': 'core',
     'GET /content-runtime.js': 'content',
-    'GET /commerce-runtime.js': 'shop',
+    'GET /commerce-runtime.js': 'core',
     'GET /site-editor-runtime.js': 'site.editor',
     'GET /site-edits/public': 'core',
     'GET /site-edits': 'site.editor',
