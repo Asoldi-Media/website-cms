@@ -29,7 +29,9 @@ A version 2 `cms.site.json` can name the paths for products, the blog, the cart,
 
 ## resolveRoutes
 
-`resolveRoutes(seed)` returns null when the seed is older than version 2 or has no `routes` object. Otherwise it starts from the language defaults and copies each route key whose value is a safe path. A safe path starts with `/`, is at most 200 characters, and has no query, hash, whitespace, `..`, or a first segment of `api` or `admin`. Aliases are kept when the path is safe and the value is a route key. The seed is not changed.
+`resolveRoutes(seed)` returns null when the seed is older than version 2 or has no `routes` object. Otherwise it starts from the language defaults and copies each route key whose value is a safe path. A safe path starts with `/` and has no query, hash, whitespace, `..`, or a first segment of `api` or `admin`. A route key is at most 200 characters. An alias path is at most 300 characters, the same limit the seed reader uses. The value of an alias must be a route key. The seed is not changed.
+
+After the copy, `resolveRoutes` applies the same page-collision rule as `computeSiteRoutes`, using `seed.pages` when that value is an array. A route that would claim a page of another kind is removed, or replaced by the language default when that default claims no such page. A seed with no pages array resolves as before. The collisions themselves are not returned.
 
 ## computeSiteRoutes
 
@@ -40,8 +42,8 @@ A version 2 `cms.site.json` can name the paths for products, the blog, the cart,
 3. The first `product-page`, `blog-post` or `product-category` page sets `product`, `blogPost` or `productCategory` to the parent of that page's path plus `/:slug`. A detail page directly under `/` is not used (`root-detail`).
 4. For `cart`, `checkout`, `orderConfirmation`, `account` and `booking`: `bind` keeps `funnel[key].route` (or the first page of that kind when the funnel has no route). `synthesize` keeps the language default and, when a page of that kind has a different path, stores `aliases[page.route] = key`. `keep`, or no funnel entry, keeps the default.
 5. A path that fails the safe-path rule is not used (`reserved`). The default stays.
-6. A page whose path would match a key, but whose kind is not that key's kind, is a `page` collision. The key is removed. The page is left as it is. Kinds are: productIndex `product-index` and `menu`; product `product-page`; productCategory `product-category`; blogIndex `blog-index`; blogPost `blog-post`; cart `cart`; checkout `checkout`; orderConfirmation `order-confirmation`; account `account`; booking `booking`.
-7. An alias whose path is a page of a different kind is dropped the same way.
+6. One rule then settles page collisions, and `resolveRoutes` uses that same rule. For each route key, every page whose kind is not that key's kind and whose path the pattern matches is a `page` collision. When the language default is a different path and matches no such page, the key becomes that default. Otherwise the key is removed. If the default also matches pages of another kind, those are `page` collisions too. The page is left as it is. Kinds are: productIndex `product-index` and `menu`; product `product-page`; productCategory `product-category`; blogIndex `blog-index`; blogPost `blog-post`; cart `cart`; checkout `checkout`; orderConfirmation `order-confirmation`; account `account`; booking `booking`.
+7. An alias is dropped when its path, with one trailing slash removed, is the path of a page of a different kind. `/` stays `/`. Each such page is a `page` collision. A synthesized alias may be 300 characters.
 
 ## matchRoute and buildPath
 
@@ -69,9 +71,9 @@ A redirect whose path equals the request path is not sent.
 
 ## Commerce runtime
 
-`GET /api/cms/commerce-runtime.js` serves a small script. `Cache-Control` is `public, max-age=3600`. The address is `/api/cms/commerce-runtime.js?v=1`. The script is built once per site from `commerceRoutes(seed)` and the site language.
+`GET /api/cms/commerce-runtime.js` serves a small script. The route is `core`, so a site without a shop still receives it. `Cache-Control` is `public, max-age=3600`. The address is `/api/cms/commerce-runtime.js?v=1`. The script is built once per site from `commerceRoutes(seed)` and the site language.
 
-The script listens for clicks in the capture phase (`window.addEventListener('click', onClick, true)`). A click on `[data-cms-command]` whose command is `cart.add`, `cart.open`, `checkout.start`, `account.open` or `booking.open` calls `stopImmediatePropagation`, then `preventDefault`, then runs the command. A `form` is left to submit on its own. A modified click (ctrl, meta, shift, alt, or a button other than 0) on a link with `href` is not cancelled, so open-in-new-tab still works. Nothing is fetched when the script loads.
+The script listens for clicks in the capture phase (`window.addEventListener('click', onClick, true)`). A click on `[data-cms-command]` whose command is `cart.add`, `cart.open`, `checkout.start`, `account.open` or `booking.open` fires a `cms:command` event on that element. The event bubbles, and `detail.command` is the command name. It fires for every intercepted click, including a modified click that is left to the browser. The site analytics script listens for `cms:command` and counts it. `cart.add` counts as `add_to_cart`. The commerce script then calls `stopImmediatePropagation`, then `preventDefault`, then runs the command. A `form` is left to submit on its own. A modified click (ctrl, meta, shift, alt, or a button other than 0) on a link with `href` is not cancelled, so open-in-new-tab still works. Nothing is fetched when the script loads.
 
 The product id is the element's `data-cms-product`, or its `data-cms-item` when that is `product:<id>`, or the same values on the nearest ancestor, or the ancestor's `data-cms-product-id`. The variant is `data-cms-variant` on the element or an ancestor. The quantity is `data-cms-qty` (an integer of at least 1, otherwise 1).
 
