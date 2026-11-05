@@ -75,15 +75,22 @@ export function createShopDb(dataPath) {
     return normalizeShopSettings(read('settings', {}));
   }
 
-  /** Shallow-merge per top-level section so the admin can save one card at a time. */
+  /**
+   * Shallow-merge per top-level section so the admin can save one card at a time. `modules` is not written
+   * any more (the feature registry holds those switches): a patch's `modules` is ignored, and a `modules`
+   * block an earlier version stored stays as it is, because the first-run migration still reads it.
+   */
   function saveSettings(patch = {}) {
     const current = read('settings', {}) || {};
     const next = { ...current };
     for (const [key, value] of Object.entries(patch || {})) {
+      if (key === 'modules') continue;
       next[key] = value && typeof value === 'object' && !Array.isArray(value) && current[key] && typeof current[key] === 'object' ? { ...current[key], ...value } : value;
     }
     const normalized = normalizeShopSettings(next);
-    write('settings', normalized);
+    const { modules: _derived, ...stored } = normalized;
+    if (current.modules && typeof current.modules === 'object' && !Array.isArray(current.modules)) stored.modules = current.modules;
+    write('settings', stored);
     return normalized;
   }
 

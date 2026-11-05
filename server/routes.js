@@ -29,7 +29,7 @@ import { formatMoney } from './shop/money.js';
 import { createSsoVerifier, ssoLandingHtml, SSO_SESSION_MS } from './sso.js';
 import { createHubCredential } from './hub-credential.js';
 import { createEmailTemplateStore, mergeFieldsMeta, shouldSeedAsoldiPresets } from './email-templates.js';
-import { loadSiteSeed } from './site-seed.js';
+import { loadSiteSeed, resolveSiteSeedFile } from './site-seed.js';
 import { hostnameFromHostHeader, isLocalCmsOpenEnvOn, isLocalCmsOpenRequest, isLoopbackOrPrivateHostname, localDevInboxForm, LOCAL_DEV_INBOX_FORM_ID } from './local-open.js';
 import { createMediaLibrary, isAllowedMediaName, listPublicSiteMedia } from './media.js';
 import { createSiteEditsStore } from './site-edits.js';
@@ -56,6 +56,7 @@ import { createFeatureStore, migrateFeatureToggles } from './feature-store.js';
 import { createFeatureBlocks, createFeatureGuard, enforcementMode } from './feature-routes.js';
 import { changedShopSections, createSeedSetupSource, createSettingsSpec, createSiteSettings, registerBuiltInSections, stampOwnerShopEdits } from './settings-spec.js';
 import { registerEmailSection } from './email/settings.js';
+import { createContentTypesStore } from './content-types-store.js';
 import { createEmailEngine } from './email/index.js';
 import { mountEmailRoutes } from './email/routes.js';
 import { createPrivacyRegistry } from './privacy/registry.js';
@@ -440,7 +441,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         onClientEdit: (section) => settingsSpec.stampEdited(section),
         seedSpec: () => seedSetup.current()?.featureSpec || null,
     });
-    registerBuiltInSections(settingsSpec, { shopDb: shop.db, siteSettings: createSiteSettings(resolvedDataPath) });
+    registerBuiltInSections(settingsSpec, { shopDb: shop.db, siteSettings: createSiteSettings(resolvedDataPath), contentTypes: createContentTypesStore({ dataPath: resolvedDataPath, onClientEdit: (section) => settingsSpec.stampEdited(section) }) });
     registerEmailSection(settingsSpec, { dataPath: resolvedDataPath, featureStore, getConfig: () => hubConfig.current() || configFallback() });
     const featureBlocks = createFeatureBlocks({ dataPath: resolvedDataPath, clock });
     const featureGuard = createFeatureGuard({
@@ -606,7 +607,10 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         if (!siteKey || !hubUrl)
             return false;
         try {
-            const body = heartbeatBody(config || (await hubConfig.get({ fresh: true })), req);
+            // A handed-in config that claims the client admin password as applied may be older than the hub's
+            // newest password: the claim is made only on an answer fetched now, which the change hook has just applied.
+            const reported = config && config.adminSynced !== true ? config : await hubConfig.get({ fresh: true });
+            const body = heartbeatBody(reported, req);
             const key = `${hubCredential.enrolledHere() ? 'enrolled' : 'not-enrolled'} ${JSON.stringify(body)}`;
             if (req && key === lastBeat.key && clock() - lastBeat.at < HEARTBEAT_DEDUPE_MS)
                 return false;
@@ -1211,7 +1215,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         siteKey,
         hubUrl,
         // A server.js that mounts the CMS itself does not say where the address came from: read it from env and file.
-        hubSource: hubSource || inferHubSource({ hubUrl }),
+        hubSource: hubSource || inferHubSource({ hubUrl, root: siteSeedInput && typeof siteSeedInput === 'object' ? '' : (typeof siteSeedPath === 'string' && siteSeedPath ? dirname(resolve(siteSeedPath)) : dirname(resolveSiteSeedFile({ siteSeedPath }) || '')) }),
         seed: () => siteSeed,
         // The hash of the bytes this seed was loaded from at start, never of a file changed on disk since.
         seedHash: loadedSiteSeedHash(siteSeed),

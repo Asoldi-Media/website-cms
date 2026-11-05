@@ -131,6 +131,14 @@ export function hubPairStatus(hubRoot, { cmsModule = path.join(REPO, 'server', '
   // Line endings are compared normalized: a Windows checkout has CRLF where the repository has LF.
   else if (readFileSync(moduleFile, 'utf8').replace(/\r\n/g, '\n') !== readFileSync(cmsModule, 'utf8').replace(/\r\n/g, '\n')) problems.push('hub lib/cms-features.js differs from server/features.js: run the hub sync script');
   else evidence.push('hub lib/cms-features.js matches server/features.js');
+  // The settings validator is copied byte for byte too: a stale one would refuse sections this CMS sends (privacy, new owners).
+  const schemaFile = path.join(hubRoot, 'lib', 'cms-spec-schema.js');
+  const cmsSchema = path.join(path.dirname(cmsModule), 'cms-spec-schema.js');
+  if (existsSync(cmsSchema)) {
+    if (!existsSync(schemaFile)) problems.push(`${schemaFile} does not exist yet (hub sync)`);
+    else if (readFileSync(schemaFile, 'utf8').replace(/\r\n/g, '\n') !== readFileSync(cmsSchema, 'utf8').replace(/\r\n/g, '\n')) problems.push('hub lib/cms-spec-schema.js differs from server/cms-spec-schema.js: run the hub sync script');
+    else evidence.push('hub lib/cms-spec-schema.js matches server/cms-spec-schema.js');
+  }
   if (existsSync(treeFile)) {
     try {
       createFeatureRegistry(JSON.parse(readFileSync(treeFile, 'utf8')));

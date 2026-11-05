@@ -550,3 +550,66 @@ test('hub config: peek() never waits; it loads the saved answer, else gives null
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('createHubConfig: 200, one 404, eight days of 503 and a restart keep the saved answer; the next actual 404 drops it', async () => {
+  const root = tempData();
+  const clock = { now: Date.parse('2026-11-01T10:00:00Z') };
+  let mode = 'ok';
+  const fetchImpl = async () => (mode === 'ok'
+    ? new Response(JSON.stringify({ name: 'Shop', features: { users: true, ecommerce: true } }), { status: 200 })
+    : new Response('{}', { status: mode === '404' ? 404 : 503 }));
+  const make = () => createHubConfig({ hubUrl: 'http://hub.test', siteKey: SITE_KEY, dataPath: root, fetchImpl, fallback, clock: () => clock.now, log: { warn() {} } });
+  const DAY = 24 * HOUR;
+  try {
+    let cfg = make();
+    assert.equal((await cfg.get()).features.ecommerce, true);
+    mode = '404';
+    clock.now += 2 * MINUTE;
+    await cfg.get({ fresh: true });
+    mode = '503';
+    for (let day = 0; day < 8; day += 1) {
+      clock.now += DAY;
+      assert.equal((await cfg.get({ fresh: true })).features.ecommerce, true, `kept on day ${day + 1} of 503`);
+    }
+    cfg = make(); // the restart during the outage
+    assert.ok(cfg.peek(), 'the saved answer is loaded after the restart');
+    assert.equal((await cfg.get()).features.ecommerce, true, 'and served');
+    assert.equal((await cfg.get({ fresh: true })).features.ecommerce, true, 'a 503 after the restart still keeps it');
+    assert.ok(existsSync(hubConfigPath(root)));
+    mode = '404';
+    clock.now += 2 * MINUTE;
+    assert.equal((await cfg.get({ fresh: true })).fallback, true, 'an actual 404 after the 7 days drops it');
+    assert.equal(existsSync(hubConfigPath(root)), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('hub config: a heartbeat handed an older answer never claims a newer client admin password as applied', async () => {
+  const bcrypt = (await import('bcryptjs')).default;
+  const hub = await adminHub();
+  const root = tempData();
+  const clock = { now: Date.parse('2026-11-01T10:00:00Z') };
+  const cms = await bootWithClock({ dataPath: root, hubUrl: hub.url, clock, options: { bootDelayMs: 3_600_000 } });
+  try {
+    await cms.router.cms.scheduler.tick();
+    hub.state.pending = { username: 'eier', passwordHash: bcrypt.hashSync('forste-kode-123', 4) };
+    await fetch(`${cms.base}/config`);
+    await waitFor(() => hub.state.pending === null);
+    const cached = cms.router.cms.hubConfig.current();
+    assert.equal(cached.adminSynced, true);
+    // The superadmin sets a second password; a beat that still holds the first answer must not claim it.
+    const second = { username: 'eier', passwordHash: bcrypt.hashSync('andre-kode-456', 4) };
+    hub.state.pending = second;
+    await cms.router.cms.sendHeartbeat({ config: cached });
+    if (hub.state.beats.at(-1).adminApplied === true) {
+      assert.equal(await signIn(cms.base, 'eier', 'andre-kode-456'), 200, 'a claim is made only for a password that works');
+    } else {
+      assert.equal(hub.state.pending, second, 'the second password stays pending on the hub');
+    }
+  } finally {
+    await cms.close();
+    await hub.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
