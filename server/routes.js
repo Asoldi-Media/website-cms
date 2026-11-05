@@ -36,6 +36,7 @@ import { createSiteEditsStore } from './site-edits.js';
 import { siteHydratorScript } from './site-hydrator.js';
 import { siteEditorRuntimeScript } from './site-editor-runtime.js';
 import { contentRuntimeScript } from './content-runtime.js';
+import { aliasRedirect, resolveRoutes } from './routes-map.js';
 import { extractSlotMapFromHtml } from './slot-map.js';
 import { contentCoverage, resolvePublicHtml } from './html-tracker.js';
 import { cmsCapabilities } from './capabilities.js';
@@ -1593,6 +1594,22 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         });
     });
     mountPayments(router, shop, { adminAuth, ownerAuth: allow(), siteOrigin });
+    // Only a version 2 seed with a route table: the old checkout, product and cart addresses go to the localized
+    // routes (server/routes-map.js). Without one nothing is registered here and the storefront answers as before.
+    const siteRoutes = resolveRoutes(siteSeed);
+    if (siteRoutes) {
+        const redirectAlias = (req, res, next) => {
+            const url = new URL(req.originalUrl, 'http://site.invalid');
+            const hit = aliasRedirect({ pathname: url.pathname, search: url.search }, siteRoutes);
+            if (hit)
+                res.redirect(hit.status, hit.location);
+            else
+                next();
+        };
+        router.get('/checkout', redirectAlias);
+        router.get('/shop/product/:id', redirectAlias);
+        router.get('/cart', redirectAlias);
+    }
     mountStorefront(router, shop, { siteOrigin });
     mountAccount(router, shop, shopOps, { siteOrigin, privateDir });
     mountShopAdmin(router, shop, shopOps, {
