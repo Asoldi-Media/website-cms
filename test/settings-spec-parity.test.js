@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import * as cmsSchema from '../server/settings-spec-schema.js';
+import * as cmsSchema from '../server/cms-spec-schema.js';
 import { featureRegistry } from '../server/features.js';
 
 const CASES = JSON.parse(readFileSync(new URL('./fixtures/settings-spec-cases.json', import.meta.url), 'utf8')).cases;
@@ -33,12 +33,21 @@ test('settings spec schema: exact error paths for writers', () => {
 const hubDir = process.env.CMS_HUB_SOURCE_DIR ? path.resolve(process.env.CMS_HUB_SOURCE_DIR) : '';
 const hubFile = hubDir ? path.join(hubDir, 'lib', 'cms-spec-schema.js') : '';
 
-test('settings spec schema: the CMS port and the hub validator give the same answers', { skip: hubFile && existsSync(hubFile) ? false : 'CMS_HUB_SOURCE_DIR is not set to a hub checkout' }, async () => {
+test('settings spec schema: the CMS validator and the hub copy give the same answers', { skip: hubFile && existsSync(hubFile) ? false : 'CMS_HUB_SOURCE_DIR is not set to a hub checkout' }, async () => {
   const hubSchema = await import(pathToFileURL(hubFile).href);
-  assert.deepEqual([...cmsSchema.SECTION_NAMES], [...hubSchema.SECTION_NAMES]);
+  // Sections are append-only: a hub that has not been synced yet may lack the newest ones, never have others.
+  const hubNames = [...hubSchema.SECTION_NAMES];
+  assert.deepEqual([...cmsSchema.SECTION_NAMES].slice(0, hubNames.length), hubNames);
   assert.equal(cmsSchema.CMS_SPEC_SCHEMA_VERSION, hubSchema.CMS_SPEC_SCHEMA_VERSION);
   for (const row of CASES) {
-    assert.deepEqual(cmsSchema.validateCmsSpec(row.spec, { registry }), hubSchema.validateCmsSpec(row.spec, { registry }), row.name);
+    // The unknown-section message lists the section names, which a hub that is not synced yet has fewer of.
+    const same = (result) => JSON.parse(JSON.stringify(result).replace(/ Use one of: [^"]*/g, ""));
+    assert.deepEqual(same(cmsSchema.validateCmsSpec(row.spec, { registry })), same(hubSchema.validateCmsSpec(row.spec, { registry })), row.name);
   }
-  assert.deepEqual(cmsSchema.sectionPromptLines(), hubSchema.sectionPromptLines());
+  assert.deepEqual(cmsSchema.sectionPromptLines(hubNames), hubSchema.sectionPromptLines(hubNames));
+});
+
+test('settings spec schema: a synced hub copy is the same bytes as this file', { skip: hubFile && existsSync(hubFile) && process.env.CMS_HUB_SOURCE_SYNCED === '1' ? false : 'CMS_HUB_SOURCE_SYNCED=1 and CMS_HUB_SOURCE_DIR are not both set' }, () => {
+  const text = (file) => readFileSync(file, 'utf8').split(String.fromCharCode(13, 10)).join(String.fromCharCode(10));
+  assert.equal(text(hubFile), text(new URL('../server/cms-spec-schema.js', import.meta.url)));
 });

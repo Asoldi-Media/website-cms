@@ -26,9 +26,11 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
   copied data folder never serves another site's features.
 - **A site the hub no longer knows:** a reachable hub that answers 404 for the site keeps the
   saved answer in use for 7 days from the first 404 (the start is kept in the saved file, so a
-  restart does not reset it). After that the saved answer is deleted and the built-in fallback
-  applies, as it did on any failed answer before the cache. A good answer ends the 404 period.
-  Timeouts, 5xx answers and an unreachable hub never drop the saved answer. A site the hub still
+  restart does not reset it). The first 404 after those 7 days deletes the saved answer and the
+  built-in fallback applies, as it did on any failed answer before the cache. A good answer ends
+  the 404 period. Only an actual 404 answer drops the saved answer, never the clock: after one
+  404, eight days of 503 and a restart the saved answer still serves. Timeouts, 5xx answers and
+  an unreachable hub never drop it. A site the hub still
   serves (for example during a notice period) keeps getting 200 answers and is not affected.
 - **Local source:** `{dataPath}/cms/dev-hub-config.json` stands in for the hub only when there is
   no hub address and the CMS runs in local mode (`CMS_LOCAL_OPEN=1` or `dev-server.mjs`). On any
@@ -105,7 +107,9 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
   - a feature with data stays on: discounts, gift cards, subscriptions, bookings (or a booking
     product), reviews, and cart reminders when a checkout carries reminder consent;
   - a shop module switch the owner set (`shop.modules`) carries over: on stays on, off stays off
-    unless the site has data for it;
+    unless the site has data for it. The shop settings save no longer writes `modules`: a sent
+    `modules` block is ignored, and a block an earlier version stored stays as it is, because this
+    migration reads it. The switches are the feature keys now;
   - a site that existed before gets `email.automations.welcome`, `email.automations.winback` and
     `email.notifications.checkoutStarted` written off, so no new email starts on a live site. Any
     JSON store in `cms/` or `cms/shop/` counts as data, except `features.json`,
@@ -147,7 +151,7 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
 - `requireFeature(key)` is the same check as route middleware; jobs use `check(key)`, which may
   wait for the config.
 
-## Settings spec (`server/settings-spec.js`, schema `server/settings-spec-schema.js`)
+## Settings spec (`server/settings-spec.js`, schema `server/cms-spec-schema.js`)
 
 - One channel for settings from Asoldi: `{ rev, sections, force }` from the hub's `pendingSettings`
   (on every good hub answer) and from the site seed's `setup` block (at boot and when the seed
@@ -169,8 +173,12 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
   `shop.bookings` go to the shop settings; `general`, `shop.mode`, `shop.menuOrdering`,
   `reviews`, `social`, `integrations`, `legal`, `compliance` and `wizards` to
   `cms/site-settings.json` until they get stores of their own (reported as `stored`, not
-  `applied`); `email` to the email settings. `customFields`, `contentTypes`, `content.seed` and
-  `blog` have no store yet (reported as skipped). An invalid section is left out with its error
+  `applied`); `email` to the email settings and `contentTypes` to the content type store
+  (`server/content-types-store.js`), both also reported as `stored` while nothing sends from or
+  renders them (`EMAIL_SECTION_STORE_ONLY`, `CONTENT_TYPES_STORE_ONLY`: the track that reads the
+  store sets its flag to false and the kept value is applied at the next start). `customFields`,
+  `content.seed` and `blog` have no store yet (reported as skipped), and so has `privacy`
+  (`privacy.retention.mode`: `report` by default, `delete`; the retention job registers its handler). An invalid section is left out with its error
   paths; the rest of the revision applies.
 - **Deferred sections:** a stored or skipped section is also kept in `deferred` with its value,
   revision and force flag, because the applied revision moves on and the hub does not send it
@@ -181,10 +189,14 @@ the shop file routes (`/shop/admin/files`) never list, serve or delete, and whic
   `cms/email/settings.json`. A part the owner edited (`email.<part>` in the edit map) is skipped
   unless the spec forces `email`; the section's `features` set the owner's email toggles unless
   the owner changed an email toggle (`email.features`).
-- The schema is a port of the hub's validator with the same rules and messages.
-  `test/settings-spec-parity.test.js` runs `test/fixtures/settings-spec-cases.json` through both
-  when `CMS_HUB_SOURCE_DIR` points at a hub checkout. It has its own file name, so the hub's
-  registry sync never copies it over the hub's file.
+- **Content types** (`{dataPath}/cms/content-types.json`): the definitions the `contentTypes` section
+  sends and an `enabled` flag for every type, built-in or custom. The owner's flag wins over the
+  spec's until a forced spec clears it; a type with no flag is on; a type the spec stops listing stays.
+- `server/cms-spec-schema.js` is the source of the validator. The hub keeps a byte copy
+  (`lib/cms-spec-schema.js`, made by the registry sync); `server/settings-spec-schema.js` re-exports it
+  under the old name. Section owners are area words (`cms`, `email`). `test/settings-spec-parity.test.js`
+  runs `test/fixtures/settings-spec-cases.json` through the CMS file and a hub copy when
+  `CMS_HUB_SOURCE_DIR` points at a hub checkout (also byte equality with `CMS_HUB_SOURCE_SYNCED=1`).
 
 ## Heartbeat
 
@@ -192,7 +204,8 @@ Sent at boot, every 15 minutes and on config loads (an identical one within 5 mi
 A scheduled beat first fetches the site config (the 60 second cache has expired by then anyway):
 about 8 hub calls an hour per running site.
 `adminApplied` is true only when the config the beat reports is the answer of a fetch that just
-succeeded and carried the client admin password the CMS applied. A cached answer, or the saved
+succeeded and carried the client admin password the CMS applied (a beat handed an older answer that
+claims it fetches a new one first). A cached answer, or the saved
 one after a failed fetch, never claims it, so a password the superadmin sets within the cache
 time stays pending on the hub until the CMS has fetched and applied it.
 Besides the version, admin and migration fields it carries `effective` (comma-joined sorted keys),

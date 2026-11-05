@@ -28,9 +28,9 @@ const MATRIX = readJson('./fixtures/feature-matrix.json');
 const FROZEN = readJson('./fixtures/feature-keys.v1.json');
 
 // Delivery vocabulary (packages/suite/core/delivery/vocab.js), copied by hand: the only ids a bundle may use.
-const WS8_SERVICE_IDS = ['site', 'changes', 'seo', 'social', 'email', 'blog', 'ecom', 'dashboard', 'multilingual', 'unlimited', 'catalog', 'booking', 'backlinks'];
-const WS8_ONE_TIME_ADDON_IDS = ['pos', 'thirdpartyhost'];
-const WS8_TIER_SERVICES = {
+const DELIVERY_SERVICE_IDS = ['site', 'changes', 'seo', 'social', 'email', 'blog', 'ecom', 'dashboard', 'multilingual', 'unlimited', 'catalog', 'booking', 'backlinks'];
+const DELIVERY_ONE_TIME_ADDON_IDS = ['pos', 'thirdpartyhost'];
+const DELIVERY_TIER_SERVICES = {
   'tier-1-standard': ['site', 'changes', 'blog'],
   'tier-2-seo': ['site', 'changes', 'blog', 'seo', 'social', 'email', 'backlinks'],
   'tier-3-ecommerce': ['site', 'changes', 'blog', 'seo', 'social', 'email', 'backlinks', 'ecom', 'dashboard', 'multilingual'],
@@ -120,10 +120,10 @@ test('(c) registry invariants: parents, owners, delivery ids, tier services, bud
     assert.ok(node.hint.nb.length <= 80 && node.hint.en.length <= 80, `${node.key} hint <= 80 chars`);
   }
   assert.ok(FEATURE_NODES.length <= 90, 'key budget');
-  const allowed = new Set([...WS8_SERVICE_IDS, ...WS8_ONE_TIME_ADDON_IDS]);
-  for (const id of BUNDLES.keys()) assert.ok(allowed.has(id), `bundle ${id} is a WS8 id`);
-  assert.deepEqual(SERVICE_CATALOG.map((s) => s.id), [...WS8_SERVICE_IDS, ...WS8_ONE_TIME_ADDON_IDS], 'catalog mirrors WS8 order');
-  assert.deepEqual(JSON.parse(JSON.stringify(TIER_SERVICES)), WS8_TIER_SERVICES, 'tierServices mirror WS8 TIER_SERVICES');
+  const allowed = new Set([...DELIVERY_SERVICE_IDS, ...DELIVERY_ONE_TIME_ADDON_IDS]);
+  for (const id of BUNDLES.keys()) assert.ok(allowed.has(id), `bundle ${id} is a delivery id`);
+  assert.deepEqual(SERVICE_CATALOG.map((s) => s.id), [...DELIVERY_SERVICE_IDS, ...DELIVERY_ONE_TIME_ADDON_IDS], 'catalog mirrors the delivery order');
+  assert.deepEqual(JSON.parse(JSON.stringify(TIER_SERVICES)), DELIVERY_TIER_SERVICES, 'tierServices mirror the delivery TIER_SERVICES');
 
   const broken = JSON.parse(JSON.stringify(FEATURE_TREE));
   broken.nodes.push({ key: 'orphan.child', type: 'bool', scope: 'client', default: false, since: '2.3.0', label: { nb: 'x', en: 'x' }, hint: { nb: 'x', en: 'x' } });
@@ -131,7 +131,7 @@ test('(c) registry invariants: parents, owners, delivery ids, tier services, bud
   const problems = validateRegistry(broken).join('\n');
   assert.match(problems, /orphan\.child: parent orphan is not a node/);
   assert.match(problems, /orphan\.child: no owner/);
-  assert.match(problems, /bundle nettbutikk is not a WS8 service/);
+  assert.match(problems, /bundle nettbutikk is not a delivery service/);
   assert.throws(() => createFeatureRegistry(broken), /Invalid feature tree/);
 });
 
@@ -162,7 +162,7 @@ test('(e) the prompt block stays under 9,000 characters and collapses subtrees',
   assert.ok(!/^i18n\.content /m.test(block), 'children of an off subtree are not printed');
 
   const allOn = resolveFeatures({
-    services: [...WS8_SERVICE_IDS, ...WS8_ONE_TIME_ADDON_IDS],
+    services: [...DELIVERY_SERVICE_IDS, ...DELIVERY_ONE_TIME_ADDON_IDS],
     spec: { defaults: Object.fromEntries(FEATURE_NODES.filter((n) => n.type === 'bool').map((n) => [n.key, true])) },
   });
   assert.equal(allOn.effective.size, FEATURE_NODES.length, 'every key effective');
@@ -258,7 +258,7 @@ test('spec and client toggles: grants, revokes, locks, defaults, values and scop
 test('version skew: keys newer than the hub registry come from the CMS bundles', () => {
   const tree = JSON.parse(JSON.stringify(FEATURE_TREE));
   tree.registryVersion = '2.4.0';
-  tree.nodes.push({ key: 'shop.newThing', type: 'bool', scope: 'client', default: true, owner: 'WS6', since: '2.4.0', label: { nb: 'Ny', en: 'New' }, hint: { nb: 'Ny', en: 'New' } });
+  tree.nodes.push({ key: 'shop.newThing', type: 'bool', scope: 'client', default: true, owner: 'cms', since: '2.4.0', label: { nb: 'Ny', en: 'New' }, hint: { nb: 'Ny', en: 'New' } });
   const registry = createFeatureRegistry(tree);
   const services = registry.servicesFor({ sitePlan: { tierId: 'tier-3-ecommerce' } }).services;
   // An old hub (registry 2.3.0) lists what it knows; shop.newThing is not in its list.
@@ -444,4 +444,13 @@ test('a hub copy without its tree, or with a broken one, imports without throwin
 
 test('in the CMS the module loads its own tree', () => {
   assert.deepEqual(featureRegistryStatus(), { ok: true, error: null });
+});
+
+test('feature tree: owner values are area words, and the module keeps every export name', async () => {
+  const owners = [...new Set(FEATURE_NODES.map((node) => node.owner))].sort();
+  assert.deepEqual(owners, ['cms', 'email', 'seo']);
+  const text = readFileSync(new URL('../server/features.js', import.meta.url), 'utf8') + readFileSync(new URL('../server/feature-tree.json', import.meta.url), 'utf8');
+  assert.doesNotMatch(text, /\bWS\d/, 'no planning ids in the registry or its tree');
+  const names = Object.keys(await import('../server/features.js')).sort();
+  assert.deepEqual(names, ['BUNDLES', 'FEATURE_ALIASES', 'FEATURE_NODES', 'FEATURE_TREE', 'LEGACY_FLAG_SERVICES', 'SERVICE_CATALOG', 'TIER_SERVICES', 'compareVersions', 'createFeatureRegistry', 'featurePromptBlock', 'featureRegistry', 'featureRegistryStatus', 'legacyFromTree', 'loadFeatureRegistry', 'mergeFeatureSpecs', 'normalizeFeatureKey', 'resolveFeatures', 'servicesFor', 'shopModeCap', 'treeInputFromLegacy', 'validateFeatureSpec', 'validateRegistry']);
 });

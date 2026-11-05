@@ -38,7 +38,7 @@ import { existsSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
 import { writeJsonAtomic } from './atomic-write.js';
 import { acquireWaiting, createFileLock } from './file-lock.js';
-import { isSectionName, validateSection } from './settings-spec-schema.js';
+import { isSectionName, validateSection } from './cms-spec-schema.js';
 import { NO_EVENTS } from './events.js';
 import { normalizeShopSettings } from './shop/settings.js';
 
@@ -83,6 +83,9 @@ export const SHOP_SETTINGS_SECTIONS = Object.freeze({
     orders: 'shop.orders',
     bookings: 'shop.bookings',
 });
+
+/** True while nothing reads the content types store: the section is reported as stored, not applied. */
+export const CONTENT_TYPES_STORE_ONLY = true;
 
 /** Sections kept in site-settings.json until a store of their own exists. */
 export const SITE_SETTINGS_SECTIONS = Object.freeze(['general', 'shop.mode', 'shop.menuOrdering', 'reviews', 'social', 'integrations', 'legal', 'compliance', 'wizards']);
@@ -395,13 +398,25 @@ export function createSiteSettings(dataPath) {
  * kept as deferred). Custom fields, content types, content seeds and blog categories wait for
  * their own stores (skipped and kept as deferred, applied by applyDeferred once a store exists).
  */
-export function registerBuiltInSections(settingsSpec, { shopDb, siteSettings }) {
+export function registerBuiltInSections(settingsSpec, { shopDb, siteSettings, contentTypes = null }) {
     for (const [key, section] of Object.entries(SHOP_SETTINGS_SECTIONS)) {
         settingsSpec.registerSection(section, {
             apply: (value) => {
                 shopDb.saveSettings({ [key]: value });
             },
             read: () => shopDb.getSettings()[key],
+        });
+    }
+    if (contentTypes) {
+        // The store keeps the definitions and the enabled flags; nothing renders custom types yet, so the
+        // section is still reported as stored and kept as deferred (drop storeOnly when a renderer reads the store).
+        settingsSpec.registerSection('contentTypes', {
+            storeOnly: CONTENT_TYPES_STORE_ONLY,
+            apply: (value, ctx = {}) => {
+                contentTypes.applySpec(value, { force: ctx.force === true });
+                return { cleared: ctx.force ? ['contentTypes'] : [] };
+            },
+            read: () => Object.values(contentTypes.types()),
         });
     }
     for (const section of SITE_SETTINGS_SECTIONS) {

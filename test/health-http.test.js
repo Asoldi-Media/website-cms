@@ -68,7 +68,7 @@ const SEED_V2 = {
   unknownKey: { kept: 'in the file only' },
 };
 
-async function bootSite({ hubUrl, seed = SEED_V2, crlf = false, hubSource = 'file' } = {}) {
+async function bootSite({ hubUrl, seed = SEED_V2, crlf = false, hubSource = 'file', siteConfig = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'cms-health-'));
   const publicPath = join(root, 'public');
   mkdirSync(join(publicPath, '_cms'), { recursive: true });
@@ -77,6 +77,7 @@ async function bootSite({ hubUrl, seed = SEED_V2, crlf = false, hubSource = 'fil
   const seedPath = join(root, 'cms.site.json');
   const text = `${JSON.stringify(seed, null, 2)}\n`;
   writeFileSync(seedPath, crlf ? text.replace(/\n/g, '\r\n') : text);
+  if (siteConfig) writeFileSync(join(root, 'cms.config.json'), JSON.stringify(siteConfig));
   const app = express();
   app.use(express.json());
   // A held site config (standInHub) must not time out while a test looks at health before releasing it.
@@ -351,6 +352,22 @@ test('the seed hash and the seed fields describe the seed the CMS loaded: the sk
     if (before === undefined) delete process.env.CMS_SITE_SEED;
     else process.env.CMS_SITE_SEED = before;
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a legacy server.js started from another folder still gets the hub source from the cms.config.json beside the seed', async () => {
+  const hub = await standInHub();
+  const before = process.env.CMS_HUB_URL;
+  delete process.env.CMS_HUB_URL;
+  // The working directory of this test run holds no cms.config.json; only the seed's folder does.
+  const site = await bootSite({ hubUrl: hub.url, hubSource: '', siteConfig: { hubUrl: hub.url } });
+  try {
+    const { body } = await healthAfterHubCheck(site.base);
+    assert.equal(body.hub.source, 'file');
+  } finally {
+    await site.close();
+    await hub.close();
+    if (before !== undefined) process.env.CMS_HUB_URL = before;
   }
 });
 

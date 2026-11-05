@@ -41,7 +41,9 @@ test('email spec: applying the section gives the reminder steps, the owner notic
   const { root, spec, features } = site();
   try {
     const result = spec.applySpec({ rev: 4, sections: { email: SPEC_EMAIL } }, { source: 'hub' });
-    assert.deepEqual(result.applied, ['email']);
+    assert.deepEqual(result.stored, ['email'], 'nothing sends from the settings yet, so the section is stored, not applied');
+    assert.deepEqual(result.applied, []);
+    assert.deepEqual(spec.report().settingsDeferred, ['email']);
     const settings = readEmailSettings(root);
     assert.deepEqual(settings.recovery.steps.map((s) => s.delayMinutes), [60, 20160]);
     assert.deepEqual(settings.recovery.steps.map((s) => s.discount), [null, null]);
