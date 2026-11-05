@@ -1,0 +1,118 @@
+{
+  "about": "Projects with a video, a team, partners and a blog, without a shop.",
+  "anchor": "2026-01-15T12:00:00.000Z",
+  "data": {
+    "contentEntries": {
+      "partners": [
+        {
+          "featured": false,
+          "fields": {
+            "name": "Treverk Eksempel",
+            "url": "https://example.no/partnere/treverk"
+          },
+          "handle": "treverk",
+          "id": "pa1",
+          "sortOrder": 1,
+          "status": "published"
+        }
+      ],
+      "projects": [
+        {
+          "featured": true,
+          "fields": {
+            "summary": "Et naust ved fjorden.",
+            "title": "Naustet",
+            "video": "https://example.com/havlinje/naustet.mp4",
+            "year": "2024"
+          },
+          "handle": "naustet",
+          "id": "pr1",
+          "sortOrder": 1,
+          "status": "published"
+        }
+      ],
+      "team": [
+        {
+          "featured": false,
+          "fields": {
+            "email": "ida.holm@example.com",
+            "name": "Ida Holm",
+            "role": "Arkitekt"
+          },
+          "handle": "ida-holm",
+          "id": "tm1",
+          "sortOrder": 1,
+          "status": "published"
+        }
+      ]
+    },
+    "contentTypes": {
+      "faq": false,
+      "partners": true,
+      "projects": true,
+      "services": false,
+      "team": true,
+      "testimonials": false
+    },
+    "posts": [
+      {
+        "blocks": [
+          {
+            "text": "Teksten staar her.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "excerpt": "Et kort notat.",
+        "id": "post-pub",
+        "publishedAt": "2026-01-15T12:00:00.000Z",
+        "status": "published",
+        "title": "Havlinje: notat fra januar"
+      },
+      {
+        "blocks": [
+          {
+            "text": "Publiseres senere.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "post-sch",
+        "scheduledAt": "2027-06-15T09:00:00.000Z",
+        "status": "scheduled",
+        "title": "Havlinje: kommer til sommeren"
+      },
+      {
+        "blocks": [
+          {
+            "text": "Ikke klart ennå.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "post-draft",
+        "status": "draft",
+        "title": "Havlinje: utkast"
+      }
+    ]
+  },
+  "expect": {
+    "flows": [
+      "publish-post"
+    ],
+    "navGroups": [
+      "home",
+      "content",
+      "reviews",
+      "marketing",
+      "site",
+      "analytics"
+    ]
+  },
+  "id": "architect",
+  "plan": {
+    "services": [],
+    "tierId": "tier-2-seo"
+  },
+  "title": "Havlinje arkitektur"
+}

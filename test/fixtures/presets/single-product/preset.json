@@ -1,0 +1,208 @@
+{
+  "about": "One regulated wellness product, a few posts and a handful of orders.",
+  "anchor": "2026-01-15T12:00:00.000Z",
+  "data": {
+    "categories": [
+      {
+        "id": "c1",
+        "name": "Daglig",
+        "sortOrder": 1
+      }
+    ],
+    "later": {
+      "compliance": {
+        "regulated": true
+      }
+    },
+    "orderSettings": {
+      "orderPreset": "normal"
+    },
+    "orders": [
+      {
+        "amount": 299,
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "currency": "NOK",
+        "customerEmail": "siri.dal@example.com",
+        "customerName": "Siri Dal",
+        "fulfillment": {
+          "shipments": [],
+          "status": "unfulfilled"
+        },
+        "id": "o1",
+        "lines": [
+          {
+            "fulfilledQty": 0,
+            "key": "line-1",
+            "kind": "physical",
+            "lineTotalMinor": 29900,
+            "name": "Kveldsol olje",
+            "productId": "p1",
+            "quantity": 1,
+            "unitGrossMinor": 29900
+          }
+        ],
+        "number": "1001",
+        "paymentStatus": "paid",
+        "productId": "p1",
+        "productName": "Kveldsol olje",
+        "purchasedAt": "2026-01-15T12:00:00.000Z",
+        "quantity": 1,
+        "status": "new"
+      },
+      {
+        "amount": 299,
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "currency": "NOK",
+        "customerEmail": "even.haug@example.com",
+        "customerName": "Even Haug",
+        "fulfillment": {
+          "shipments": [],
+          "status": "unfulfilled"
+        },
+        "id": "o2",
+        "lines": [
+          {
+            "fulfilledQty": 0,
+            "key": "line-2",
+            "kind": "physical",
+            "lineTotalMinor": 29900,
+            "name": "Kveldsol olje",
+            "productId": "p1",
+            "quantity": 1,
+            "unitGrossMinor": 29900
+          }
+        ],
+        "number": "1002",
+        "paymentStatus": "paid",
+        "productId": "p1",
+        "productName": "Kveldsol olje",
+        "purchasedAt": "2026-01-15T12:00:00.000Z",
+        "quantity": 1,
+        "status": "confirmed"
+      },
+      {
+        "amount": 299,
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "currency": "NOK",
+        "customerEmail": "mina.rod@example.com",
+        "customerName": "Mina Rod",
+        "fulfillment": {
+          "shipments": [],
+          "status": "fulfilled"
+        },
+        "id": "o3",
+        "lines": [
+          {
+            "fulfilledQty": 1,
+            "key": "line-3",
+            "kind": "physical",
+            "lineTotalMinor": 29900,
+            "name": "Kveldsol olje",
+            "productId": "p1",
+            "quantity": 1,
+            "unitGrossMinor": 29900
+          }
+        ],
+        "number": "1003",
+        "paymentStatus": "paid",
+        "productId": "p1",
+        "productName": "Kveldsol olje",
+        "purchasedAt": "2026-01-15T12:00:00.000Z",
+        "quantity": 1,
+        "status": "shipped"
+      }
+    ],
+    "posts": [
+      {
+        "blocks": [
+          {
+            "text": "Teksten staar her.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "excerpt": "Et kort notat.",
+        "id": "post-pub",
+        "publishedAt": "2026-01-15T12:00:00.000Z",
+        "status": "published",
+        "title": "Solkime: notat fra januar"
+      },
+      {
+        "blocks": [
+          {
+            "text": "Publiseres senere.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "post-sch",
+        "scheduledAt": "2027-06-15T09:00:00.000Z",
+        "status": "scheduled",
+        "title": "Solkime: kommer til sommeren"
+      },
+      {
+        "blocks": [
+          {
+            "text": "Ikke klart ennå.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "post-draft",
+        "status": "draft",
+        "title": "Solkime: utkast"
+      }
+    ],
+    "products": [
+      {
+        "categoryId": "c1",
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "description": "En olje til kveldsrutinen.",
+        "id": "p1",
+        "kind": "physical",
+        "name": "Kveldsol olje",
+        "price": 349,
+        "stockQty": 40
+      }
+    ],
+    "shopSettings": {
+      "country": "NO",
+      "currency": "nok",
+      "seller": {
+        "address": "Brygga 1",
+        "city": "Eksempelby",
+        "email": "post@example.com",
+        "legalName": "Solkime Eksempel",
+        "orgNumber": "123456789",
+        "postal": "0001",
+        "vatRegistered": true
+      }
+    }
+  },
+  "expect": {
+    "flows": [
+      "publish-post",
+      "ship-order",
+      "approve-post"
+    ],
+    "navGroups": [
+      "home",
+      "orders",
+      "products",
+      "customers",
+      "content",
+      "reviews",
+      "marketing",
+      "site"
+    ]
+  },
+  "id": "single-product",
+  "plan": {
+    "catalogType": "normal",
+    "services": [
+      "ecom"
+    ],
+    "tierId": "tier-1-standard"
+  },
+  "title": "Solkime, ett produkt"
+}

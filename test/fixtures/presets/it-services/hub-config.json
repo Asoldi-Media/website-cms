@@ -1,0 +1,61 @@
+{
+  "domain": "",
+  "featureEnforcement": "log",
+  "featureTree": {
+    "defaults": {},
+    "entitled": [
+      "users",
+      "users.ranks",
+      "site",
+      "site.editor",
+      "site.media",
+      "site.legalPages",
+      "site.consent",
+      "site.customFields",
+      "forms",
+      "forms.wizard",
+      "content",
+      "content.customTypes",
+      "blog",
+      "blog.posts",
+      "social",
+      "social.profiles",
+      "shop",
+      "shop.catalog",
+      "seo",
+      "seo.keywords",
+      "seo.onPage",
+      "seo.contentHead",
+      "seo.sitemap",
+      "integrations",
+      "integrations.scripts",
+      "changeRequests"
+    ],
+    "locks": [],
+    "plan": "tier-1-standard",
+    "registryVersion": "2.3.0",
+    "rev": 1,
+    "services": [
+      "site",
+      "changes",
+      "blog"
+    ],
+    "source": "sitePlan",
+    "tier": 1,
+    "v": 1,
+    "values": {
+      "shop.catalog": "normal"
+    }
+  },
+  "features": {
+    "analytics": false,
+    "blog": true,
+    "ecommerce": false,
+    "emailMarketing": false,
+    "general": true,
+    "socialSync": false,
+    "users": true
+  },
+  "name": "Nordbyte, konsulenter",
+  "websitePlan": "tier-1-standard"
+}
