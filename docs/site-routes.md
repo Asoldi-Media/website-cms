@@ -55,7 +55,7 @@ After the copy, `resolveRoutes` applies the same page-collision rule as `compute
 
 `aliasRedirect` returns `{ status, location }` or null. Null routes (a version 1 seed, or a version 2 seed without `routes`) redirect nothing.
 
-Mounted now, and only when the seed has a route table: `GET /api/cms/checkout?product=<id>` (301 to the product path, the `product` parameter is dropped, other parameters stay), `GET /api/cms/shop/product/:id` (301) and `GET /api/cms/cart` (302). Any other `/api` or `/admin` path is left alone, including checkout with no product. The three routes call `next()` when there is nothing to redirect, so the old pages still render.
+Mounted now, and only when the seed has a route table: `GET /api/cms/checkout?product=<id>` (301 to the product path, the `product` parameter is dropped, other parameters stay), `GET /api/cms/shop/product/:id` (301) and `GET /api/cms/cart` (302). Any other `/api` or `/admin` path is left alone, including checkout with no product. They are one middleware for GET and HEAD on those three paths, not extra routes, so the router keeps one route per method and path and OPTIONS answers as before. It calls `next()` when there is nothing to redirect, so the old pages still render.
 
 Not mounted yet: `routes.aliases`, `/products`, `/products/:id`, `/blog`, `/blog/:slug`, and the handle hook. Those belong to the page renderer. The handle hook 301s a product path when `handleHistory(slug)` returns a different non-empty handle. It also runs on an English site, where `/products/<slug>` already is the product path. Until that history exists, the hook returns nothing.
 

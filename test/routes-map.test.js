@@ -584,3 +584,52 @@ test('version 2 API aliases redirect and a version 1 seed still renders', async 
     assert.match(cart.body, /Handlekurv/);
   });
 });
+
+function routeSurface(seed) {
+  const data = mkdtempSync(path.join(tmpdir(), 'cms-routes-surface-'));
+  try {
+    const router = createCmsRoutes({ dataPath: data, hubUrl: '', siteKey: 'routes-test', adminSecret: 'test-secret', siteSeed: seed });
+    const routes = router.stack.filter((layer) => layer.route).flatMap((layer) => Object.keys(layer.route.methods).map((method) => `${method.toUpperCase()} ${layer.route.path}`));
+    router.cms.scheduler.stop();
+    return routes;
+  }
+  finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+}
+
+test('the version 2 aliases are middleware: one route per method and path, and OPTIONS answers as for version 1', async () => {
+  const v1Seed = { version: 1, site: { language: 'nb', name: 'Example' } };
+  const v2Seed = { version: 2, site: { language: 'nb', name: 'Example' }, routes: {} };
+  const v1 = routeSurface(v1Seed);
+  const v2 = routeSurface(v2Seed);
+  const twice = [...new Set(v2.filter((route, i) => v2.indexOf(route) !== i))];
+  assert.deepEqual(twice, [], `registered more than once: ${twice.join(', ')}`);
+  for (const route of ['GET /checkout', 'GET /cart', 'GET /shop/product/:id'])
+    assert.equal(v2.filter((row) => row === route).length, v1.filter((row) => row === route).length, route);
+  const allow = {};
+  for (const [name, seed] of [['v1', v1Seed], ['v2', v2Seed]]) {
+    await withCms(seed, async (origin) => {
+      for (const route of ['/api/cms/cart', '/api/cms/checkout', '/api/cms/shop/product/p1']) {
+        const res = await fetch(`${origin}${route}`, { method: 'OPTIONS' });
+        allow[`${name} ${route}`] = String(res.headers.get('allow') || '').split(',').sort().join(',');
+      }
+    });
+  }
+  for (const route of ['/api/cms/cart', '/api/cms/checkout', '/api/cms/shop/product/p1'])
+    assert.equal(allow[`v2 ${route}`], allow[`v1 ${route}`], route);
+  await withCms(v2Seed, async (origin) => {
+    for (const [route, method, status, location] of [
+      ['/api/cms/cart/', 'GET', 302, '/handlekurv'],
+      ['/api/cms/cart', 'HEAD', 302, '/handlekurv'],
+      ['/api/cms/shop/product/p1/', 'GET', 301, '/produkter/p1'],
+      ['/api/cms/checkout/?product=p1', 'GET', 301, '/produkter/p1'],
+    ]) {
+      const res = await fetch(`${origin}${route}`, { method, redirect: 'manual' });
+      assert.equal(res.status, status, `${method} ${route}`);
+      assert.equal(res.headers.get('location'), location, `${method} ${route}`);
+    }
+    const post = await fetch(`${origin}/api/cms/cart`, { method: 'POST', redirect: 'manual' });
+    assert.equal(post.headers.get('location') === '/handlekurv', false);
+  });
+});

@@ -1681,19 +1681,20 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     mountPayments(router, shop, { adminAuth, ownerAuth: allow(), siteOrigin });
     // Only a version 2 seed with a route table: the old checkout, product and cart addresses go to the localized
     // routes (server/routes-map.js). Without one nothing is registered here and the storefront answers as before.
+    // It is middleware, not a second route, so the router keeps one route per method and path; it matches as the
+    // storefront's GET routes do (GET and HEAD, any letter case, an optional trailing slash).
     const siteRoutes = resolveRoutes(siteSeed);
     if (siteRoutes) {
-        const redirectAlias = (req, res, next) => {
+        const ALIAS_PATHS = /^\/(?:checkout|cart|shop\/product\/[^/]+)\/?$/i;
+        router.use((req, res, next) => {
+            if ((req.method !== 'GET' && req.method !== 'HEAD') || !ALIAS_PATHS.test(req.path))
+                return next();
             const url = new URL(req.originalUrl, 'http://site.invalid');
             const hit = aliasRedirect({ pathname: url.pathname, search: url.search }, siteRoutes);
             if (hit)
-                res.redirect(hit.status, hit.location);
-            else
-                next();
-        };
-        router.get('/checkout', redirectAlias);
-        router.get('/shop/product/:id', redirectAlias);
-        router.get('/cart', redirectAlias);
+                return res.redirect(hit.status, hit.location);
+            return next();
+        });
     }
     mountStorefront(router, shop, { siteOrigin });
     mountAccount(router, shop, shopOps, { siteOrigin, privateDir });
