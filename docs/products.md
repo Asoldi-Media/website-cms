@@ -35,7 +35,7 @@ The description is cleaned on every save (the admin, a CSV import, a first-boot 
 - Markup is reduced to the shared allow-list (the same cleaner posts use). Scripts, event handlers and `javascript:` URLs are dropped.
 - A description image is kept only when its address is `http:` or `https:`, or a root-relative path that starts with one `/` (not `//`). `src="x"`, `images/a.jpg` and `//evil.test/a.jpg` are dropped.
 - Plain text is stored unchanged, including characters such as `&` and `<`.
-- The public payload adds `descriptionHtml`: safe markup, or the plain text escaped and split into paragraphs. A page inserts that HTML as it is and does not wrap it in another paragraph.
+- The public payload adds `descriptionHtml`: safe markup, or the plain text escaped and split into paragraphs. A page inserts that HTML as it is and does not wrap it in another paragraph. When the slot element is itself a paragraph, a heading or a span, the browser runtime and the server fill drop the paragraph tags and separate paragraphs with two line breaks, so there is no `<p>` inside a `<p>`.
 - The shop's own product page (`/api/cms/shop/product/:id`) shows a description with markup as that cleaned markup, and plain text exactly as before. Structured data (JSON-LD) carries the description as text.
 
 ## Handles

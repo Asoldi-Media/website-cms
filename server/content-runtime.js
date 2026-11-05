@@ -173,7 +173,7 @@ function setSlot(root, slot, opts){
       if (el.tagName==='A'){ if (el.getAttribute('href')!==opts.href) el.setAttribute('href', opts.href); }
       else { var a=el.querySelector('a'); if (a && a.getAttribute('href')!==opts.href) a.setAttribute('href', opts.href); }
     }
-    if (opts.html!=null){ if (el.innerHTML!==opts.html) el.innerHTML=opts.html; }
+    if (opts.html!=null){ var h=opts.html; if (opts.flow && /^(P|H[1-6]|SPAN|A|LABEL|BUTTON|EM|STRONG|B|I|SMALL)$/.test(el.tagName)) h=h.replace(/<\\/p>\\s*<p>/g,'<br><br>').replace(/^<p>/,'').replace(/<\\/p>$/,''); if (el.innerHTML!==h) el.innerHTML=h; }
     else if (opts.text!=null){ if (el.textContent!==opts.text) el.textContent=opts.text; }
   }
 }
@@ -214,8 +214,8 @@ function fillProduct(product, cats, root){
   setSlot(root,'product.comparePrice',{text:compare?money(compare):'',show:!!compare});
   setSlot(root,'product.contactInsteadOfPrice',{text:compact(product && product.cta)||'Kontakt oss',show:contact});
   var descHtml=product && product.descriptionHtml;
-  if (descHtml) setSlot(root,'product.description',{html:safeHtml(descHtml),show:!!compact(descHtml)});
-  else { var desc=compact(product && product.description); setSlot(root,'product.description',{html:desc?'<p>'+X(desc)+'</p>':'',show:!!desc}); }
+  if (descHtml) setSlot(root,'product.description',{html:safeHtml(descHtml),flow:true,show:!!compact(descHtml)});
+  else { var desc=compact(product && product.description); setSlot(root,'product.description',{html:desc?'<p>'+X(desc)+'</p>':'',flow:true,show:!!desc}); }
   var included=(product && product.included)||[];
   setSlot(root,'product.included',{html:included.length?'<ul>'+included.map(function(l){return '<li>'+X(compact(l))+'</li>';}).join('')+'</ul>':'',show:included.length>0});
   setSlot(root,'product.allergens',{text:compact(product && product.allergens),show:!!compact(product && product.allergens)});

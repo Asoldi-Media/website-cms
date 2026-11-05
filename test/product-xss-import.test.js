@@ -262,3 +262,27 @@ test('telling markup from plain text stays linear in the length of a long descri
   assert.equal(isDescriptionMarkup('Tekst</p>'), true);
   assert.equal(isDescriptionMarkup('Tekst </zz> slutt'), false);
 });
+
+test('a paragraph slot gets the description without a nested paragraph, in both runtimes and the server fill', async () => {
+  const page = '<html><body data-asoldi-page-kind="product-page"><main><p data-cms-slot="product.description">x</p></main></body></html>';
+  const sample = [
+    { id: 'p', name: 'Vare', price: 10, description: '<p>Tekst</p><p>Mer</p>' },
+    { id: 'q', name: 'Vare', price: 10, description: 'Størrelse <M> passer' },
+  ];
+  for (const raw of sample) {
+    const product = publicProduct(normalizeProduct(raw));
+    const catalog = { products: [product], categories: [] };
+    for (const config of [null, { contract: 2, locale: 'nb-NO', currency: 'NOK' }]) {
+      const document = await runRuntime(page, `/products/${product.id}`, catalog, config);
+      const slot = document.querySelector('[data-cms-slot="product.description"]');
+      assert.equal(slot.querySelector('p'), null, slot.outerHTML);
+      assert.ok(htmlToText(slot.innerHTML).length > 3);
+    }
+    const { fillProduct, makeContext } = await import('../server/ssr-fill.js');
+    const { normalizeSiteSeed } = await import('../server/site-seed.js');
+    const ctx = makeContext(normalizeSiteSeed({ version: 2, site: { language: 'nb', locale: 'nb-NO', currency: 'NOK' } }), { cart: { count: 0, total: null } });
+    const filled = fillProduct(page, { product, products: [product], categories: [], ctx });
+    const text = typeof filled === 'string' ? filled : filled.html;
+    assert.doesNotMatch(text, /<p data-cms-slot="product.description"[^>]*><p>/);
+  }
+});

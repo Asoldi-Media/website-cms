@@ -52,3 +52,19 @@ export function descriptionText(value) {
         return htmlToText(text);
     return text;
 }
+
+const PHRASING_TAGS = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'span', 'a', 'label', 'button', 'em', 'strong', 'b', 'i', 'small']);
+
+/** True for an element that cannot hold a paragraph (a p, a heading, a span, and so on). */
+export function holdsOnlyPhrasing(tag) {
+  return PHRASING_TAGS.has(String(tag || '').toLowerCase());
+}
+
+/**
+ * Paragraphs made safe for an element that cannot hold a paragraph: the paragraph tags go and
+ * the paragraphs are separated by two line breaks.
+ * @param {string} html
+ */
+export function inlineParagraphs(html) {
+  return String(html || '').replace(/<\/p>\s*<p>/g, '<br><br>').replace(/^<p>/, '').replace(/<\/p>$/, '');
+}

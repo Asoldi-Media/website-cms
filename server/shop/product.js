@@ -73,7 +73,8 @@ function normalizePriceLog(raw) {
 /** Fields merged into normalizeProduct(). */
 export function normalizeCommerceFields(raw, productType = '') {
   const kindDefault = productType === 'menu' || productType === 'tiers' ? 'service' : 'physical';
-  const kind = PRODUCT_KINDS.includes(raw?.kind) ? raw.kind : kindDefault;
+  const planned = raw?.plan?.ctaMode === 'buy' && (raw.plan.interval === 'month' || raw.plan.interval === 'year') ? raw.plan.interval : '';
+  const kind = PRODUCT_KINDS.includes(raw?.kind) ? raw.kind : planned ? 'subscription' : kindDefault;
   const options = normalizeOptions(raw?.options);
   const seen = new Set();
   const variants = options.length
@@ -120,7 +121,7 @@ export function normalizeCommerceFields(raw, productType = '') {
       requiresConfirmation: Boolean(booking.requiresConfirmation),
     },
     subscription: {
-      interval: ['day', 'week', 'month', 'year'].includes(subscription.interval) ? subscription.interval : 'month',
+      interval: ['day', 'week', 'month', 'year'].includes(subscription.interval) ? subscription.interval : planned || 'month',
       intervalCount: intOrBlank(subscription.intervalCount, { min: 1, max: 12 }) || 1,
       trialDays: intOrBlank(subscription.trialDays, { min: 0, max: 730 }) || 0,
     },

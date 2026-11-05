@@ -182,7 +182,7 @@ export function slugifyHandle(text) {
 
 /**
  * Sanitized product description. Markup goes through the shared rich-text sanitizer; plain text is kept as typed.
- * Results of the sanitizer are memoized because products are normalized on every read.
+ * Results of the sanitizer are memoized (up to 10000 descriptions) because products are normalized on every read.
  * @param {unknown} value
  */
 export function sanitizeDescription(value) {
@@ -212,7 +212,7 @@ function memoRich(text) {
     const hit = richCache.get(text);
     if (hit !== undefined)
         return hit;
-    if (richCache.size >= 2000)
+    if (richCache.size >= 10000)
         richCache.clear();
     const cleaned = sanitizeRich(text);
     richCache.set(text, cleaned);
@@ -244,7 +244,7 @@ export function descriptionHtml(value) {
  * @returns {{price: number|null, interval: ''|'month'|'year'}}
  */
 export function parseDisplayPrice(text) {
-    const raw = inputText(text);
+    const raw = inputText(text).slice(0, PRODUCT_LIMITS.priceLabel);
     const pattern = /(\d{1,3}(?:(?:[ \u00a0\u202f]|\.(?=\d{3}(?!\d))|,(?=\d{3}(?!\d)))\d{3})+|\d+)(?:([.,])(\d{1,2}))?/g;
     const found = [];
     for (let match = pattern.exec(raw); match; match = pattern.exec(raw)) {
@@ -427,7 +427,8 @@ export function queryCatalog(products, categories, query = {}) {
     const cats = Array.isArray(categories) ? categories : [];
     const sortValue = queryValue(query.sort);
     const sort = ['manual', 'price-asc', 'price-desc', 'newest', 'best'].includes(sortValue) ? sortValue : 'manual';
-    const page = Math.max(1, Math.floor(Number(queryValue(query.page))) || 1);
+    const pageNumber = Math.floor(Number(queryValue(query.page)));
+    const page = Number.isFinite(pageNumber) && pageNumber >= 1 ? Math.min(pageNumber, 1e6) : 1;
     let limit = Math.floor(Number(queryValue(query.limit)));
     if (!limit || limit < 1)
         limit = 24;

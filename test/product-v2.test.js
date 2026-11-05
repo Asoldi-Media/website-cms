@@ -500,3 +500,26 @@ test('a draft is hidden on the shop pages, and a handle cannot copy another prod
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a review for a draft product is refused, a page number that is not finite is page 1, and a long price text parses fast', async () => {
+  const { queryCatalog, parseDisplayPrice, normalizeProduct } = await import('../server/catalog.js');
+  const list = [normalizeProduct({ id: 'a', name: 'A', price: 1 })];
+  for (const page of ['Infinity', '1e400', '-5', 'x']) assert.equal(queryCatalog(list, [], { page }).page, 1);
+  const started = Date.now();
+  parseDisplayPrice('1a'.repeat(50000));
+  assert.ok(Date.now() - started < 1000);
+  assert.equal(normalizeProduct({ id: 't', name: 'Plan', productType: 'tiers', price: 1499, plan: { ctaMode: 'buy', interval: 'month' } }).kind, 'subscription');
+  assert.equal(normalizeProduct({ id: 't', name: 'Plan', productType: 'tiers', price: 1499, plan: { ctaMode: 'contact', interval: 'month' } }).kind, 'service');
+  const root = mkdtempSync(path.join(tmpdir(), 'cms-draft-review-'));
+  const cms = await bootCms({ dataPath: root, adminSecret: 'test-secret', siteKey: 'draft-review' });
+  try {
+    const headers = await login(cms.base);
+    const json = { ...headers, 'Content-Type': 'application/json' };
+    const draft = await fetch(`${cms.base}/products`, { method: 'POST', headers: json, body: JSON.stringify({ name: 'Utkast', price: 5, status: 'draft', reviewsEnabled: true }) }).then((res) => res.json());
+    const review = await fetch(`${cms.base}/reviews`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ productId: draft.id, rating: 5, name: 'A', email: 'a@example.com', text: 'Bra vare' }) });
+    assert.equal(review.status, 404);
+  } finally {
+    await cms.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
