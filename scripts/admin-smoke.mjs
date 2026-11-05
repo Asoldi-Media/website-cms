@@ -48,15 +48,21 @@ async function cdpUrl(raw) {
   return url.toString().replace(/\/$/, '');
 }
 
-async function waitForHttp(url, timeoutMs = 30000) {
+/**
+ * Waits for the dev server (a slow or busy machine can take over a minute to load the CMS). On a
+ * timeout or an early exit the error carries the end of the server's own output.
+ */
+async function waitForServer(url, server, timeoutMs = 120000) {
   const until = Date.now() + timeoutMs;
+  const tail = () => server.log.join('').trim().split(/\r?\n/).slice(-8).join(' | ');
   for (;;) {
+    if (server.child.exitCode !== null) throw new Error(`the dev server exited (${server.child.exitCode}): ${tail()}`);
     try {
       const res = await fetch(url);
       if (res.ok || res.status < 500) return;
     }
     catch { /* not up yet */ }
-    if (Date.now() > until) throw new Error(`${url} did not answer`);
+    if (Date.now() > until) throw new Error(`${url} did not answer within ${timeoutMs / 1000} s: ${tail() || 'no output'}`);
     await new Promise((r) => setTimeout(r, 200));
   }
 }
@@ -181,7 +187,7 @@ async function runPreset(browser, preset, index, options) {
     note(`seeded ${Object.entries(seeded.counts).map(([k, n]) => `${k} ${n}`).join(', ') || 'nothing'}${seeded.kept.length ? `; kept ${seeded.kept.join(', ')}` : ''}`);
     const server = startDevServer({ dataPath, siteDir, hubConfig: preset.hubFile, port, host: bind });
     child = server.child;
-    await waitForHttp(`http://127.0.0.1:${port}/api/cms/config`);
+    await waitForServer(`http://127.0.0.1:${port}/api/cms/config`, server);
     const origin = `http://${host}:${port}`;
     const ownHosts = new Set([new URL(origin).host, `127.0.0.1:${port}`]);
     const contextFor = async (width, token) => {
@@ -415,7 +421,7 @@ async function runGalleryJob(browser, options, port) {
     await seedPreset({ id: preset.id, dataPath, shift: true });
     const server = startDevServer({ dataPath, siteDir, hubConfig: preset.hubFile, port, host: bind });
     child = server.child;
-    await waitForHttp(`http://127.0.0.1:${port}/api/cms/config`);
+    await waitForServer(`http://127.0.0.1:${port}/api/cms/config`, server);
     const origin = `http://${host}:${port}`;
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', locale: 'nb-NO', timezoneId: 'Europe/Oslo' });
     contexts.push(context);
