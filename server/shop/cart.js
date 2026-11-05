@@ -74,6 +74,8 @@ export function readCart(req, secret) {
       email: clean(data.e, 160),
       consent: data.k === 1,
       note: clean(data.n, 500),
+      // "Nei takk" on the soft opt-in notice (compact key so); older cookies have none.
+      ...(data.so === 1 ? { softOptOut: true } : {}),
     };
   } catch {
     return emptyCart();
@@ -98,6 +100,7 @@ export function encodeCart(cart, secret) {
   if (cart.methodId) data.m = cart.methodId;
   if (cart.email) data.e = cart.email;
   if (cart.consent) data.k = 1;
+  if (cart.softOptOut) data.so = 1;
   if (cart.note) data.n = cart.note;
   const body = Buffer.from(JSON.stringify(data)).toString('base64url');
   return `${body}.${sign(secret, body)}`;

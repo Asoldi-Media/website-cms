@@ -17,11 +17,21 @@
  *   GET  /email/status        staff: mode, key ids, last tick, due steps (no key, no address)
  *   GET  /email/quota         staff: the hub's quota view for this site
  *   GET  /email/outbox        staff: the local outbox (local mode)
+ * Templates and consent (any engine mode; the engine's contacts and templates, server/email/email-state.js):
+ *   POST /email/templates/:id/preview     staff: { kind?, sample? } the template rendered with sample data -> { subject, html, text, check }
+ *   POST /email/templates/reset/:key      owner: put a system template back to what the generator makes
+ *   POST /email/test-send                 owner: { templateId | automation | campaignId, to? } a [TEST] mail of a template
+ *   GET  /email/confirm?token=            public: the double opt-in page (changes nothing)
+ *   POST /email/confirm { token }         public: confirm the double opt-in
+ *   POST /email/signups/resume            owner: let the double opt-in mail go again after a signup surge
  * Test clock (only with CMS_EMAIL_TEST_CLOCK=1 or NODE_ENV=test, loopback only):
  *   POST /email/_tick         { now, daily? } run the tick (and a daily slot) at a simulated time
  * The route feature table (server/feature-routes.js) guards them like every other route.
  */
 import express from 'express';
+import { formatMoney } from '../shop/money.js';
+import { generateSystemTemplate, SYSTEM_TEMPLATES } from './brand-templates.js';
+import { escapeHtml, renderEmail } from './render.js';
 import { hostnameFromHostHeader, isLoopbackOrPrivateHostname } from '../local-open.js';
 import { requireOwner } from '../ranks.js';
 import { EMAIL_SIGNATURE_HEADER } from './key.js';
@@ -74,7 +84,7 @@ function parsedBody(req) {
  * Mount the routes. deps: engine (server/email/index.js), dataPath, adminAuth (staff), ownerAuth
  * (any signed-in rank; the route checks the owner), settingsSpec, clock.
  */
-export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAuth, settingsSpec, clock = () => Date.now(), testClock = false }) {
+export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAuth, settingsSpec, clock = () => Date.now(), testClock = false, emailState = null, templates = null, store = null, shop = null, siteOrigin = () => '' }) {
     const rawText = express.text({ type: () => true, limit: SIGNED_BODY_LIMIT });
 
     function signedByHub(req, res, next) {
@@ -171,6 +181,154 @@ export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAut
         const answer = await engine.hub.quota();
         res.status(answer.status === 200 ? 200 : 502).json(answer.status === 200 ? { mode: 'engine', quota: answer.body } : { mode: 'engine', quota: null, code: answer.body?.code || 'hub_error' });
     });
+
+    /** Sample merge values from the shop's own data (latest product and order), so a preview looks like the real mail. */
+    function sampleValues(ctx, origin, now) {
+        const products = store?.getAllProducts?.() || [];
+        const product = products.filter((p) => p && p.name).slice(-1)[0] || null;
+        const orders = store?.getAllOrders?.() || [];
+        const order = orders.slice(-1)[0] || null;
+        const currency = String(shop?.db?.getSettings?.().currency || 'nok').toLowerCase();
+        const name = product?.name || 'Eksempelprodukt';
+        const priceMinor = Number.isFinite(Number(product?.price)) && Number(product.price) > 0 ? Math.round(Number(product.price) * 100) : 49900;
+        const imageUrl = String(product?.imageUrl || '');
+        const image = /^https:\/\//i.test(imageUrl) ? imageUrl : /^\//.test(imageUrl) && /^https:/i.test(origin) ? `${origin}${imageUrl}` : '';
+        const cell = 'padding:8px 0;border-bottom:1px solid #e5e5e5;font-size:15px;';
+        const cartLines = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;margin:0 0 16px 0;"><tr>${image ? `<td width="72" style="${cell}"><img src="${escapeHtml(image)}" alt="${escapeHtml(name)}" width="64" style="display:block;border:0;"></td>` : ''}<td style="${cell}">${escapeHtml(name)}<br>Antall: 1</td><td align="right" style="${cell}">${escapeHtml(formatMoney(priceMinor, currency))}</td></tr></table>`;
+        const base = origin || 'https://example.com';
+        return {
+            firstName: 'Kari',
+            fullName: 'Kari Nordmann',
+            businessName: ctx.name,
+            email: 'kari@example.com',
+            shopName: ctx.name || 'Butikken',
+            shopUrl: base,
+            cartLines,
+            cartTotal: formatMoney(priceMinor, currency),
+            recoveryUrl: `${base}/api/cms/cart`,
+            discountCode: '',
+            discountText: '',
+            discountExpires: '',
+            orderNumber: order?.number || '1001',
+            productName: name,
+            reviewButtons: `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 16px 0;"><tr><td><a href="${escapeHtml(base)}/api/cms/shop" style="display:inline-block;padding:10px 16px;color:${ctx.design.accentText};background-color:${ctx.design.accent};text-decoration:none;">Skriv en omtale</a></td></tr></table>`,
+            googleReviewUrl: '',
+            lastOrderDate: new Date(now - 90 * 86_400_000).toISOString().slice(0, 10),
+            lastProductName: name,
+            confirmUrl: `${base}/api/cms/email/confirm?token=eksempel`,
+            productUrl: `${base}/api/cms/shop/product/${encodeURIComponent(product?.id || 'eksempel')}`,
+        };
+    }
+
+    function mountTemplateRoutes() {
+        router.post('/email/templates/reset/:key', ownerAuth, owner, async (req, res) => {
+            if (!emailState.active()) {
+                res.status(404).json({ message: 'Not found', code: 'disabled' });
+                return;
+            }
+            const key = String(req.params.key || '');
+            if (!Object.prototype.hasOwnProperty.call(SYSTEM_TEMPLATES, key)) {
+                res.status(404).json({ message: 'Unknown system template', code: 'unknown_template' });
+                return;
+            }
+            const ctx = await emailState.renderContext();
+            const row = templates.resetSystem(key, generateSystemTemplate(key, { design: ctx.design, language: ctx.emailSettings.language, siteName: ctx.name }));
+            res.json({ template: row });
+        });
+
+        router.post('/email/templates/:id/preview', adminAuth, async (req, res) => {
+            if (!emailState.active()) {
+                res.status(404).json({ message: 'Not found', code: 'disabled' });
+                return;
+            }
+            const template = templates.getById(req.params.id);
+            if (!template) {
+                res.status(404).json({ message: 'Template not found' });
+                return;
+            }
+            const body = isPlainObject(req.body) ? req.body : {};
+            const ctx = await emailState.renderContext();
+            const now = clock();
+            const values = { ...sampleValues(ctx, siteOrigin(req), now), ...(isPlainObject(body.sample) ? body.sample : {}) };
+            const kind = String(body.kind || template.kind || 'campaign');
+            const mail = renderEmail(template, { kind, values, identity: ctx.identity, design: ctx.design, imageHosts: engine.status().emailConfig?.imageHosts || null, now });
+            res.json({ kind, subject: mail.subject, html: mail.html, text: mail.text, check: mail.check });
+        });
+
+        router.post('/email/test-send', ownerAuth, owner, async (req, res) => {
+            const body = isPlainObject(req.body) ? req.body : {};
+            if (body.campaignId) {
+                res.status(400).json({ ok: false, code: 'campaign_unavailable' });
+                return;
+            }
+            const ctx = await emailState.renderContext();
+            let key = String(body.templateId || '');
+            if (!key && body.automation) {
+                const part = ctx.emailSettings[String(body.automation)];
+                key = String(part?.template || '');
+            }
+            const known = Object.prototype.hasOwnProperty.call(SYSTEM_TEMPLATES, key);
+            const template = key ? templates.getById(key) || (known ? generateSystemTemplate(key, { design: ctx.design, language: ctx.emailSettings.language, siteName: ctx.name }) : null) : null;
+            if (!template) {
+                res.status(404).json({ ok: false, code: 'template_not_found' });
+                return;
+            }
+            const to = String(body.to || req.admin?.email || req.actor?.email || '').trim().toLowerCase();
+            if (!/^[^\s@<>,;"]+@[^\s@<>,;"']+\.[^\s@<>,;"']+$/.test(to)) {
+                res.status(400).json({ ok: false, code: 'bad_recipient' });
+                return;
+            }
+            const now = clock();
+            // A test mail is not marketing: it needs no unsubscribe link or sender block, but it still has to be a sound email.
+            const mail = renderEmail(template, { kind: 'test', values: sampleValues(ctx, siteOrigin(req), now), identity: ctx.identity, design: ctx.design, imageHosts: engine.status().emailConfig?.imageHosts || null, now });
+            if (!mail.check.ok) {
+                res.status(422).json({ ok: false, code: 'quality', errors: mail.check.errors });
+                return;
+            }
+            const answer = await engine.sendRendered({ to, subject: mail.subject, html: mail.html, text: mail.text });
+            res.status(answer.status || 502).json(answer.body || { ok: false });
+        });
+
+        const confirmPage = (title, text, form = '') => `<!doctype html><html lang="nb"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(title)}</title></head><body style="font-family:system-ui,Arial,sans-serif;max-width:480px;margin:48px auto;padding:0 16px;"><h1 style="font-size:1.4rem;">${escapeHtml(title)}</h1><p>${escapeHtml(text)}</p>${form}</body></html>`;
+
+        router.get('/email/confirm', (req, res, next) => {
+            if (!emailState.active())
+                return next();
+            res.set('Cache-Control', 'no-store');
+            const token = String(req.query?.token || '').slice(0, 600);
+            const read = emailState.readDoiToken(token, clock());
+            if (!read.ok) {
+                res.status(400).type('html').send(confirmPage('Lenken virker ikke', read.code === 'expired' ? 'Lenken er for gammel. Meld deg på igjen.' : 'Lenken er ugyldig. Meld deg på igjen.'));
+                return;
+            }
+            res.type('html').send(confirmPage('Bekreft påmeldingen', 'Trykk på knappen for å bekrefte at du vil motta e-post.', `<form method="post" action="/api/cms/email/confirm"><input type="hidden" name="token" value="${escapeHtml(token)}"><button type="submit" style="padding:12px 20px;font-size:1rem;">Bekreft påmeldingen</button></form>`));
+        });
+
+        router.post('/email/confirm', express.urlencoded({ extended: false, limit: '4kb' }), (req, res, next) => {
+            if (!emailState.active())
+                return next();
+            res.set('Cache-Control', 'no-store');
+            const body = isPlainObject(req.body) ? req.body : {};
+            const wantsJson = /application\/json/i.test(String(req.get('accept') || '')) || req.is('json') === 'json';
+            const result = emailState.confirm(String(body.token || ''), { ip: emailState.clientAddress(req), now: clock() });
+            if (wantsJson) {
+                res.status(result.ok ? 200 : 400).json(result.ok ? { ok: true, already: result.already === true } : { ok: false, code: result.code });
+                return;
+            }
+            res.status(result.ok ? 200 : 400).type('html').send(result.ok ? confirmPage('Takk, du er påmeldt', 'Påmeldingen er bekreftet.') : confirmPage('Lenken virker ikke', 'Lenken er ugyldig eller for gammel. Meld deg på igjen.'));
+        });
+
+        router.post('/email/signups/resume', ownerAuth, owner, (_req, res) => {
+            if (!emailState.active()) {
+                res.status(404).json({ message: 'Not found', code: 'disabled' });
+                return;
+            }
+            res.json(emailState.resumeDoi());
+        });
+    }
+
+    if (emailState && templates)
+        mountTemplateRoutes();
 
     if (testClock) {
         // The email test clock (CMS_EMAIL_TEST_CLOCK=1 or NODE_ENV=test; never on a live site): run the email tick,

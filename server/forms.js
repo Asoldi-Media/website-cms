@@ -4,7 +4,7 @@
  * Works without JS (urlencoded POST, then redirect) and with `forms-runtime.js`.
  */
 const HONEYPOT_FIELDS = ['_gotcha', '_honey', 'website_url_hp'];
-const INTERNAL_FIELDS = new Set(['_cms_return', 'site_key', ...HONEYPOT_FIELDS]);
+const INTERNAL_FIELDS = new Set(['_cms_return', 'site_key', '_ts', ...HONEYPOT_FIELDS]);
 function text(value = '') {
     if (Array.isArray(value))
         return value.map((v) => text(v)).filter(Boolean).join(', ');
@@ -173,7 +173,7 @@ export function errorMessageFor(language = '') {
     return DEFAULT_ERROR[lang] || DEFAULT_ERROR.en;
 }
 /** Browser runtime at `/api/cms/forms-runtime.js`. Capture-phase submit, then JSON POST. */
-export function formsRuntimeScript({ messages = {} } = {}) {
+export function formsRuntimeScript({ messages = {}, timeTrap = false } = {}) {
     const config = JSON.stringify({
         success: messages.success || {},
         error: messages.error || DEFAULT_ERROR.en,
@@ -193,7 +193,7 @@ function serialize(root){
     if (f.tagName==='SELECT' && f.multiple){ var vals=[]; for (var j=0;j<f.options.length;j++){ if (f.options[j].selected) vals.push(f.options[j].value); } out[name]=vals.join(', '); continue; }
     out[name] = f.value;
   }
-  out._cms_page = location.pathname;
+  out._cms_page = location.pathname;${timeTrap ? " if (window.__cmsTs) out._ts = window.__cmsTs;" : ""}
   return out;
 }
 function invalid(root){
@@ -264,7 +264,7 @@ document.addEventListener('keydown', function(e){
 try {
   var q = new URLSearchParams(location.search); var okId = q.get('cms-form')==='ok' ? q.get('form') : null;
   if (okId){ var el = document.querySelector('[data-cms-form="'+okId.replace(/"/g,'')+'"]'); if (el){ showSuccess(el, el.getAttribute('data-cms-success') || CFG.success[okId] || ''); el.scrollIntoView({block:'center'}); } }
-} catch(err) {}
+} catch(err) {}${timeTrap ? "\ntry { fetch('/api/cms/forms/ts', { headers:{ Accept:'application/json' }, credentials:'same-origin' }).then(function(r){ return r.ok ? r.json() : null; }).then(function(d){ if (d && d.ts) window.__cmsTs = d.ts; }).catch(function(){}); } catch(e) {}" : ""}
 try { var s=document.createElement('script'); s.src='/api/cms/analytics/collect.js'; s.defer=true; document.head.appendChild(s); } catch(e) {}
 })();`;
 }
