@@ -63,15 +63,19 @@ cancel: a paid order is refused with the reason), `label` (notes on the order th
 packing slip per order, or one picking list that adds up the same item over the orders. Every value is
 escaped; the page has no script and is served with a locked-down content security policy.
 
-An imported order is read-only: edit, ship, refund, resend and cancel answer 409.
+An imported order is read-only: edit, ship, refund, resend, cancel, note and label answer 409. A numbered order keeps its test flag: a `PUT` cannot turn it into (or out of) a test order, so the number series stays gap-free.
 
 ## Historic orders import
 
 `POST /shop/admin/orders/import` (owner) takes CSV (`text/csv`, 5 MB) or JSON (`[...]`, `{ orders: [...] }`
-or `{ csv }`), at most 5000 rows, `?dryRun=1` to see the result without writing. Column names are matched in
+or `{ csv }`, 2 MB: the limit of the site's JSON parser; send larger lists as CSV), at most 5000 rows, `?dryRun=1` to see the result without writing. Column names are matched in
 Norwegian and English: order id (`Ordrenummer`, `id`), date (`Dato`), name (`Kunde`), e-mail (`E-post`),
 phone, total (`Totalt`, in kroner), currency, items (`Varer`) or `lines: [{ name, quantity, total }]`,
 address, postal, city, country.
+
+Dates are read day first when written `02.01.2025` or `2.1.2025` (with an optional time) and as ISO (`2025-01-02`). Other
+all-numeric forms such as `03/04/2025` are refused as ambiguous. Totals may use `1 234,50`, `1.234,50`, `1234.50` or
+`1,234.50`. The whole import runs as one pass over the orders and one over the customer list.
 
 - Each row becomes a read-only order with its own date, `H-` number, and `source: 'import'`. It is
   counted as a sale, never in the VAT report, and never uses a real order number.
@@ -125,5 +129,6 @@ at once instead of after the next hub check.
 | The site's feature flags | the hub's answer (cached 60 seconds) -> the last good answer saved on disk -> the seed's `setup.legacyFeatures` / `setup.features.legacy` with its `catalogType` -> the built-in defaults |
 | A settings section | a spec of a higher revision (the hub's `pendingSettings` or the seed's `setup`) -> for a section no spec decided: the seed's copy. A section the owner changed (edit time, or a value that differs from the hash the last spec left) is kept unless the spec forces it |
 | The order of sections inside one spec | the order the spec lists them; each is validated and applied alone, so an invalid section never stops the rest |
+| Settings sections and the hash rule | A section counts as edited when its edit time is newer or when its current value no longer hashes to the `appliedHash` a spec left. The hash covers the whole value the section's reader returns, so a CMS release that adds a default key to a shop section has to re-stamp the ledger in a migration, or every applied section reads as edited |
 | The shop mode | `cms/shop-mode.json` -> a `shop.mode` section kept in `site-settings.json` -> `sell` for a seed of version 1 or without setup -> `closed` for a version 2 shop plan without a mode -> `sell` |
 | A customer's name, phone and address | the owner's edit and the newest order; a historic import fills only what is empty |

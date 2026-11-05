@@ -18,7 +18,7 @@ import { productVariants, variantStockQty } from './product.js';
 import { emitStockChanges } from './stock.js';
 import { renderOrderSheets, PRINT_KINDS } from './order-print.js';
 import { isSignInFileName } from '../secret.js';
-import { listUnifiedOrders, toUnifiedOrder, unifiedOrders } from '../orders.js';
+import { isReadOnlyOrder, listUnifiedOrders, toUnifiedOrder, unifiedOrders } from '../orders.js';
 import { importOrders, parseImportInput } from '../orders-import.js';
 import { SHOP_MODE_VALUES } from '../shop-mode.js';
 
@@ -351,6 +351,8 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
     }
   });
   router.post('/orders/:id/note', adminAuth, (req, res) => {
+    const target = store.getOrderById(req.params.id);
+    if (target && isReadOnlyOrder(target)) return res.status(409).json({ message: 'Ordren er importert fra tidligere salg og kan ikke endres.' });
     const order = shop.addEvent(req.params.id, 'note', clean(req.body?.text, 500), actor(req));
     if (!order) return res.status(404).json({ message: 'Fant ikke ordren.' });
     res.json(order);
@@ -398,6 +400,7 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
           return { id, ok: true, number: cancelled.number, status: cancelled.status };
         }
         if (action === 'label') {
+          if (isReadOnlyOrder(order)) return { id, ok: false, status: 409, error: 'Ordren er importert fra tidligere salg og kan ikke endres.' };
           const labelled = shop.addEvent(id, 'label', `Fraktetikett skrevet ut${carrier ? ` (${carrier})` : ''}.`, by);
           return { id, ok: Boolean(labelled), number: order.number };
         }

@@ -167,44 +167,70 @@ export function createCustomers({ db, dataPath, events: bus = NO_EVENTS, clock =
      * Add an order to its customer (made on the first order). Returns { row, created }, or null
      * without a usable e-mail. `source` is 'checkout' (default) or 'import'.
      */
-    function upsertFromOrder(order, { source = 'checkout', silent = false, orderAt: orderTime = '' } = {}) {
+    /** Add one order to its customer row inside `rows`. Returns { row, created }, or null without a usable e-mail. */
+    function applyOrder(rows, order, { source = 'checkout', orderAt: orderTime = '' } = {}, now = clock()) {
         const address = normalizeCustomerEmail(order?.customerEmail);
         if (!address)
             return null;
-        const now = clock();
         const at = new Date(now).toISOString();
-        const result = change((rows) => {
-            let row = rows.find((c) => c.email === address);
-            const created = !row;
-            if (!row) {
-                row = blankRow(address, source, now);
-                rows.push(row);
-            }
-            // A historic order never replaces what a newer order or the owner already put on the row.
-            const history = source === 'import';
-            row.name = (history ? row.name || clean(order.customerName, 120) : clean(order.customerName, 120) || row.name);
-            row.phone = (history ? row.phone || clean(order.customerPhone, 40) : clean(order.customerPhone, 40) || row.phone);
-            if (order.shippingAddress?.line && !(history && row.address))
-                row.address = order.shippingAddress;
-            const orderAt = clean(orderTime, 40) || clean(order.createdAt, 40) || at;
-            if (!row.orderIds.includes(order.id)) {
-                row.orderIds.push(order.id);
-                row.totalSpentMinor = (row.totalSpentMinor || 0) + (Number(order.totalMinor) || 0);
-                if (!row.firstOrderAt || orderAt < row.firstOrderAt)
-                    row.firstOrderAt = orderAt;
-                if (!row.lastOrderAt || orderAt > row.lastOrderAt)
-                    row.lastOrderAt = orderAt;
-            }
-            row.orderCount = row.orderIds.length;
-            if (!row.sources.includes(source))
-                row.sources.push(source);
-            row.updatedAt = at;
-            return { rows, result: { row: { ...row }, created } };
-        });
+        let row = rows.find((c) => c.email === address);
+        const created = !row;
+        if (!row) {
+            row = blankRow(address, source, now);
+            rows.push(row);
+        }
+        // A historic order never replaces what a newer order or the owner already put on the row.
+        const history = source === 'import';
+        row.name = (history ? row.name || clean(order.customerName, 120) : clean(order.customerName, 120) || row.name);
+        row.phone = (history ? row.phone || clean(order.customerPhone, 40) : clean(order.customerPhone, 40) || row.phone);
+        if (order.shippingAddress?.line && !(history && row.address))
+            row.address = order.shippingAddress;
+        const orderAt = clean(orderTime, 40) || clean(order.createdAt, 40) || at;
+        if (!row.orderIds.includes(order.id)) {
+            row.orderIds.push(order.id);
+            row.totalSpentMinor = (row.totalSpentMinor || 0) + (Number(order.totalMinor) || 0);
+            if (!row.firstOrderAt || orderAt < row.firstOrderAt)
+                row.firstOrderAt = orderAt;
+            if (!row.lastOrderAt || orderAt > row.lastOrderAt)
+                row.lastOrderAt = orderAt;
+        }
+        row.orderCount = row.orderIds.length;
+        if (!row.sources.includes(source))
+            row.sources.push(source);
+        row.updatedAt = at;
+        return { row: { ...row }, created };
+    }
+
+    function upsertFromOrder(order, options = {}) {
+        if (!normalizeCustomerEmail(order?.customerEmail))
+            return null;
+        const result = change((rows) => ({ rows, result: applyOrder(rows, order, options) }));
         // A silent upsert (the historic orders import) makes the row without telling the automations about a new customer.
-        if (result?.created && !silent)
-            bus.emit('customer.created', { customerId: result.row.id, email: address });
+        if (result?.created && !options.silent)
+            bus.emit('customer.created', { customerId: result.row.id, email: normalizeCustomerEmail(order.customerEmail) });
         return result;
+    }
+
+    /**
+     * Add many historic orders in one read and one write under one lock (one pass instead of one per order).
+     * Always silent. Returns [{ order, row, created }] for the orders with a usable e-mail; `created` is true on
+     * the first order that made a new customer row.
+     */
+    function upsertManyFromOrders(orders, { source = 'import' } = {}) {
+        return change((rows) => {
+            const out = [];
+            const known = new Set(rows.map((r) => r.email));
+            for (const order of orders) {
+                const address = normalizeCustomerEmail(order?.customerEmail);
+                if (!address)
+                    continue;
+                const had = known.has(address);
+                known.add(address);
+                const done = applyOrder(rows, order, { source, orderAt: order.purchasedAt });
+                out.push({ order, row: done.row, created: !had });
+            }
+            return { rows, result: out };
+        });
     }
 
     /**
@@ -318,5 +344,5 @@ export function createCustomers({ db, dataPath, events: bus = NO_EVENTS, clock =
         });
     }
 
-    return { all, get, getById, upsertFromOrder, setMarketingConsent, patchEmail, list, update, erase };
+    return { all, get, getById, upsertFromOrder, upsertManyFromOrders, setMarketingConsent, patchEmail, list, update, erase };
 }

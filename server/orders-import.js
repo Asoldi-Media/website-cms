@@ -88,16 +88,44 @@ export function importKeyFor({ externalId, purchasedAt, email, name, totalMinor,
     return `imp_${createHash('sha256').update(basis).digest('hex').slice(0, 24)}`;
 }
 
+/**
+ * A date as milliseconds, or NaN. Day first for 14.03.2025 and 14.3.2025 (an nb-NO spreadsheet), with an optional
+ * time; ISO dates and text months go through Date.parse. Other numeric forms (03/04/2025) are refused: they read
+ * two ways and a wrong date cannot be corrected afterwards.
+ */
+export function parseImportDate(text) {
+    const value = String(text ?? '').trim();
+    const dotted = /^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:[ T,]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(value);
+    if (dotted) {
+        const [day, month, year, hour, minute, second] = dotted.slice(1).map((part) => (part === undefined ? 0 : Number(part)));
+        const ms = Date.UTC(year, month - 1, day, hour, minute, second);
+        const back = new Date(ms);
+        const ok = back.getUTCFullYear() === year && back.getUTCMonth() === month - 1 && back.getUTCDate() === day && hour < 24 && minute < 60 && second < 60;
+        return ok ? ms : NaN;
+    }
+    if (/^\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}(?!\d)/.test(value) && !/^\d{4}-\d{2}-\d{2}/.test(value))
+        return NaN;
+    return Date.parse(value);
+}
+
+/** "1.234,50" (dot for thousands, comma for decimals) as "1234.50"; other forms are left to parseMajor. */
+function dotThousandsToPlain(value) {
+    if (typeof value !== 'string')
+        return value;
+    const compact = value.replace(/\s/g, '').replace(/^kr\.?/i, '').replace(/kr\.?$/i, '');
+    return /^-?\d{1,3}(\.\d{3})+,\d+$/.test(compact) ? compact.replace(/\./g, '').replace(',', '.') : value;
+}
+
 /** One input row as the order fields to store, or { error }. `currency` is the shop's default. */
 export function importRowToOrder(raw, { currency = 'nok' } = {}) {
     const dateText = clean(pick(raw, 'date'), 40);
-    const ms = Date.parse(dateText);
+    const ms = parseImportDate(dateText);
     if (!dateText || !Number.isFinite(ms))
         return { error: 'Datoen mangler eller kan ikke leses.' };
     if (ms > Date.now() + 86_400_000)
         return { error: 'Datoen ligger frem i tid.' };
     const cur = normalizeCurrency(pick(raw, 'currency'), normalizeCurrency(currency));
-    const total = parseMajor(pick(raw, 'total'));
+    const total = parseMajor(dotThousandsToPlain(pick(raw, 'total')));
     if (total == null || total < 0)
         return { error: 'Beløpet mangler eller er ugyldig.' };
     const totalMinor = toMinor(total, cur);
@@ -204,18 +232,30 @@ export function importOrders(shop, rows, { dryRun = false } = {}) {
     }
     if (!fresh.length)
         return result;
-    const made = store.createOrders(fresh.map((f) => f.input), { assignNumber: () => shop.nextImportNumber() });
+    // One counters write for the whole block (a refused row, which the checks above make rare, only skips a number).
+    let nextNumber = shop.db.reserveNumbers('import', fresh.length, 1);
+    const made = store.createOrders(fresh.map((f) => f.input), { assignNumber: () => `H-${nextNumber++}` });
     for (const rejected of made.rejected)
         invalid.push({ row: fresh[rejected.index].row, message: rejected.error });
     result.imported = made.orders.length;
     result.totalMinor = made.orders.reduce((sum, o) => sum + o.totalMinor, 0);
     // Customers are counted once each: made by this import, or already there and now linked to more orders.
+    // One read and one write of the customer list for the whole import, retried when the list is busy.
     const madeNow = new Set();
     const linked = new Set();
-    for (const order of made.orders) {
-        const customer = shop.upsertCustomer(order, { source: 'import', silent: true, orderAt: order.purchasedAt });
-        if (!customer)
-            continue;
+    let done = null;
+    for (let attempt = 0; attempt < 3 && !done; attempt += 1) {
+        try {
+            done = shop.customers.upsertManyFromOrders(made.orders, { source: 'import' });
+        }
+        catch (error) {
+            if (error?.code !== 'busy')
+                throw error;
+        }
+    }
+    if (!done)
+        result.customersBusy = true;
+    for (const customer of done || []) {
         if (customer.created)
             madeNow.add(customer.row.id);
         else if (!madeNow.has(customer.row.id))

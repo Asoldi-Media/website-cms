@@ -96,11 +96,20 @@ export function createShopDb(dataPath) {
     return value;
   }
 
+  /** Reserve `count` numbers of a series with one write. Returns the first; the block is first..first+count-1. */
+  function reserveNumbers(series, count, start = 1) {
+    const counters = read('counters', {}) || {};
+    const first = Math.max(Number(counters[series]) || 0, start - 1) + 1;
+    counters[series] = first + Math.max(0, count) - 1;
+    if (count > 0) write('counters', counters);
+    return first;
+  }
+
   function audit(entry) {
     const rows = list('audit');
     rows.push({ at: new Date().toISOString(), ...entry });
     save('audit', rows.slice(-1000));
   }
 
-  return { dir, read, write, list, save, upsert, remove, find, getSettings, saveSettings, nextNumber, audit };
+  return { dir, read, write, list, save, upsert, remove, find, getSettings, saveSettings, nextNumber, reserveNumbers, audit };
 }

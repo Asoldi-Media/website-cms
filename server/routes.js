@@ -1179,8 +1179,11 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         }
         // The number is fixed once an order has one, and the source and import fields never change.
         const { source: _source, importKey: _importKey, externalId: _externalId, ...input } = req.body || {};
-        if (current?.number)
+        if (current?.number) {
             delete input.number;
+            // A numbered order stays in its series: flipping test would leave a gap in M-/order numbers when test data is cleared.
+            delete input.test;
+        }
         const result = store.updateOrder(req.params.id, input);
         if (!result.ok) {
             res.status(result.error === 'Order not found' ? 404 : 400).json({ message: result.error });
@@ -1268,10 +1271,16 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         // asks the hub for it. Without one the local config is the config, or the fallback config's shop flag, read
         // without fallbackConfig()'s switch side effects.
         // The mode file (shop-mode.js) decides when it exists.
-        shopMode: () => shopMode.read()?.mode || healthShopMode({
-            seed: siteSeed,
-            hubConfig: hubConfig.linked ? hubConfig.current() : hubConfig.current() || { features: { ecommerce: unlinkedShopFlag() } },
-        }),
+        shopMode: () => {
+            // What the guard enforces: the mode file, the kept section, or a v2 shop plan without a mode (closed).
+            const resolved = shopMode.resolve();
+            if (['file', 'section', 'default-closed'].includes(resolved.source))
+                return resolved.mode;
+            return healthShopMode({
+                seed: siteSeed,
+                hubConfig: hubConfig.linked ? hubConfig.current() : hubConfig.current() || { features: { ecommerce: unlinkedShopFlag() } },
+            });
+        },
         publicPath: resolvedPublicPath,
         dataPath: resolvedDataPath,
         shop,
@@ -1643,9 +1652,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         });
     });
     // The shop mode (shop-mode.js): a shop that is not in `sell` mode takes no cart additions and no orders.
-    router.use((req, res, next) => {
-        if (req.method !== 'POST' || (req.path !== '/cart/add' && req.path !== '/checkout'))
-            return next();
+    // The same matcher as the storefront handlers (router.post), so a trailing slash or other letter case is held too.
+    router.post(['/cart/add', '/checkout'], (req, res, next) => {
         const { mode } = shopMode.resolve();
         if (modeSells(mode))
             return next();
