@@ -1,0 +1,196 @@
+// A product description is cleaned on every write, and a Shopify HTML body cannot run script.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Parser } from 'htmlparser2';
+import { parseHTML } from 'linkedom';
+import { RICH_PROFILE, htmlToText, safeUrl } from '../server/sanitize.js';
+import { descriptionHtml, normalizeProduct, publicProduct } from '../server/catalog.js';
+import { migration } from '../server/migrations/2.3.0-products.js';
+import { writeJsonAtomic } from '../server/atomic-write.js';
+import { createStore } from '../server/store.js';
+import { contentRuntimeScript } from '../server/content-runtime.js';
+import { bootCms } from './_cms-boot.js';
+import { TEST_ADMIN_PASSWORD } from './_admin.js';
+
+const read = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+const XSS = JSON.parse(read('./fixtures/xss/vectors.json'));
+const EXTRA = JSON.parse(read('./fixtures/shells/stamped/xss-extra.json')).vectors.map((row) => row.payload);
+const VECTORS = [...XSS.vectors.map((row) => row.payload), ...EXTRA];
+const ALLOWED = new Set(RICH_PROFILE.tags);
+
+/** The same allow-list check the sanitizer tests use. */
+function problems(html) {
+  const found = [];
+  const parser = new Parser({
+    onopentag(name, attribs) {
+      if (!ALLOWED.has(name)) found.push(`tag <${name}>`);
+      for (const [attr, value] of Object.entries(attribs)) {
+        if (!(RICH_PROFILE.attributes[name] || []).includes(attr)) found.push(`attribute ${name}[${attr}]`);
+        if (attr === 'href' || attr === 'src') {
+          const schemes = name === 'img' ? ['http', 'https'] : undefined;
+          if (!safeUrl(value, schemes ? { schemes } : undefined)) found.push(`url ${attr}=${value}`);
+        }
+      }
+    },
+  });
+  parser.write(html);
+  parser.end();
+  if (/<\s*(?:script|iframe|svg|math|object|embed|style|link|meta|base|form)/i.test(html)) found.push('raw executable text');
+  return found;
+}
+
+function assertClean(product, label) {
+  for (const value of [product.description, publicProduct(product).description, publicProduct(product).descriptionHtml]) {
+    assert.deepEqual(problems(value), [], `${label}: ${value}`);
+  }
+}
+
+async function login(base) {
+  const res = await fetch(`${base}/admin/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: TEST_ADMIN_PASSWORD }),
+  });
+  const data = await res.json();
+  return { Authorization: `Bearer ${data.token}` };
+}
+
+async function runRuntime(html, pathname, catalog, config) {
+  for (const name of ['__cmsContentRuntime', '__CMS__', '__cmsContentRefresh']) delete globalThis[name];
+  const { window, document } = parseHTML(html);
+  if (config) window.__CMS__ = config;
+  Object.defineProperty(document, 'cookie', { value: '', configurable: true });
+  const fetchStub = async (url) => ({ ok: true, json: async () => (String(url).includes('catalog') ? catalog : []) });
+  new Function('window', 'document', 'location', 'fetch', 'Promise', contentRuntimeScript())(window, document, { pathname }, fetchStub, Promise);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  return document;
+}
+
+test('a Shopify HTML body is stored and shown without script, handlers or javascript urls', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cms-xss-csv-'));
+  const cms = await bootCms({ dataPath: root, adminSecret: 'test-secret', siteKey: 'xss-csv' });
+  try {
+    const headers = await login(cms.base);
+    const csv = read('./fixtures/products/shopify-xss.csv');
+    const imported = await fetch(`${cms.base}/shop/admin/products/import`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'text/csv' },
+      body: csv,
+    });
+    assert.equal(imported.status, 200, await imported.text());
+    const stored = (await fetch(`${cms.base}/products`, { headers }).then((res) => res.json())).find((product) => product.name === 'Trygg t-skjorte');
+    const catalog = await fetch(`${cms.base}/catalog`).then((res) => res.json());
+    const served = catalog.products.find((product) => product.id === stored.id);
+    const byHandle = await fetch(`${cms.base}/products/${stored.handle}`).then((res) => res.json());
+    for (const value of [stored.description, served.description, served.descriptionHtml, byHandle.description, byHandle.descriptionHtml]) {
+      assert.equal(value.includes('<script'), false, value);
+      assert.equal(/\son[a-z0-9:-]+\s*=/i.test(value), false, value);
+      assert.equal(/javascript:/i.test(value), false, value);
+    }
+    assert.equal(htmlToText(served.descriptionHtml), 'Tekst');
+    assert.equal((served.descriptionHtml.match(/<p>Tekst<\/p>/g) || []).length, 1);
+    const page = '<html><body data-asoldi-page-kind="product-page"><div data-cms-slot="product.description">x</div></body></html>';
+    for (const config of [null, { contract: 2, locale: 'nb-NO', currency: 'NOK' }]) {
+      const document = await runRuntime(page, `/products/${stored.id}`, catalog, config);
+      const slot = document.querySelector('[data-cms-slot="product.description"]');
+      assert.equal(slot.querySelector('p p'), null);
+      assert.equal(slot.querySelector('[onerror], [onclick], [onload]'), null);
+      assert.equal([...slot.querySelectorAll('*')].some((el) => [...el.attributes].some((attr) => attr.name.toLowerCase().startsWith('on'))), false);
+      assert.match(slot.innerHTML, /<p>Tekst<\/p>/);
+    }
+  } finally {
+    await cms.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('every corpus vector stays safe through each product write path', { timeout: 180000 }, async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cms-xss-seed-'));
+  try {
+    const seeded = createStore(root).seedCatalog({
+      products: VECTORS.map((description, index) => ({ id: `seed-${index}`, name: `Seed ${index}`, price: 10, description })),
+    });
+    assert.equal(seeded.seeded, true);
+    for (const product of createStore(root).getAllProducts()) assertClean(product, `seed ${product.id}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  const migratedRoot = mkdtempSync(path.join(tmpdir(), 'cms-xss-mig-'));
+  try {
+    mkdirSync(path.join(migratedRoot, 'cms'), { recursive: true });
+    const rows = VECTORS.map((description, index) => ({ id: `m-${index}`, name: `Mig ${index}`, price: 10, description }));
+    writeFileSync(path.join(migratedRoot, 'cms', 'products.json'), JSON.stringify(rows));
+    migration.run({
+      readJson: (rel, fallback) => {
+        try { return JSON.parse(readFileSync(path.join(migratedRoot, 'cms', rel), 'utf8')); } catch { return fallback; }
+      },
+      writeJson: (rel, value) => writeJsonAtomic(path.join(migratedRoot, 'cms', rel), value),
+    });
+    for (const product of createStore(migratedRoot).getAllProducts()) assertClean(product, `migration ${product.id}`);
+  } finally {
+    rmSync(migratedRoot, { recursive: true, force: true });
+  }
+
+  const httpRoot = mkdtempSync(path.join(tmpdir(), 'cms-xss-http-'));
+  const cms = await bootCms({ dataPath: httpRoot, adminSecret: 'test-secret', siteKey: 'xss-http' });
+  try {
+    const headers = await login(cms.base);
+    const json = { ...headers, 'Content-Type': 'application/json' };
+    for (let index = 0; index < VECTORS.length; index += 1) {
+      const description = VECTORS[index];
+      const created = await fetch(`${cms.base}/products`, { method: 'POST', headers: json, body: JSON.stringify({ name: `Post ${index}`, price: 10, description }) });
+      assert.equal(created.status, 201);
+      const product = await created.json();
+      assertClean(product, `post ${index}`);
+      const updated = await fetch(`${cms.base}/products/${product.id}`, { method: 'PUT', headers: json, body: JSON.stringify({ description: VECTORS[(index + 1) % VECTORS.length] }) });
+      assert.equal(updated.status, 200);
+      assertClean(await updated.json(), `put ${index}`);
+      const cell = `"${description.replace(/"/g, '""')}"`;
+      const csv = `Type,Name,Regular price,Description\nsimple,Csv ${index},${20 + index},${cell}\n`;
+      const imported = await fetch(`${cms.base}/shop/admin/products/import`, { method: 'POST', headers: { ...headers, 'Content-Type': 'text/csv' }, body: csv });
+      assert.equal(imported.status, 200, await imported.clone().text());
+      const row = (await fetch(`${cms.base}/products`, { headers }).then((res) => res.json())).find((item) => item.name === `Csv ${index}`);
+      assertClean(row, `csv ${index}`);
+    }
+  } finally {
+    await cms.close();
+    rmSync(httpRoot, { recursive: true, force: true });
+  }
+});
+
+test('the public payload cleans a description again, even on a row that skipped the store', () => {
+  const row = { ...normalizeProduct({ id: 'raw', name: 'Rå', price: 10 }), description: '<p onclick="x()">Hei</p><script>alert(1)</script>' };
+  for (const value of [publicProduct(row).description, publicProduct(row).descriptionHtml]) {
+    assert.deepEqual(problems(value), [], value);
+    assert.equal(htmlToText(value), 'Hei');
+  }
+});
+
+test('a plain-text description is stored unchanged and escaped when shown', async () => {
+  const text = 'Pris & "kvalitet" <3';
+  const { dir, close, base } = await (async () => {
+    const dataPath = mkdtempSync(path.join(tmpdir(), 'cms-xss-plain-'));
+    const cms = await bootCms({ dataPath, adminSecret: 'test-secret', siteKey: 'xss-plain' });
+    return { dir: dataPath, close: cms.close, base: cms.base };
+  })();
+  try {
+    const headers = await login(base);
+    const json = { ...headers, 'Content-Type': 'application/json' };
+    const created = await fetch(`${base}/products`, { method: 'POST', headers: json, body: JSON.stringify({ name: 'Ren tekst', price: 10, description: text }) }).then((res) => res.json());
+    assert.equal(created.description, text);
+    const pub = publicProduct(created);
+    assert.equal(pub.description, text);
+    assert.equal(pub.descriptionHtml.includes(text), false);
+    assert.match(pub.descriptionHtml, /Pris &amp; &quot;kvalitet&quot; &lt;3/);
+    assert.deepEqual(problems(pub.descriptionHtml), []);
+    assert.equal(descriptionHtml(text).includes('<script'), false);
+  } finally {
+    await close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

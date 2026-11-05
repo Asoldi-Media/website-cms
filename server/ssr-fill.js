@@ -208,6 +208,8 @@ export function productPricing(product, ctx) {
 }
 
 function priceOf(product, ctx) {
+  const label = compact(product?.priceLabel);
+  if (label) return label;
   const { price } = productPricing(product, ctx);
   const raw = price ?? product?.price;
   if (raw == null || raw === '') return '';

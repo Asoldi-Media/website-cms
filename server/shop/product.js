@@ -162,8 +162,9 @@ export function saleActive(product, now = Date.now()) {
   return now >= from && now <= to;
 }
 
-/** Prices in major units (as entered). */
+/** Prices in major units (as entered). A contact plan has no purchasable price. */
 export function variantPricing(product, variant, now = Date.now()) {
+  if (product?.plan && product.plan.ctaMode !== 'buy') return { regular: null, price: null, onSale: false, beforePrice: null };
   const regular = typeof variant?.price === 'number' ? variant.price : typeof product.price === 'number' ? product.price : null;
   if (regular == null) return { regular: null, price: null, onSale: false, beforePrice: null };
   const inheritsPrice = !variant || variant.price === '';
@@ -215,6 +216,8 @@ export function variantStockQty(product, variant) {
 /** Can this product be put in the cart at all (ignores live holds)? */
 export function isBuyable(product) {
   if (!product) return false;
+  if (product.status && product.status !== 'active') return false;
+  if (product.availability === 'coming_soon') return false;
   if (product.contactInsteadOfPrice || product.soldOut) return false;
   if (product.kind === 'giftcard') return product.giftcard.amounts.length > 0 || product.giftcard.allowCustom;
   const variants = productVariants(product);

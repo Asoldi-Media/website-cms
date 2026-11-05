@@ -203,7 +203,7 @@ function fillProduct(product, cats, root){
   var contact=!!(product && product.contactInsteadOfPrice);
   var soldOut=!!(product && product.soldOut);
   var v0=product && product.variants && product.variants[0];
-  var priceText=contact?'':money(v0 && v0.price!=null?v0.price:(product && product.price));
+  var priceText=contact?'':(compact(product && product.priceLabel)||money(v0 && v0.price!=null?v0.price:(product && product.price)));
   var compare=contact?'':(v0 && v0.onSale?String(v0.regularPrice):compact(product && product.comparePrice));
   if (V2 && v0){ compare=(!contact && v0.onSale && typeof v0.beforePrice==='number' && v0.beforePrice>v0.price)?String(v0.beforePrice):''; }
   if (root===document) applyWhen(product && product.productType);
@@ -213,8 +213,9 @@ function fillProduct(product, cats, root){
   setSlot(root,'product.price',{text:priceText,show:!contact && !!priceText});
   setSlot(root,'product.comparePrice',{text:compare?money(compare):'',show:!!compare});
   setSlot(root,'product.contactInsteadOfPrice',{text:compact(product && product.cta)||'Kontakt oss',show:contact});
-  var desc=compact(product && product.description);
-  setSlot(root,'product.description',{html:desc?'<p>'+X(desc)+'</p>':'',show:!!desc});
+  var descHtml=product && product.descriptionHtml;
+  if (descHtml) setSlot(root,'product.description',{html:safeHtml(descHtml),show:!!compact(descHtml)});
+  else { var desc=compact(product && product.description); setSlot(root,'product.description',{html:desc?'<p>'+X(desc)+'</p>':'',show:!!desc}); }
   var included=(product && product.included)||[];
   setSlot(root,'product.included',{html:included.length?'<ul>'+included.map(function(l){return '<li>'+X(compact(l))+'</li>';}).join('')+'</ul>':'',show:included.length>0});
   setSlot(root,'product.allergens',{text:compact(product && product.allergens),show:!!compact(product && product.allergens)});

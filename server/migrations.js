@@ -37,6 +37,7 @@ import { join } from 'path';
 import { removeStaleTemps, writeJsonAtomic } from './atomic-write.js';
 import { BACKUP_MAX_SETS, backupDataDir, listBackups, pinBackup, pruneBackups, releaseBackupPin, restoreBackup } from './backup.js';
 import { migrateFeatureToggles } from './feature-store.js';
+import { migration as productsV2 } from './migrations/2.3.0-products.js';
 import { stampOwnerShopEdits } from './settings-spec.js';
 
 const LEDGER_VERSION = 1;
@@ -667,4 +668,5 @@ export const MIGRATIONS = Object.freeze([
             return { changed: stampOwnerShopEdits(ctx.dataPath, { now: ctx.now }).changed };
         },
     },
+    productsV2,
 ]);
