@@ -48,6 +48,7 @@ registered fails it.
 | `checkouts` (`cms/checkouts.json`) | e-mail, name, cart, reminder consent | finished checkouts 90 days after they started (the daily `privacy.retention` job) | delete the rows |
 | `shop` (`cms/shop/*.json`) | bookings, subscriptions, gift cards, reviews, discount use, sign-in links, sessions, downloads, stock holds, the shop audit log (the withdrawal form's row keeps a salted hash of the client address, never the address) | paid items for bookkeeping | sign-in links, sessions, downloads and holds are deleted; bookings, subscriptions, gift cards and reviews keep what bookkeeping needs without the address, name or phone; discount use counts move to a hashed key; the audit rows lose the address and the client address hash |
 | `email` (`cms/email/*`) | opt-out rows, mail steps, the local outbox; the hub's copy (message log, opt-out record, the mail provider) | step rows 90 days after they close; opt-outs while the site exists | the opt-out moves to a hashed key (it still blocks sends), step rows and outbox mail go, the hub is asked to erase its copy |
+| `test-archive` (`cms/private/test-archive-*.json`) | what a promotion to production cleared: the test orders and the bookings, customers, leads and form answers they or staging made | 30 days after it was made (the daily `privacy.retention` job) | the rows that name the address are removed |
 | `events` (`cms/private/state/events.jsonl`) | addresses in checkout, customer, lead and review events | 14 days | the address is blanked at once |
 | `backups` (`cms/backups/*`) | copies of the stores | at most 30 days and 10 sets | reached when the backup expires |
 
@@ -55,7 +56,7 @@ Not personal data: the visit tracker keeps a daily visitor hash, device class an
 block log keeps routes and keys; settings hold the business's own contact details.
 
 The `privacy.retention` job (daily at 04:10 Oslo time) runs each store's own rule. In this version
-only finished checkouts are removed automatically; leads, the form inbox and customers stay until
+finished checkouts and promotion archives are removed automatically; leads, the form inbox and customers stay until
 the owner removes them, because removing a business's records on its behalf needs its decision.
 
 ## The customer record

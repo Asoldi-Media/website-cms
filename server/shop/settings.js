@@ -186,7 +186,14 @@ export function normalizeShopSettings(raw = {}) {
       validityMonths: num(giftcards.validityMonths, 36, { min: 1, max: 120 }),
     },
     modules: normalizeModules(input.modules),
+    // Only a shop that set it has the key; vatIncludesManual() reads the default (manual orders are included).
+    ...(input.vatReport && typeof input.vatReport === 'object' && !Array.isArray(input.vatReport) ? { vatReport: { includeManual: input.vatReport.includeManual !== false } } : {}),
   };
+}
+
+/** Whether the VAT report counts manual orders (the owner's own log): on unless the shop turned it off. */
+export function vatIncludesManual(settings) {
+  return settings?.vatReport?.includeManual !== false;
 }
 
 /** VAT % for a line, or 0 when not VAT registered / export zero-rating applies. */

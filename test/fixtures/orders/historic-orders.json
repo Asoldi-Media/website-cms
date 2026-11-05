@@ -1,0 +1,9 @@
+{
+  "orders": [
+    { "id": "G-100", "date": "2024-03-05T09:30:00Z", "name": "Lise Test", "email": "LISE@example.test", "total": 1250, "lines": [{ "name": "Honning", "quantity": 2, "total": 1250 }] },
+    { "id": "G-101", "date": "2024-04-11", "name": "Ola Prøve", "email": "ola@example.test", "total": "499,50", "items": "Ullsokker" },
+    { "id": "G-102", "date": "2024-06-20", "name": "Lise Test", "email": "lise@example.test", "total": 300, "items": "Honning" },
+    { "id": "G-103", "date": "2025-01-15", "name": "Lise Test", "email": "lise@example.test", "total": 2000, "items": "Gavekurv" },
+    { "id": "G-104", "date": "2025-02-01", "email": "kari@example.test", "total": 150, "items": "Såpe" }
+  ]
+}
