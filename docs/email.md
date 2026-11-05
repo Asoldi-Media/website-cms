@@ -102,12 +102,13 @@ after an idle gap), only while the mode is `engine`, `local` or `paused`, so a s
 off writes nothing for it. The hub's wake runs the same tick. Each tick:
 
 1. takes the email lease (below); a second caller gets `busy`;
-2. fetches the site config; when that fetch fails, nothing changes but a note in `meta.json`
+2. tells the tick listeners, and hands them the lease (cart recovery does its pass here, before any send);
+3. fetches the site config; when that fetch fails, nothing changes but a note in `meta.json`
    (`hub_unavailable`), and the next good tick sends what is due;
-3. pulls the key when it is missing, and pulls the hub's opt-out rows for the site (every tick, so a
+4. pulls the key when it is missing, and pulls the hub's opt-out rows for the site (every tick, so a
    lost hint costs at most one tick);
-4. sends the due steps of `cms/email/intents.json` (at most 100 per tick);
-5. writes `lastTickAt` and the tick count.
+5. sends the due steps of `cms/email/intents.json` (at most 100 per tick);
+6. writes `lastTickAt` and the tick count.
 
 ### Daily jobs
 
@@ -123,15 +124,21 @@ With `CMS_EMAIL_TEST_CLOCK=1` (or `NODE_ENV=test`) the CMS also has `POST /api/c
 `{ now, daily? }`: it runs the tick, and the handlers of a daily slot when `daily` names one, at the
 simulated time `now`, and answers `{ now, tick, daily? }`. It answers only a direct loopback
 connection with a local Host (no `X-Forwarded-For`). Without the variable the route does not exist;
-never set it on a live site.
+never set it on a live site. A good site-config answer during a tick counts at the tick's time, so a
+tick days ahead of the wall clock keeps the mode the hub gave instead of pausing as `hub_unavailable`.
 
 ### Steps
 
 `intents.json` holds rows that send mail in steps (`{ id, kind, email, status, steps: [{ i, dueAt,
 result, attempts, retryAt, sentAt, messageId }] }`). A kind's module registers a renderer
-(`engine.registerRenderer(kind, { feature, render })`) that builds the mail of a step, closes the
-row (`{ stop }`) or skips the step (`{ skip }`). A kind without a renderer waits. A renderer's
-feature that is not effective pauses the row (`feature_off`) without closing it.
+(`engine.registerRenderer(kind, { feature, render })`). The run reads the row again just before
+render, and skips it when it is gone, no longer open (`open`, `abandoned`, `in_sequence`, `paused`),
+or its first due step is no longer the same step. `render(intent, step, ctx)` may build the mail,
+return `{ pause: reason }` (the row waits, it is not closed), `{ stop: reason, status }` (close it;
+status is `converted`, `recovered`, `stopped` or `exhausted`, and `stopped` when omitted) or
+`{ skip: 'late' }`. `ctx.update(mutate)` writes that one row under the lease. A kind without a
+renderer waits. A renderer's feature that is not effective pauses the row (`feature_off`) without
+closing it. After the last step is sent the row is `done` only while it is still open.
 
 Each step goes out with `ref` = the row id and `step` = its index, so the hub's dedupe turns a repeat
 after a crash into `409 duplicate`, which counts as sent. Answers: 200 sent; 409 `suppressed` stops
@@ -256,6 +263,88 @@ incomplete sender identity (`sender_identity_missing`: legal name, an org number
 | `POST /api/cms/email/templates/reset/:key` | owner | put a system template back to the generator's output |
 | `POST /api/cms/email/test-send` | owner | `{ templateId \| automation, to? }`: a `[TEST]` mail (kind `test`); engine mode through the hub, otherwise into the local outbox; 422 when the mail fails the gate |
 | `PUT /api/cms/email-templates/:id` | staff | a system template that fails the gate is refused with 422 and the reasons; other templates are saved and the answer carries `check` as a hint |
+
+## Cart recovery
+
+With the engine on (`engine`, `local` or `paused`), an abandoned cart becomes one intent in
+`cms/email/intents.json` (kind `cart-recovery`). With the engine off, none of this runs: no intent
+file, no `ri` on the cart cookie, and the old one-email reminder still goes out. The recover link is
+the exception. It keeps working for mail already sent.
+
+Capture:
+
+| Point | When |
+|---|---|
+| A | `POST /api/cms/cart/options` with an address. One open intent per address. The cart cookie gains `ri` (the intent id). |
+| B | `checkout.started`, for every provider. The checkout row is copied onto that intent. |
+| C | A Stripe session expires. The address typed on the payment page is used when the cart had none. The old reminder is not sent. |
+| D | `POST /api/cms/cart/add`, `/cart/update` or `/cart/remove` when the cookie names an open intent. The snapshot is refreshed. |
+
+Abandonment runs at the start of each tick:
+
+| Cart | Abandoned when |
+|---|---|
+| No checkout, or the checkout row is gone | The cart is not empty and it has been idle for `recovery.idleMinutes` (default 60). |
+| Stripe or PayPal, `pending` or `cancelled` | After the stock hold plus 10 minutes. |
+| Stripe `expired` | At once (also from the expiry relay). |
+| Reserve or gift card, still `pending` | 30 minutes after the checkout was created. |
+| `failed` or `mismatch` | 30 minutes after the row was updated. |
+
+A paid checkout, or a paid order of the same address after the intent was created, closes it. Status
+`converted`, or `recovered` when the order is attributed to the intent (its recovery link, or the same
+address within 7 days of a send; see below). With an address and the
+reminder box ticked, the row becomes `abandoned` and its steps are scheduled (`recovery.steps`, one
+to three, delays strictly increasing from 30 minutes to 30 days). Without an address or without the
+box, it is `stopped` (`no_email` or `no_consent`): the address is replaced by `emailHash` (`hmac:`
+and 32 hex characters), the name and the line items are dropped, and the row is deleted 30 days
+later. `done` (every step sent) becomes `exhausted` 7 days after the last send.
+
+Before a step is sent the renderer checks, in order: recovery turned off in the settings (pause),
+a paid order (close), a suppression or a withdrawn reminder (stop), an empty or unsellable cart
+(stop), more than 3 other sequences to that address in 30 days (stop, first step only), a step more
+than 24 hours late (skip, except the last step within 7 days), and a missing public site address
+(pause). A discount on the step creates one single-use code (`usageLimit` 1, `usageLimitPerEmail` 1,
+title `Påminnelse –` the intent id). The link is
+`/api/cms/cart/recover?token=…`. The token is an HMAC of the intent id and the step, so a retry sends
+the same link. Opening it rebuilds the cart, adds the code when the discount still exists, sets `ri`
+and `rs` (the step, 0 to 2) and the attribution cookie, and redirects to the cart page.
+
+`GET /api/cms/email/recovery/intents` (staff) lists the rows, 50 per page, newest first. The address
+is shown only while the row may still be contacted. Otherwise it is masked (`o***@example.com`), or
+empty when only the hash remains. The route answers 404 while the engine is off.
+
+The fixed limits live on `RECOVERY_DEFAULTS` in `server/email/recovery.js` (late skip 24 hours, final
+step grace 7 days, cooldown 24 hours, 3 sequences per 30 days, attribution 7 days, unconsented rows
+30 days, holds as in the table, 5000 intents, recover link 30 days). Idle time and the steps come
+from the email settings.
+
+The first tick with the engine on looks at the old one-email reminder once (`cms/email/recovery-meta.json`
+records the run): a checkout that got that reminder in the last 7 days, with consent and an address,
+becomes an intent whose step 0 is already sent (`messageId: "legacy"`), so the sequence goes on from
+step 1 instead of starting over. Older reminders get nothing. Their links in `checkouts.json` keep working.
+
+## Attribution and reports
+
+`GET /api/cms/email/c/:token` is public. The token is base64url JSON (`src`, `ref`, `step`, `u`,
+`add`) plus an HMAC from the email secret, not the admin secret, so a new admin secret leaves a link
+in mail already sent working. When that secret file does not exist the route answers 404 and creates
+nothing. A bad mac answers 400. `u` must be a relative path (`/handlekurv`, not `//` or a backslash)
+or an http(s) URL of this site's own origin, otherwise 400 `bad_target`. `add` puts one of that
+product in the cart when it can be bought. The answer is 303 to `u` and sets the cookie `asoldi_em`
+(30 days, HttpOnly, SameSite=Lax, Secure on https).
+
+Checkout copies that cookie onto the checkout row. The order copies it to `attribution.email` with
+`method: "click"`. With no cookie, the newest intent of that address with a step sent in the last 7
+days is stored as `method: "email-match"`. An order without either is unchanged. `touch` on the same
+order is left as it was.
+
+`GET /api/cms/email/reports?from&to` (staff, default the last 30 days) answers `{ from, to, recovery, hub }`.
+`recovery` counts cart-recovery intents abandoned in the window, leaving out test rows:
+`abandoned`, `emailable` (not the rows closed for no address or no consent), `contacted`, `recovered`,
+`recoveredRevenueMinor`, `recoveryRate` (recovered / contacted, three decimals, or 0), `byStep`
+(`step`, `sent`, `clicked`, `recovered`, `revenueMinor`) and `byMethod` (`click` and `email-match`).
+`hub` is the hub's stats body when the mode is `engine` and that call answers 200, otherwise null.
+The route answers 404 while the engine is off.
 
 ## Heartbeat
 

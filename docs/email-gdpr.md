@@ -50,9 +50,7 @@ For each processing that does not rest on consent or the contract:
 - Safeguards: no tracking; *(planned: the version that adds checkout-started notices)* a masked
   address in checkout notices and a daily cap per site.
 
-**Abandonment statistics and rows without consent** *(planned: the version that adds cart
-reminders; today a checkout row is kept as before, and finished checkouts are removed 90 days after
-they started)*.
+**Abandonment statistics and rows without consent**.
 - Purpose: the shop sees how many checkouts were left, without contacting anyone.
 - Necessity: counts and cart values need no address; a row without reminder consent keeps only a
   salted hash of the address once the cart is left.
@@ -86,7 +84,7 @@ default; until then no such mail is sent)*.
 |---|---|
 | step rows with consent (reminders and the like) | 90 days after they close (the daily retention job) |
 | finished checkouts | 90 days after they started (the daily retention job) |
-| rows without consent | *(planned: cart reminders)* a hash only once the cart is left; deleted after 30 days |
+| rows without consent | a hash only once the cart is left; deleted after 30 days |
 | unconfirmed sign-ups | the confirmation link works for 30 days; the contact stays until the owner removes it (the retention job removes no contacts in this version) |
 | the opt-out record | while the site exists (as a hash after an erase) |
 | the hub's message log | *(planned: the hub's daily log pruning)* 400 days, as evidence of what was sent on what basis |
