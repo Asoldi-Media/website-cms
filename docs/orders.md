@@ -101,7 +101,7 @@ The settings applier writes the file when a `shop.mode` section arrives. `GET /s
 `{ mode, source, canSell, modes }`; `PUT /shop/admin/mode { mode }` (owner) changes it and stamps the section
 as edited. Anything but `sell` answers `POST /cart/add` and `POST /checkout` with 409
 (`{ code: 'shop-closed' | 'shop-display' | 'shop-none', mode, message }` for JSON, a short page otherwise).
-Health reports the mode from the file.
+Health reports the mode from the file. Other modules read it from `router.cms.shopMode` (`mode()` or `resolve()`).
 
 ## What the seed contributes
 

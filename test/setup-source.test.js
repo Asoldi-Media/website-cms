@@ -84,6 +84,7 @@ test('SS-3 a site without setup keeps today\'s defaults: mode sell, nothing refu
 
 test('SS-4 a closed or display shop takes no cart additions and no orders; the owner opens it, and the change is hers', async () => {
   await withSite(async ({ base, admin, cms }) => {
+    assert.equal(cms.shopMode.mode(), 'closed', 'other modules read the mode from router.cms');
     const emp = await employee(base, admin);
     const lamp = await createProduct(base, admin, { name: 'Lampe', price: 400, stockQty: 5 });
     const v = browser(base);
