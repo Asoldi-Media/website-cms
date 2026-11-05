@@ -39,6 +39,7 @@ import { BACKUP_MAX_SETS, backupDataDir, listBackups, pinBackup, pruneBackups, r
 import { migrateFeatureToggles } from './feature-store.js';
 import { migration as productsV2 } from './migrations/2.3.0-products.js';
 import { stampOwnerShopEdits } from './settings-spec.js';
+import { numberManualOrders } from './migrations/2.3.0-orders-manual-numbers.js';
 
 const LEDGER_VERSION = 1;
 const LOCK_STALE_MS = 10 * 60 * 1000;
@@ -666,6 +667,14 @@ export const MIGRATIONS = Object.freeze([
         description: 'Mark each shop settings section the owner had changed from the defaults as edited, so a settings spec from Asoldi reports a conflict there instead of overwriting the owner\'s values.',
         run(ctx) {
             return { changed: stampOwnerShopEdits(ctx.dataPath, { now: ctx.now }).changed };
+        },
+    },
+    {
+        id: '2.3.0-orders-manual-numbers',
+        train: '2.3.0',
+        description: 'Give each manual order (a sale the owner logged by hand) its M-number in the order it was created, mark it as a manual order and move the manual counter past the last number.',
+        run(ctx) {
+            return { changed: numberManualOrders(ctx.dataPath).changed };
         },
     },
     productsV2,

@@ -15,10 +15,15 @@
  *   email            the email engine's opt-out mirror,      the opt-out moves to a hashed key (it
  *                    step rows and local outbox, and the     still blocks), rows and outbox files go,
  *                    hub's copy                              and the hub erases its copy
+ *   test-archive     what a promotion to production         the rows that mention the address go;
+ *                    cleared (cms/private/test-archive-*)   the file goes 30 days after it was made
  *   events           the event outbox                        the address is blanked at once
  *   backups          copies of the stores                    reached when the backup expires (30 days)
  */
 import { createHash } from 'crypto';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'fs';
+import { join } from 'path';
+import { writeJsonAtomic } from '../atomic-write.js';
 import { EVENTS_PERSONAL_DATA_STORE } from '../events.js';
 import { addressMatcher } from './match.js';
 
@@ -272,6 +277,73 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
             if (result.hubErased === false)
                 throw Object.assign(new Error('the hub did not erase its copy'), { code: `hub_${result.report.hub}`, partial: result.report });
             return result.report;
+        },
+    });
+
+    // What a promotion to production cleared (shop/index.js archiveTestData): kept 30 days, like a backup.
+    const archiveDir = join(shop.db.dir, '..', 'private');
+    const ARCHIVE_DAYS = 30;
+    const archiveFiles = () => (existsSync(archiveDir) ? readdirSync(archiveDir).filter((name) => /^test-archive-.+.json$/.test(name)) : []);
+    const readArchive = (name) => {
+        try {
+            return JSON.parse(readFileSync(join(archiveDir, name), 'utf8'));
+        }
+        catch {
+            return null;
+        }
+    };
+    registry.register({
+        id: 'test-archive',
+        owner: 'shop',
+        path: 'cms/private/test-archive-*.json',
+        fields: ['the test orders, bookings, customers, leads and form submissions a promotion to production cleared'],
+        retention: { days: ARCHIVE_DAYS, action: 'delete', note: 'a promotion archive is kept 30 days' },
+        export(address) {
+            const out = {};
+            for (const name of archiveFiles()) {
+                const archive = readArchive(name);
+                const hits = {};
+                for (const [key, value] of Object.entries(archive || {})) {
+                    const rows = Array.isArray(value) ? value.filter((row) => mentions(row, address)) : [];
+                    if (rows.length)
+                        hits[key] = rows;
+                }
+                if (Object.keys(hits).length)
+                    out[name] = hits;
+            }
+            return out;
+        },
+        erase(address) {
+            let removed = 0;
+            for (const name of archiveFiles()) {
+                const archive = readArchive(name);
+                if (!archive)
+                    continue;
+                let changed = 0;
+                for (const [key, value] of Object.entries(archive)) {
+                    if (!Array.isArray(value))
+                        continue;
+                    const kept = value.filter((row) => !mentions(row, address));
+                    changed += value.length - kept.length;
+                    archive[key] = kept;
+                }
+                if (changed) {
+                    writeJsonAtomic(join(archiveDir, name), archive, { mode: 0o600 });
+                    removed += changed;
+                }
+            }
+            return { action: 'delete', removed };
+        },
+        applyRetention(now) {
+            let removed = 0;
+            for (const name of archiveFiles()) {
+                const made = Date.parse(readArchive(name)?.archivedAt || '') || statSync(join(archiveDir, name)).mtimeMs;
+                if (now - made > ARCHIVE_DAYS * DAY_MS) {
+                    rmSync(join(archiveDir, name), { force: true });
+                    removed += 1;
+                }
+            }
+            return { action: 'delete', removed };
         },
     });
 

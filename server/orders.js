@@ -1,3 +1,5 @@
+import { normalizeCurrency, taxFromGross, toMinor } from './shop/money.js';
+import { taxRateFor } from './shop/settings.js';
 /** Order log on the client host. Cancel with a status; rows are not deleted. */
 export const ORDER_PRESETS = ['normal', 'service'];
 export const ORDER_STATUSES = ['new', 'confirmed', 'packed', 'shipped', 'completed', 'cancelled'];
@@ -57,6 +59,23 @@ export function normalizeShippingAddress(raw) {
 }
 const PAYMENT_PROVIDERS = ['stripe', 'paypal', 'giftcard', 'reserve', 'manual'];
 const PAYMENT_STATUSES = ['paid', 'pending', 'partially_refunded', 'refunded'];
+/** Where an order came from: the shop checkout, the owner's own log, or the historic orders import. */
+export const ORDER_SOURCES = Object.freeze(['web', 'manual', 'import']);
+/** The order types of menu ordering. */
+export const ORDER_TYPES = Object.freeze(['pickup', 'delivery', 'dineIn']);
+function normalizeTouch(raw) {
+    const side = (value) => {
+        const out = {};
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+            for (const [key, item] of Object.entries(value).slice(0, 12)) {
+                if (/^[a-z_]{1,30}$/.test(key) && (typeof item === 'string' || typeof item === 'number'))
+                    out[key] = String(item).slice(0, 300);
+            }
+        }
+        return out;
+    };
+    return { first: side(raw.first), last: side(raw.last) };
+}
 function minor(value) {
     const n = Math.round(Number(value));
     return Number.isFinite(n) ? n : 0;
@@ -154,6 +173,12 @@ export function normalizeOrder(raw) {
         updatedAt: raw.updatedAt || createdAt,
         // Set by a personal-data erase: the row stays for bookkeeping without the buyer's address.
         ...(raw.gdprErasedAt ? { gdprErasedAt: text(raw.gdprErasedAt, 40) } : {}),
+        // Fields of the unified order list: a row that never had them stays exactly as it was.
+        ...(ORDER_SOURCES.includes(raw.source) ? { source: raw.source } : {}),
+        ...(ORDER_TYPES.includes(raw.orderType) ? { orderType: raw.orderType } : {}),
+        ...(raw.touch && typeof raw.touch === 'object' && !Array.isArray(raw.touch) ? { touch: normalizeTouch(raw.touch) } : {}),
+        ...(raw.importKey ? { importKey: text(raw.importKey, 80) } : {}),
+        ...(raw.externalId ? { externalId: text(raw.externalId, 80) } : {}),
     };
 }
 /** Resolve a dashboard range preset to concrete from/to dates. */
@@ -255,5 +280,133 @@ export function normalizeSettings(raw, fallbackPreset = 'normal') {
     const input = raw && typeof raw === 'object' ? raw : {};
     return {
         orderPreset: normalizeOrderPreset(input.orderPreset, fallbackPreset),
+    };
+}
+/**
+ * The source of an order: its stored source, else `web` for a shop order (it has lines), else
+ * `manual` (a sale the owner logged by hand; it has no lines).
+ */
+export function orderSource(order) {
+    if (ORDER_SOURCES.includes(order?.source))
+        return order.source;
+    return Array.isArray(order?.lines) && order.lines.length ? 'web' : 'manual';
+}
+/** An order of the historic import is read-only: nothing changes it, ships it, refunds it or cancels it. */
+export function isReadOnlyOrder(order) {
+    return orderSource(order) === 'import';
+}
+/**
+ * Every order in the shop shape, so one report, list and total reads web, manual and imported orders
+ * alike. A shop order comes back as it is (with `source: 'web'`). A manual order (a sale the owner
+ * logged by hand) gets:
+ *  - `totalMinor` from `amount`, one line `{ name: productName, quantity: 1 }`, `source: 'manual'`;
+ *  - `number` (its M-number, or `M-<id>` for a row that has none yet);
+ *  - `paymentStatus: 'paid'` and provider `manual`, unless it is cancelled (then not paid);
+ *  - the VAT its `taxLines` say, else (given the shop `settings`) the standard rate of its country applied to the
+ *    amount as a gross price, so the VAT report can include it.
+ * The stored row is never changed.
+ */
+export function toUnifiedOrder(order, { settings = null } = {}) {
+    if (!order || typeof order !== 'object')
+        return order;
+    const source = orderSource(order);
+    if (source !== 'manual')
+        return source === order.source ? order : { ...order, source };
+    const currency = normalizeCurrency(order.currency, 'nok');
+    const totalMinor = order.totalMinor || toMinor(order.amount, currency) || 0;
+    const cancelled = order.status === 'cancelled';
+    const done = order.status === 'shipped' || order.status === 'completed';
+    let taxLines = Array.isArray(order.taxLines) ? order.taxLines : [];
+    if (!taxLines.length && settings && totalMinor) {
+        const rate = taxRateFor(settings, { country: order.country || settings.country, taxClass: 'standard' });
+        const taxMinor = taxFromGross(totalMinor, rate);
+        taxLines = [{ rate, netMinor: totalMinor - taxMinor, taxMinor }];
+    }
+    const taxMinor = order.taxMinor || taxLines.reduce((sum, line) => sum + line.taxMinor, 0);
+    const name = order.productName || 'Manuell bestilling';
+    return {
+        ...order,
+        source,
+        number: order.number || `M-${order.id}`,
+        currency: currency.toUpperCase(),
+        totalMinor,
+        subtotalMinor: order.subtotalMinor || totalMinor,
+        amountPaidMinor: order.amountPaidMinor || (cancelled ? 0 : totalMinor),
+        taxMinor,
+        taxLines,
+        lines: [{ key: 'manual', productId: order.productId || '', variantId: 'default', name, variantLabel: '', extras: [], sku: '', kind: 'physical', quantity: 1, rate: taxLines[0]?.rate || 0, unitGrossMinor: totalMinor, discountMinor: 0, lineTotalMinor: totalMinor, taxMinor, refundedQty: 0, fulfilledQty: done ? 1 : 0, booking: null, giftcard: null, recurring: null }],
+        paymentProvider: order.paymentProvider || 'manual',
+        paymentStatus: cancelled ? '' : order.paymentStatus || 'paid',
+        fulfillment: { status: done ? 'fulfilled' : 'unfulfilled', shipments: [] },
+    };
+}
+/** The unified view of a list of stored orders (see toUnifiedOrder). */
+export function unifiedOrders(rows, options = {}) {
+    return (Array.isArray(rows) ? rows : []).map((row) => toUnifiedOrder(row, options));
+}
+const LIST_TABS = ['all', 'unfulfilled', 'unpaid'];
+function listDay(value, end) {
+    const raw = String(value || '').trim();
+    const ms = Date.parse(raw);
+    if (!Number.isFinite(ms))
+        return null;
+    return end && raw.length <= 10 ? ms + 86_399_999 : ms;
+}
+function inTab(order, tab) {
+    if (tab === 'unfulfilled')
+        return ['paid', 'partially_refunded'].includes(order.paymentStatus) && order.fulfillment?.status !== 'fulfilled' && order.status !== 'cancelled';
+    if (tab === 'unpaid')
+        return order.paymentStatus === 'pending' && order.status !== 'cancelled';
+    return true;
+}
+/**
+ * The admin order list over unified orders: `{ rows, total, counts: { all, unfulfilled, unpaid } }`.
+ * query: tab (all, unfulfilled, unpaid), status, payment, fulfillment, provider, source, orderType, q (number,
+ * name, e-mail, phone or a line name), from, to, test (0 or 1), page, limit (default 50, at most 200).
+ * The counts follow every filter except the tab, status, payment and fulfillment ones, so the tabs
+ * show what each would list. Abandoned checkouts are not orders and never appear here.
+ */
+export function listUnifiedOrders(orders, query = {}) {
+    const q = String(query.q || '').trim().toLowerCase();
+    const from = listDay(query.from, false);
+    const to = listDay(query.to, true);
+    const want = (key) => String(query[key] || '').trim();
+    const test = want('test');
+    const base = (Array.isArray(orders) ? orders : []).filter((order) => {
+        if (want('source') && orderSource(order) !== want('source'))
+            return false;
+        if (want('provider') && order.paymentProvider !== want('provider'))
+            return false;
+        if (want('orderType') && order.orderType !== want('orderType'))
+            return false;
+        if (test === '1' && !order.test)
+            return false;
+        if (test === '0' && order.test)
+            return false;
+        const ms = orderPurchasedMs(order);
+        if (from != null && ms < from)
+            return false;
+        if (to != null && ms > to)
+            return false;
+        if (q) {
+            const hay = `${order.number} ${order.customerName} ${order.customerEmail} ${order.customerPhone} ${order.productName} ${(order.lines || []).map((l) => l.name).join(' ')}`.toLowerCase();
+            if (!hay.includes(q))
+                return false;
+        }
+        return true;
+    });
+    const tab = LIST_TABS.includes(want('tab')) ? want('tab') : 'all';
+    const rows = base
+        .filter((order) => inTab(order, tab))
+        .filter((order) => !want('status') || order.status === want('status'))
+        .filter((order) => !want('payment') || order.paymentStatus === want('payment'))
+        .filter((order) => !want('fulfillment') || order.fulfillment?.status === want('fulfillment'))
+        .sort((a, b) => orderPurchasedMs(b) - orderPurchasedMs(a) || String(b.id).localeCompare(String(a.id)));
+    const limit = Math.max(1, Math.min(200, Math.floor(Number(query.limit)) || 50));
+    const page = Math.max(1, Math.floor(Number(query.page)) || 1);
+    return {
+        rows: rows.slice((page - 1) * limit, page * limit),
+        total: rows.length,
+        counts: { all: base.length, unfulfilled: base.filter((order) => inTab(order, 'unfulfilled')).length, unpaid: base.filter((order) => inTab(order, 'unpaid')).length },
     };
 }

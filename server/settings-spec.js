@@ -20,7 +20,12 @@
  *
  * State: {dataPath}/cms/private/state/settings-spec.json
  *   { appliedRev, appliedSource, appliedAt, editedAt: { section: iso }, conflicts: [], rejected: [],
- *     deferred: { section: { rev, source, at, force, stored, value } }, history: [<=20] }
+ *     deferred: { section: { rev, source, at, force, stored, value } }, history: [<=20],
+ *     sections: { section: { appliedRev, appliedHash?, at } } }
+ *
+ * A section also counts as edited when its value no longer hashes to the appliedHash a spec left there: an older CMS
+ * (after a rollback) saved it without knowing the edit map. applyUnheld() applies the sections of a spec (the seed's) that
+ * no earlier spec decided, without moving the applied revision. A spec's `promotion` rides in the handler context.
  * The heartbeat reports appliedRev, the conflicts and the deferred sections; the hub stops sending
  * pendingSettings once the applied revision has caught up.
  *
@@ -34,6 +39,7 @@
  * drops another process's stamp. When the lock stays busy for a few seconds the work goes on
  * without it, and the edit map is merged with the file just before each write.
  */
+import { createHash } from 'crypto';
 import { existsSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
 import { writeJsonAtomic } from './atomic-write.js';
@@ -43,6 +49,11 @@ import { NO_EVENTS } from './events.js';
 import { normalizeShopSettings } from './shop/settings.js';
 
 const HISTORY_MAX = 20;
+/**
+ * Sections whose value is not hashed for drift: the email section guards its own parts (`email.<part>` edit keys) and
+ * its value reads through the edit map, so a hash of it would change with every stamp.
+ */
+const UNHASHED_SECTIONS = new Set(['email']);
 const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 3000;
 
@@ -72,6 +83,19 @@ function readJson(path, fallback) {
     catch {
         return fallback;
     }
+}
+
+function canonical(value) {
+    if (Array.isArray(value))
+        return value.map(canonical);
+    if (isPlainObject(value))
+        return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+    return value;
+}
+
+/** sha256 of a section's value with sorted keys, so key order never counts as a change. */
+export function sectionHash(value) {
+    return `sha256:${createHash('sha256').update(JSON.stringify(canonical(value) ?? null)).digest('hex')}`;
 }
 
 /** Shop settings keys (the shop settings PUT body) and their spec section. */
@@ -161,7 +185,53 @@ export function createSettingsSpec({ dataPath, clock = () => Date.now(), log = c
             rejected: Array.isArray(raw.rejected) ? raw.rejected : [],
             deferred: isPlainObject(raw.deferred) ? raw.deferred : {},
             history: Array.isArray(raw.history) ? raw.history.slice(-HISTORY_MAX) : [],
+            // Per section: { appliedRev, appliedHash?, at } of the last value a spec wrote there.
+            sections: isPlainObject(raw.sections) ? raw.sections : {},
         };
+    }
+
+    /**
+     * True when a section's current value is not the one a spec last wrote: the owner changed it in this version
+     * (the edit map says so) or in an older CMS that knows nothing of the map (the value's hash differs from
+     * appliedHash). A section nothing was written to, or whose handler cannot read its value, never drifts.
+     */
+    function drifted(state, name) {
+        const handler = handlers.get(name);
+        const recorded = state.sections[name]?.appliedHash;
+        if (!recorded || typeof handler?.read !== 'function' || UNHASHED_SECTIONS.has(name))
+            return false;
+        try {
+            const current = handler.read();
+            return current !== undefined && sectionHash(current) !== recorded;
+        }
+        catch {
+            return false;
+        }
+    }
+
+    /** Remember the value a section has now, as the one the spec at `rev` wrote. */
+    function recordApplied(state, name, rev, at) {
+        const handler = handlers.get(name);
+        let hash;
+        try {
+            const current = typeof handler?.read === 'function' && !UNHASHED_SECTIONS.has(name) ? handler.read() : undefined;
+            if (current !== undefined)
+                hash = sectionHash(current);
+        }
+        catch { /* a section whose value cannot be read is tracked by the edit map only */ }
+        state.sections[name] = { appliedRev: rev, ...(hash ? { appliedHash: hash } : {}), at };
+    }
+
+    /** Sections some spec already decided here: written, kept for later, in conflict, forced, rejected or removed. */
+    function heldSections(state) {
+        const held = new Set([...Object.keys(state.sections), ...Object.keys(state.deferred)]);
+        for (const row of state.history) {
+            for (const key of ['applied', 'stored', 'conflicts', 'forced', 'rejected', 'skipped', 'deferred']) {
+                for (const name of Array.isArray(row?.[key]) ? row[key] : [])
+                    held.add(typeof name === 'string' ? name : String(name?.name || ''));
+            }
+        }
+        return held;
     }
 
     function writeState(state) {
@@ -223,7 +293,9 @@ export function createSettingsSpec({ dataPath, clock = () => Date.now(), log = c
             state.deferred[name] = { rev, source, at, force: isForced, stored: false, value };
             return;
         }
-        if (state.editedAt[name] && !isForced) {
+        // Edited: stamped by the admin of this version, or changed since the last write (an older CMS saved it).
+        const edited = Boolean(state.editedAt[name]) || drifted(state, name);
+        if (edited && !isForced) {
             out.conflicts.push(name);
             delete state.deferred[name];
             return;
@@ -241,10 +313,11 @@ export function createSettingsSpec({ dataPath, clock = () => Date.now(), log = c
                 out.applied.push(name);
                 delete state.deferred[name];
             }
-            if (isForced && state.editedAt[name]) {
+            if (isForced && edited) {
                 out.forced.push(name);
                 delete state.editedAt[name];
             }
+            recordApplied(state, name, rev, at);
             for (const part of Array.isArray(result.conflicts) ? result.conflicts : [])
                 out.conflicts.push(part);
             for (const part of Array.isArray(result.cleared) ? result.cleared : []) {
@@ -267,6 +340,8 @@ export function createSettingsSpec({ dataPath, clock = () => Date.now(), log = c
         const force = new Set(Array.isArray(spec.force) ? spec.force.map(String) : []);
         const at = new Date(clock()).toISOString();
         const out = emptyOutcome();
+        // A promotion { at, by, archive } rides on the spec; a handler reads it from its context (shop.orders archives test data).
+        const sectionContext = isPlainObject(spec.promotion) ? { ...context, promotion: spec.promotion } : context;
         for (const [name, value] of Object.entries(sections)) {
             // A newer revision that names a section decides it; an older deferred value no longer counts.
             delete state.deferred[name];
@@ -279,7 +354,7 @@ export function createSettingsSpec({ dataPath, clock = () => Date.now(), log = c
                 out.rejected.push({ name, errors: errors.slice(0, 5) });
                 continue;
             }
-            applySection(state, out, name, value, { isForced: force.has(name), source, rev, at, context });
+            applySection(state, out, name, value, { isForced: force.has(name), source, rev, at, context: sectionContext });
         }
         const { applied, stored, conflicts, forced, rejected, skipped, deferred } = out;
         mergeEdited(state, new Set(forced));
@@ -334,13 +409,55 @@ export function createSettingsSpec({ dataPath, clock = () => Date.now(), log = c
         });
     }
 
+    /**
+     * Apply the sections of `spec` that no spec decided here yet (not written, kept, in conflict, forced, rejected or
+     * removed by an earlier revision), without moving the applied revision. The seed uses it for the sections the hub's
+     * spec does not hold (first boot, a hub that is down, the local sidecar). The edit-map rules hold: a section the
+     * owner changed is a conflict unless the spec forces it. Returns { status: 'noop'|'applied', applied, conflicts, rejected }.
+     */
+    function applyUnheld(spec, { source = 'seed', context = {} } = {}) {
+        const sections = isPlainObject(spec?.sections) ? spec.sections : {};
+        const pending = (state) => Object.keys(sections).filter((name) => sections[name] !== null && !heldSections(state).has(name));
+        if (!pending(readState()).length)
+            return { status: 'noop', applied: [], conflicts: [], rejected: [] };
+        return locked(() => {
+            const state = readState();
+            const names = pending(state);
+            if (!names.length)
+                return { status: 'noop', applied: [], conflicts: [], rejected: [] };
+            const force = new Set(Array.isArray(spec.force) ? spec.force.map(String) : []);
+            const rev = Number.isInteger(Number(spec.rev)) && Number(spec.rev) > 0 ? Number(spec.rev) : state.appliedRev;
+            const at = new Date(clock()).toISOString();
+            const out = emptyOutcome();
+            for (const name of names) {
+                const errors = validateSection(name, sections[name], { registry });
+                if (errors.length) {
+                    out.rejected.push({ name, errors: errors.slice(0, 5) });
+                    continue;
+                }
+                applySection(state, out, name, sections[name], { isForced: force.has(name), source, rev, at, context });
+            }
+            mergeEdited(state, new Set(out.forced));
+            const rejected = out.rejected.map((row) => row.name);
+            state.conflicts = [...new Set([...state.conflicts, ...out.conflicts])];
+            state.rejected = [...new Set([...state.rejected, ...rejected])];
+            state.history = [...state.history, { rev: state.appliedRev, source, at, applied: out.applied, stored: out.stored, conflicts: out.conflicts, forced: out.forced, rejected, skipped: out.skipped.map((row) => row.name), deferred: out.deferred }];
+            writeState(state);
+            if (rejected.length)
+                log.warn?.(`[cms] Settings (${source}): sections left out because they are invalid: ${rejected.join(', ')}.`);
+            if (out.applied.length || out.conflicts.length)
+                events.emit('settings.applied', { rev: state.appliedRev, source, applied: out.applied, stored: out.stored, conflicts: out.conflicts, forced: out.forced, rejected, deferred: out.deferred });
+            return { status: 'applied', applied: out.applied, conflicts: out.conflicts, rejected };
+        });
+    }
+
     /** Heartbeat fields. */
     function report() {
         const state = readState();
         return { settingsRevApplied: state.appliedRev, settingsConflicts: [...state.conflicts], settingsDeferred: Object.keys(state.deferred).sort() };
     }
 
-    return { registerSection, stampEdited, applySpec, applyDeferred, locked, readState, report, sections: () => [...handlers.keys()] };
+    return { registerSection, stampEdited, applySpec, applyUnheld, applyDeferred, locked, readState, report, sections: () => [...handlers.keys()] };
 }
 
 /**
@@ -400,8 +517,29 @@ export function createSiteSettings(dataPath) {
  * kept as deferred). Custom fields, content types, content seeds and blog categories wait for
  * their own stores (skipped and kept as deferred, applied by applyDeferred once a store exists).
  */
-export function registerBuiltInSections(settingsSpec, { shopDb, siteSettings, contentTypes = null }) {
+export function registerBuiltInSections(settingsSpec, { shopDb, siteSettings, contentTypes = null, shopMode = null, promotion = null }) {
     for (const [key, section] of Object.entries(SHOP_SETTINGS_SECTIONS)) {
+        if (key === 'orders' && promotion) {
+            settingsSpec.registerSection(section, {
+                apply: (value, ctx = {}) => {
+                    // A promotion (a spec that carries { at, by, archive: true }) that turns test mode off archives the test data first.
+                    // When the archive cannot be written this throws before anything is saved or cleared.
+                    const turnsOff = shopDb.getSettings().orders.testMode && value?.testMode === false;
+                    const archived = turnsOff && ctx.promotion?.archive === true ? promotion.archive(ctx.promotion) : null;
+                    shopDb.saveSettings({ [key]: value });
+                    if (archived) {
+                        try {
+                            promotion.clear(archived, ctx.promotion);
+                        }
+                        catch (error) {
+                            shopDb.audit({ action: 'test-data-promotion-failed', error: String(error?.message || error).slice(0, 200) });
+                        }
+                    }
+                },
+                read: () => shopDb.getSettings()[key],
+            });
+            continue;
+        }
         settingsSpec.registerSection(section, {
             apply: (value) => {
                 shopDb.saveSettings({ [key]: value });
@@ -421,7 +559,11 @@ export function registerBuiltInSections(settingsSpec, { shopDb, siteSettings, co
             read: () => Object.values(contentTypes.types()),
         });
     }
+    if (shopMode)
+        settingsSpec.registerSection('shop.mode', shopMode.section);
     for (const section of SITE_SETTINGS_SECTIONS) {
+        if (section === 'shop.mode' && shopMode)
+            continue;
         // Nothing reads these yet: they are kept (reported as stored and deferred) for the version that adds their store.
         settingsSpec.registerSection(section, {
             storeOnly: true,
