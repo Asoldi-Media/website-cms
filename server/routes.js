@@ -1801,8 +1801,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             return next();
         });
     }
-    mountStorefront(router, shop, { siteOrigin, emailState });
-    mountAccount(router, shop, shopOps, { siteOrigin, privateDir });
+    const storefront = mountStorefront(router, shop, { siteOrigin, emailState, seed: siteSeed, publicPath: resolvedPublicPath, siteEdits, shopMode });
+    mountAccount(router, shop, shopOps, { siteOrigin, privateDir, storefront });
     mountShopAdmin(router, shop, shopOps, {
         adminAuth,
         ownerAuth: allow(),
@@ -1873,6 +1873,6 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     }
     scheduler.start({ bootDelayMs });
     // For tests and diagnostics; not part of the HTTP API.
-    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, shop, privacy, shopMode }) });
+    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, shop, privacy, shopMode, storefront }) });
     return router;
 }

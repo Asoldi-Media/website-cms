@@ -1,31 +1,44 @@
 /**
- * Server-rendered storefront pages (work without JavaScript). Norwegian copy.
+ * Server-rendered storefront pages (work without JavaScript).
  * Angrerettloven §8: seller identity, total incl. MVA and delivery, payment, delivery
  * time and withdrawal info + form are shown before the order button.
+ * Copy comes from server/i18n. With no `strings` argument the pages render Norwegian,
+ * which is what a version 1 site serves.
  */
-import { formatMoney } from './money.js';
-import { formatLocal } from './bookings.js';
+import { formatMinor, fmt, localizeSetting, storefrontStrings } from '../i18n/index.js';
 import { productVariants, variantLabel, variantPricing, variantStockQty } from './product.js';
+import { WITHDRAWAL_FORM_PATH, legalCard, lineName, sellerLine, totalsTable as totalsHtml } from './fragments.js';
 
 /** HTML-escape a value. */
 export function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 }
 
-function money(minor, currency) {
-  return esc(formatMoney(minor, currency));
+function stringsOf(strings) {
+  return strings || storefrontStrings('nb');
 }
 
-function major(value, currency) {
-  return money(Math.round(Number(value) * (currency === 'jpy' ? 1 : 100)), currency);
+function money(minor, currency, strings) {
+  return esc(formatMinor(minor, currency, stringsOf(strings)));
 }
 
-const INTERVALS = { day: 'dag', week: 'uke', month: 'måned', year: 'år' };
-const TEST_BANNER = '<div class="err"><strong>Testmodus:</strong> bestillinger her er bare tester og blir ikke levert.</div>';
+function major(value, currency, strings) {
+  return money(Math.round(Number(value) * (currency === 'jpy' ? 1 : 100)), currency, strings);
+}
 
-/** Page shell for the storefront pages. */
-export function layout({ title, body, siteName, accent = '#111827', cartCount = 0, head = '' }) {
-  return `<!doctype html><html lang="nb"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)} – ${esc(siteName || 'Butikk')}</title>${head}
+function testBanner(copy) {
+  return `<div class="err"><strong>${esc(copy.common.testModeLabel)}</strong> ${esc(copy.common.testModeBody)}</div>`;
+}
+
+/**
+ * Page shell for the storefront pages. When `shell` is set, the body is handed to that
+ * renderer and the legacy document is not built.
+ * @param {object} options
+ */
+export function layout({ title, body, siteName, accent = '#111827', cartCount = 0, head = '', shell = null, kind = '', strings = null }) {
+  const copy = stringsOf(strings);
+  if (shell) return shell.render({ title, body, kind, siteName, strings: copy, head });
+  return `<!doctype html><html lang="${esc(copy.locale.html)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)} \u2013 ${esc(siteName || copy.common.siteFallback)}</title>${head}
 <style>
 :root{--a:${esc(accent)}}*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f6f6f4;color:#1b1b1b;line-height:1.45}
 header{background:#fff;border-bottom:1px solid #e4e4e0}header .in{max-width:960px;margin:0 auto;padding:12px 16px;display:flex;justify-content:space-between;align-items:center}
@@ -44,34 +57,37 @@ input[type=checkbox],input[type=radio]{width:auto;margin-right:8px}.check{displa
 td.r,th.r{text-align:right;white-space:nowrap}.row{display:flex;gap:8px;align-items:center}.row>*{flex:1}.slots{display:flex;flex-wrap:wrap;gap:8px}.slots label{flex:0 0 auto;margin:0;border:1px solid #ccc;border-radius:8px;padding:8px 10px;font-weight:500}
 .tot td{border:0;padding:4px}.tot .big td{font-size:1.15rem;font-weight:700;border-top:1px solid #ddd;padding-top:8px}.seller{font-size:.84rem;color:#555}
 .stars{color:#c58b00}.review{border-top:1px solid #eee;padding:10px 0}a{color:var(--a)}
-</style></head><body><header><div class="in"><a href="/">${esc(siteName || 'Butikk')}</a><a class="cartlink" href="/api/cms/cart">Handlekurv${cartCount ? ` (${cartCount})` : ''}</a></div></header><main>${body}</main></body></html>`;
+</style></head><body><header><div class="in"><a href="/">${esc(siteName || copy.common.siteFallback)}</a><a class="cartlink" href="/api/cms/cart">${esc(copy.common.cartLink)}${cartCount ? ` (${cartCount})` : ''}</a></div></header><main>${body}</main></body></html>`;
 }
 
 function errorList(errors) {
   return (errors || []).map((e) => `<div class="err">${esc(e.message || e)}</div>`).join('');
 }
 
-function priceBlock(product, variant, currency, now) {
+function priceBlock(product, variant, currency, now, copy) {
   const p = variantPricing(product, variant, now);
   if (p.price == null) return '';
-  const suffix = product.kind === 'subscription' ? ` / ${INTERVALS[product.subscription.interval] || 'måned'}` : '';
-  if (!p.onSale) return `<p class="price">${major(p.price, currency)}${suffix}</p>`;
-  return `<p class="price sale">${major(p.price, currency)}${suffix}<span class="was">${major(p.regular, currency)}</span></p><p class="muted small">Førpris (laveste pris siste 30 dager): ${major(p.beforePrice, currency)}${product.saleTo ? ` · Tilbudet varer til ${esc(new Date(product.saleTo).toLocaleDateString('nb-NO'))}` : ''}</p>`;
+  const suffix = product.kind === 'subscription' ? ` / ${copy.common.intervals[product.subscription.interval] || copy.common.intervals.month}` : '';
+  if (!p.onSale) return `<p class="price">${major(p.price, currency, copy)}${suffix}</p>`;
+  const until = product.saleTo ? ` \u00b7 ${esc(fmt(copy.product.saleUntil, { date: new Date(product.saleTo).toLocaleDateString(copy.locale.intl) }))}` : '';
+  const before = copy.product.beforePrice.replace('{price}', major(p.beforePrice, currency, copy));
+  return `<p class="price sale">${major(p.price, currency, copy)}${suffix}<span class="was">${major(p.regular, currency, copy)}</span></p><p class="muted small">${before}${until}</p>`;
 }
 
 /** Product page with variants, booking slots, reviews and add to cart. */
-export function productPage({ product, settings, providers, siteName, cartCount, error = '', variantId = '', date = '', slots = null, reviews = [], rating = null, jsonLd = null, now = Date.now() }) {
+export function productPage({ product, settings, providers, siteName, cartCount, error = '', variantId = '', date = '', slots = null, reviews = [], rating = null, jsonLd = null, now = Date.now(), shell = null, kind = '', strings = null }) {
+  const copy = stringsOf(strings);
   const currency = settings.currency;
   const accent = settings.checkout.accentColor;
-  if (!product) return layout({ title: 'Fant ikke produktet', siteName, accent, cartCount, body: '<div class="card"><h1>Fant ikke produktet</h1><p class="muted">Produktet finnes ikke lenger.</p></div>' });
+  if (!product) return layout({ title: copy.product.notFoundTitle, siteName, accent, cartCount, shell, kind, strings: copy, body: `<div class="card"><h1>${esc(copy.product.notFoundTitle)}</h1><p class="muted">${esc(copy.product.notFoundBody)}</p></div>` });
   const variants = productVariants(product);
   const chosen = variants.find((v) => v.id === variantId) || variants[0];
   const head = jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : '';
   let buy;
   if (product.contactInsteadOfPrice || typeof product.price === 'string') {
-    buy = '<p class="muted">Ta kontakt for å bestille dette produktet.</p>';
+    buy = `<p class="muted">${esc(copy.product.contactToOrder)}</p>`;
   } else if (!providers.length && !(product.kind === 'booking' && settings.bookings.payMode !== 'prepay')) {
-    buy = '<p class="muted">Nettbestilling er ikke satt opp ennå. Ta kontakt for å bestille.</p>';
+    buy = `<p class="muted">${esc(copy.product.orderingNotSetUp)}</p>`;
   } else {
     const fields = [];
     if (product.variants?.length) {
@@ -80,169 +96,174 @@ export function productPage({ product, settings, providers, siteName, cartCount,
           const p = variantPricing(product, v, now);
           const qty = variantStockQty(product, v);
           const out = product.backorders !== 'yes' && typeof qty === 'number' && qty <= 0;
-          return `<option value="${esc(v.id)}"${v.id === chosen.id ? ' selected' : ''}${out ? ' disabled' : ''}>${esc(variantLabel(v))} – ${major(p.price, currency)}${out ? ' (utsolgt)' : ''}</option>`;
+          return `<option value="${esc(v.id)}"${v.id === chosen.id ? ' selected' : ''}${out ? ' disabled' : ''}>${esc(variantLabel(v))} \u2013 ${major(p.price, currency, copy)}${out ? esc(copy.product.soldOutSuffix) : ''}</option>`;
         })
         .join('')}</select>`);
     }
     if (product.kind === 'giftcard') {
       const amounts = product.giftcard.amounts;
-      fields.push(`<label for="gcamount">Beløp</label><select id="gcamount" name="giftcardAmount">${amounts.map((a) => `<option value="${a}">${major(a, currency)}</option>`).join('')}${product.giftcard.allowCustom ? '<option value="custom">Valgfritt beløp</option>' : ''}</select>`);
-      if (product.giftcard.allowCustom) fields.push(`<label for="gccustom">Valgfritt beløp (${esc(product.giftcard.min)}–${esc(product.giftcard.max)})</label><input id="gccustom" name="giftcardCustom" inputmode="decimal">`);
-      fields.push('<label for="gcname">Til (navn, valgfritt)</label><input id="gcname" name="recipientName" maxlength="80"><label for="gcemail">Mottakers e-post (valgfritt)</label><input id="gcemail" type="email" name="recipientEmail" maxlength="160"><label for="gcmsg">Hilsen (valgfritt)</label><textarea id="gcmsg" name="giftcardMessage" maxlength="300"></textarea>');
+      fields.push(`<label for="gcamount">${esc(copy.product.amount)}</label><select id="gcamount" name="giftcardAmount">${amounts.map((a) => `<option value="${a}">${major(a, currency, copy)}</option>`).join('')}${product.giftcard.allowCustom ? `<option value="custom">${esc(copy.product.customAmount)}</option>` : ''}</select>`);
+      if (product.giftcard.allowCustom) fields.push(`<label for="gccustom">${esc(fmt(copy.product.customAmountRange, { min: product.giftcard.min, max: product.giftcard.max }))}</label><input id="gccustom" name="giftcardCustom" inputmode="decimal">`);
+      fields.push(`<label for="gcname">${esc(copy.product.recipientName)}</label><input id="gcname" name="recipientName" maxlength="80"><label for="gcemail">${esc(copy.product.recipientEmail)}</label><input id="gcemail" type="email" name="recipientEmail" maxlength="160"><label for="gcmsg">${esc(copy.product.greeting)}</label><textarea id="gcmsg" name="giftcardMessage" maxlength="300"></textarea>`);
     }
     if (product.kind === 'booking') {
-      const staff = settings.bookings.staff.filter((s) => s.active && (!product.booking.staffIds.length || product.booking.staffIds.includes(s.id)));
+      const staff = settings.bookings.staff.filter((person) => person.active && (!product.booking.staffIds.length || product.booking.staffIds.includes(person.id)));
       const slotHtml = slots === null
-        ? '<p class="muted">Velg en dato for å se ledige tider.</p>'
+        ? `<p class="muted">${esc(copy.product.pickDate)}</p>`
         : slots.length
-          ? `<div class="slots">${slots.map((s, i) => `<label><input type="radio" name="slot" value="${esc(s.start)}"${i === 0 ? ' required' : ''}> ${esc(s.time)}</label>`).join('')}</div>`
-          : '<p class="muted">Ingen ledige tider denne dagen.</p>';
-      fields.push(`<label for="date">Dato</label><input id="date" type="date" name="date" value="${esc(date)}" onchange="var u=new URL(location.href);u.searchParams.set('date',this.value);location.href=u"><noscript><button class="btn ghost small" formaction="" formmethod="get">Vis tider</button></noscript>`);
-      fields.push(`<label>Ledige tider${product.booking.durationMinutes ? ` (${product.booking.durationMinutes} min)` : ''}</label>${slotHtml}`);
-      if (staff.length > 1) fields.push(`<label for="staff">Behandler</label><select id="staff" name="staffId"><option value="">Første ledige</option>${staff.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select>`);
+          ? `<div class="slots">${slots.map((slot, i) => `<label><input type="radio" name="slot" value="${esc(slot.start)}"${i === 0 ? ' required' : ''}> ${esc(slot.time)}</label>`).join('')}</div>`
+          : `<p class="muted">${esc(copy.product.noSlots)}</p>`;
+      const slotLabel = product.booking.durationMinutes ? fmt(copy.product.slotsDuration, { minutes: product.booking.durationMinutes }) : copy.product.slots;
+      fields.push(`<label for="date">${esc(copy.product.date)}</label><input id="date" type="date" name="date" value="${esc(date)}" onchange="var u=new URL(location.href);u.searchParams.set('date',this.value);location.href=u"><noscript><button class="btn ghost small" formaction="" formmethod="get">${esc(copy.product.showTimes)}</button></noscript>`);
+      fields.push(`<label>${esc(slotLabel)}</label>${slotHtml}`);
+      if (staff.length > 1) fields.push(`<label for="staff">${esc(copy.product.staff)}</label><select id="staff" name="staffId"><option value="">${esc(copy.product.firstAvailable)}</option>${staff.map((person) => `<option value="${esc(person.id)}">${esc(person.name)}</option>`).join('')}</select>`);
     }
     if (product.kind !== 'giftcard' && product.kind !== 'subscription' && !(product.kind === 'booking' && product.booking.capacity <= 1)) {
       const qty = variantStockQty(product, chosen);
       const max = Math.min(settings.checkout.maxQuantity, product.maxPerOrder || Infinity, product.backorders !== 'yes' && typeof qty === 'number' ? Math.max(1, qty) : Infinity);
-      fields.push(`<label for="qty">${product.kind === 'booking' ? 'Antall plasser' : 'Antall'}</label><input id="qty" type="number" name="quantity" min="1" max="${max}" value="1" required>`);
+      fields.push(`<label for="qty">${esc(product.kind === 'booking' ? copy.product.seats : copy.product.quantity)}</label><input id="qty" type="number" name="quantity" min="1" max="${max}" value="1" required>`);
     }
     const extras = (product.extraOptions || []).filter((o) => String(o.price ?? '').trim() !== '' && !Number.isNaN(Number(String(o.price).replace(',', '.'))));
-    if (extras.length) fields.push(`<label>Tillegg</label>${extras.map((o) => `<label class="check"><input type="checkbox" name="extras" value="${esc(o.name)}"> ${esc(o.name)} (+${major(Number(String(o.price).replace(',', '.')), currency)})</label>`).join('')}`);
+    if (extras.length) fields.push(`<label>${esc(copy.product.extras)}</label>${extras.map((o) => `<label class="check"><input type="checkbox" name="extras" value="${esc(o.name)}"> ${esc(o.name)} (+${major(Number(String(o.price).replace(',', '.')), currency, copy)})</label>`).join('')}`);
     const canBuy = product.kind !== 'booking' || (slots && slots.length);
     buy = `<form method="post" action="/api/cms/cart/add"><input type="hidden" name="product" value="${esc(product.id)}">${fields.join('')}
-<button class="btn block" type="submit"${canBuy ? '' : ' disabled'}>${product.kind === 'booking' ? 'Velg time' : 'Legg i handlekurven'}</button></form>`;
+<button class="btn block" type="submit"${canBuy ? '' : ' disabled'}>${esc(product.kind === 'booking' ? copy.product.pickSlot : copy.product.addToCart)}</button></form>`;
   }
   const reviewHtml = product.reviewsEnabled
-    ? `<div class="card"><h2>Omtaler${rating && rating.count ? ` <span class="stars">${'★'.repeat(Math.round(rating.average))}</span> <span class="muted small">${rating.average.toFixed(1)} av 5 (${rating.count})</span>` : ''}</h2>
-${reviews.map((r) => `<div class="review"><span class="stars">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</span> <strong>${esc(r.name)}</strong>${r.verified ? ' <span class="muted small">Verifisert kjøp</span>' : ''}<p>${esc(r.text)}</p>${r.reply ? `<p class="muted small">Svar fra butikken: ${esc(r.reply)}</p>` : ''}</div>`).join('') || '<p class="muted">Ingen omtaler ennå.</p>'}
-<details><summary>Skriv en omtale</summary><form method="post" action="/api/cms/reviews"><input type="hidden" name="product" value="${esc(product.id)}">
-<label for="rv-r">Vurdering</label><select id="rv-r" name="rating">${[5, 4, 3, 2, 1].map((n) => `<option value="${n}">${n} ★</option>`).join('')}</select>
-<label for="rv-n">Navn</label><input id="rv-n" name="name" maxlength="80" required><label for="rv-e">E-post (vises ikke)</label><input id="rv-e" type="email" name="email" maxlength="160" required>
-<label for="rv-t">Omtale</label><textarea id="rv-t" name="text" maxlength="2000" required></textarea><p class="muted small">Omtaler publiseres etter at butikken har godkjent dem.</p><button class="btn" type="submit">Send omtale</button></form></details></div>`
+    ? `<div class="card"><h2>${esc(copy.product.reviews)}${rating && rating.count ? ` <span class="stars">${copy.product.star.repeat(Math.round(rating.average))}</span> <span class="muted small">${rating.average.toFixed(1)} ${esc(copy.product.ofFive)} (${rating.count})</span>` : ''}</h2>
+${reviews.map((r) => `<div class="review"><span class="stars">${copy.product.star.repeat(r.rating)}${copy.product.starEmpty.repeat(5 - r.rating)}</span> <strong>${esc(r.name)}</strong>${r.verified ? ` <span class="muted small">${esc(copy.product.verified)}</span>` : ''}<p>${esc(r.text)}</p>${r.reply ? `<p class="muted small">${esc(fmt(copy.product.shopReply, { reply: r.reply }))}</p>` : ''}</div>`).join('') || `<p class="muted">${esc(copy.product.noReviews)}</p>`}
+<details><summary>${esc(copy.product.writeReview)}</summary><form method="post" action="/api/cms/reviews"><input type="hidden" name="product" value="${esc(product.id)}">
+<label for="rv-r">${esc(copy.product.rating)}</label><select id="rv-r" name="rating">${[5, 4, 3, 2, 1].map((n) => `<option value="${n}">${n} ${esc(copy.product.star)}</option>`).join('')}</select>
+<label for="rv-n">${esc(copy.product.name)}</label><input id="rv-n" name="name" maxlength="80" required><label for="rv-e">${esc(copy.product.emailHidden)}</label><input id="rv-e" type="email" name="email" maxlength="160" required>
+<label for="rv-t">${esc(copy.product.review)}</label><textarea id="rv-t" name="text" maxlength="2000" required></textarea><p class="muted small">${esc(copy.product.reviewModeration)}</p><button class="btn" type="submit">${esc(copy.product.sendReview)}</button></form></details></div>`
     : '';
-  const body = `${settings.orders.testMode ? TEST_BANNER : ''}${error ? `<div class="err">${esc(error)}</div>` : ''}<div class="grid"><div>${product.imageUrl ? `<img class="hero" src="${esc(chosen.imageUrl || product.imageUrl)}" alt="${esc(product.name)}">` : ''}</div>
+  const subscription = product.kind === 'subscription' && product.subscription.trialDays
+    ? `<p class="muted">${esc(fmt(copy.product.trial, { days: product.subscription.trialDays }))}</p>`
+    : product.kind === 'subscription'
+      ? `<p class="muted">${esc(copy.product.renews)}</p>`
+      : '';
+  const body = `${settings.orders.testMode ? testBanner(copy) : ''}${error ? `<div class="err">${esc(error)}</div>` : ''}<div class="grid"><div>${product.imageUrl ? `<img class="hero" src="${esc(chosen.imageUrl || product.imageUrl)}" alt="${esc(product.name)}">` : ''}</div>
 <div><div class="card"><h1>${esc(product.name)}</h1>${product.subtitle ? `<p class="muted">${esc(product.subtitle)}</p>` : ''}
-${product.kind === 'giftcard' ? '' : priceBlock(product, chosen, currency, now)}
-${product.kind === 'subscription' && product.subscription.trialDays ? `<p class="muted">${product.subscription.trialDays} dager gratis prøveperiode. Kan sies opp når som helst.</p>` : product.kind === 'subscription' ? '<p class="muted">Fornyes automatisk. Kan sies opp når som helst.</p>' : ''}
+${product.kind === 'giftcard' ? '' : priceBlock(product, chosen, currency, now, copy)}
+${subscription}
 ${buy}
 ${product.description ? `<p>${esc(product.description)}</p>` : ''}
 ${product.included?.length ? `<ul>${product.included.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}
-${product.allergens ? `<p class="muted small">Allergener: ${esc(product.allergens)}</p>` : ''}
-<p class="muted small">Alle priser inkluderer merverdiavgift.</p></div></div></div>${reviewHtml}`;
-  return layout({ title: product.name, siteName, accent, cartCount, body, head });
+${product.allergens ? `<p class="muted small">${esc(fmt(copy.product.allergens, { text: product.allergens }))}</p>` : ''}
+<p class="muted small">${esc(copy.product.vatIncluded)}</p></div></div></div>${reviewHtml}`;
+  return layout({ title: product.name, siteName, accent, cartCount, body, head, shell, kind, strings: copy });
 }
 
-function lineName(line) {
-  let s = esc(line.name);
-  if (line.variantLabel) s += ` <span class="muted">– ${esc(line.variantLabel)}</span>`;
-  if (line.extras?.length) s += `<br><span class="muted small">${esc(line.extras.join(', '))}</span>`;
-  if (line.booking) s += `<br><span class="muted small">${esc(formatLocal(line.booking.start))}</span>`;
-  if (line.giftcard?.recipientName) s += `<br><span class="muted small">Til ${esc(line.giftcard.recipientName)}</span>`;
-  if (line.recurring) s += `<br><span class="muted small">Fornyes hver ${esc(INTERVALS[line.recurring.interval] || 'måned')}</span>`;
-  return s;
-}
-
-/** Subtotal, discounts, shipping, MVA and total rows. */
-export function totalsTable(priced) {
-  const c = priced.currency;
-  const rows = [`<tr><td>Delsum</td><td class="r">${money(priced.subtotalMinor, c)}</td></tr>`];
-  for (const d of priced.discounts) if (d.amountMinor) rows.push(`<tr><td>Rabatt: ${esc(d.title || d.code)}</td><td class="r">−${money(d.amountMinor, c)}</td></tr>`);
-  if (priced.shipping.required) rows.push(`<tr><td>Frakt${priced.shipping.method ? `: ${esc(priced.shipping.method.name)}` : ''}</td><td class="r">${priced.shipping.amountMinor ? money(priced.shipping.amountMinor, c) : 'Gratis'}</td></tr>`);
-  rows.push(`<tr class="big"><td>Totalt</td><td class="r">${money(priced.totalMinor, c)}</td></tr>`);
-  for (const t of priced.taxLines) if (t.taxMinor) rows.push(`<tr><td class="muted small">Herav MVA ${esc(t.rate)} %</td><td class="r muted small">${money(t.taxMinor, c)}</td></tr>`);
-  for (const g of priced.giftcardPayments) rows.push(`<tr><td>Gavekort ••••${esc(g.last4)}</td><td class="r">−${money(g.amountMinor, c)}</td></tr>`);
-  if (priced.giftcardPayments.length || priced.trialDays) rows.push(`<tr class="big"><td>Å betale nå</td><td class="r">${money(priced.amountDueMinor, c)}</td></tr>`);
-  return `<table class="tot">${rows.join('')}</table>`;
+/**
+ * Subtotal, discounts, shipping, MVA and total rows.
+ * @param {object} priced
+ * @param {object} [strings]
+ * @param {{money?: (minor: number, currency: string) => string}} [options]
+ */
+export function totalsTable(priced, strings, options) {
+  return totalsHtml(priced, strings, options);
 }
 
 /** Cart and checkout page with the legal seller details. */
-export function cartPage({ priced, cart, settings, providers, siteName, cartCount, errors = [], notice = '', seller, consentHtml }) {
+export function cartPage({ priced, cart, settings, providers, siteName, cartCount, errors = [], notice = '', seller, consentHtml, shell = null, kind = '', strings = null }) {
+  const copy = stringsOf(strings);
   const c = settings.currency;
   const accent = settings.checkout.accentColor;
   if (!priced.lines.length) {
-    return layout({ title: 'Handlekurv', siteName, accent, cartCount, body: `${errorList(errors)}<div class="card"><h1>Handlekurven er tom</h1><p class="muted">Legg til produkter for å bestille.</p><a class="btn" href="/">Fortsett å handle</a></div>` });
+    return layout({ title: copy.cart.title, siteName, accent, cartCount, shell, kind, strings: copy, body: `${errorList(errors)}<div class="card"><h1>${esc(copy.cart.emptyTitle)}</h1><p class="muted">${esc(copy.cart.emptyText)}</p><a class="btn" href="/">${esc(copy.cart.continueShopping)}</a></div>` });
   }
   const linesHtml = priced.lines
-    .map((l) => `<tr><td>${lineName(l)}</td><td class="r"><form method="post" action="/api/cms/cart/update" class="row" style="justify-content:flex-end"><input type="hidden" name="key" value="${esc(l.key)}"><input type="number" name="quantity" min="0" value="${l.quantity}" style="width:70px;flex:0 0 70px"${l.booking || l.giftcard || l.recurring ? ' readonly' : ''}><button class="btn ghost small" type="submit">Oppdater</button></form></td>
-<td class="r">${l.discountMinor ? `<span class="was" style="margin:0">${money(l.lineGrossMinor, c)}</span><br>` : ''}${money(l.lineTotalMinor, c)}</td>
-<td class="r"><form method="post" action="/api/cms/cart/remove"><input type="hidden" name="key" value="${esc(l.key)}"><button class="btn ghost small" type="submit" aria-label="Fjern">✕</button></form></td></tr>`)
+    .map((l) => `<tr><td>${lineName(l, copy)}</td><td class="r"><form method="post" action="/api/cms/cart/update" class="row" style="justify-content:flex-end"><input type="hidden" name="key" value="${esc(l.key)}"><input type="number" name="quantity" min="0" value="${l.quantity}" style="width:70px;flex:0 0 70px"${l.booking || l.giftcard || l.recurring ? ' readonly' : ''}><button class="btn ghost small" type="submit">${esc(copy.cart.update)}</button></form></td>
+<td class="r">${l.discountMinor ? `<span class="was" style="margin:0">${money(l.lineGrossMinor, c, copy)}</span><br>` : ''}${money(l.lineTotalMinor, c, copy)}</td>
+<td class="r"><form method="post" action="/api/cms/cart/remove"><input type="hidden" name="key" value="${esc(l.key)}"><button class="btn ghost small" type="submit" aria-label="${esc(copy.cart.remove)}">${copy.cart.removeMark}</button></form></td></tr>`)
     .join('');
-  const codes = priced.appliedCodes.map((code) => `<form method="post" action="/api/cms/cart/code/remove" style="display:inline"><input type="hidden" name="code" value="${esc(code)}"><button class="btn ghost small" type="submit">${esc(code)} ✕</button></form>`).join(' ');
-  const cards = priced.giftcardPayments.map((g) => `<form method="post" action="/api/cms/cart/giftcard/remove" style="display:inline"><input type="hidden" name="code" value="${esc(g.code)}"><button class="btn ghost small" type="submit">Gavekort ••••${esc(g.last4)} ✕</button></form>`).join(' ');
+  const codes = priced.appliedCodes.map((code) => `<form method="post" action="/api/cms/cart/code/remove" style="display:inline"><input type="hidden" name="code" value="${esc(code)}"><button class="btn ghost small" type="submit">${esc(code)} ${copy.cart.removeMark}</button></form>`).join(' ');
+  const cards = priced.giftcardPayments.map((g) => `<form method="post" action="/api/cms/cart/giftcard/remove" style="display:inline"><input type="hidden" name="code" value="${esc(g.code)}"><button class="btn ghost small" type="submit">${esc(fmt(copy.cart.appliedGiftCard, { last4: g.last4 }))} ${copy.cart.removeMark}</button></form>`).join(' ');
   const ship = priced.shipping;
-  const countryNames = new Intl.DisplayNames(['nb'], { type: 'region' });
+  const countryNames = new Intl.DisplayNames([copy.locale.html], { type: 'region' });
   const shipHtml = ship.required
-    ? `<div class="card"><h2>Levering</h2><form method="post" action="/api/cms/cart/options"><label for="country">Land</label><select id="country" name="country" onchange="this.form.submit()">${ship.countries
+    ? `<div class="card"><h2>${esc(copy.cart.delivery)}</h2><form method="post" action="/api/cms/cart/options"><label for="country">${esc(copy.cart.country)}</label><select id="country" name="country" onchange="this.form.submit()">${ship.countries
         .filter((cc) => cc !== '*')
         .map((cc) => `<option value="${esc(cc)}"${cc === priced.country ? ' selected' : ''}>${esc(countryNames.of(cc) || cc)}</option>`)
         .join('')}${ship.countries.includes('*') ? `<option value="${esc(priced.country)}" selected>${esc(countryNames.of(priced.country) || priced.country)}</option>` : ''}</select>
-${ship.methods.length ? `<label>Fraktmåte</label>${ship.methods.map((m) => `<label class="check"><input type="radio" name="method" value="${esc(m.id)}"${ship.method?.id === m.id ? ' checked' : ''} onchange="this.form.submit()"> <span>${esc(m.name)} – ${m.amountMinor ? money(m.amountMinor, c) : 'Gratis'}${m.estimateMaxDays ? ` <span class="muted small">(${m.estimateMinDays || 1}–${m.estimateMaxDays} virkedager)</span>` : ''}${m.pickupAddress ? `<br><span class="muted small">${esc(m.pickupAddress)}</span>` : ''}</span></label>`).join('')}` : '<p class="err">Vi sender ikke til dette landet.</p>'}
-<noscript><button class="btn ghost small" type="submit">Oppdater frakt</button></noscript></form></div>`
+${ship.methods.length ? `<label>${esc(copy.cart.method)}</label>${ship.methods.map((m) => `<label class="check"><input type="radio" name="method" value="${esc(m.id)}"${ship.method?.id === m.id ? ' checked' : ''} onchange="this.form.submit()"> <span>${esc(m.name)} \u2013 ${m.amountMinor ? money(m.amountMinor, c, copy) : esc(copy.common.free)}${m.estimateMaxDays ? ` <span class="muted small">${esc(fmt(copy.cart.businessDays, { min: m.estimateMinDays || 1, max: m.estimateMaxDays }))}</span>` : ''}${m.pickupAddress ? `<br><span class="muted small">${esc(m.pickupAddress)}</span>` : ''}</span></label>`).join('')}` : `<p class="err">${esc(copy.cart.noShipping)}</p>`}
+<noscript><button class="btn ghost small" type="submit">${esc(copy.cart.updateShipping)}</button></noscript></form></div>`
     : '';
   const zeroToPay = priced.amountDueMinor <= 0 && !priced.trialDays && priced.giftcardPayments.length > 0;
   const onlyBookings = priced.lines.every((l) => l.booking);
   const reserveOk = onlyBookings && settings.bookings.payMode !== 'prepay';
   const prepayOk = !(onlyBookings && settings.bookings.payMode === 'reserve');
   const usable = providers.filter((p) => !(priced.requiresStripe && p !== 'stripe'));
-  const buttonText = settings.checkout.buttonText;
+  const buttonText = localizeSetting(settings.checkout.buttonText, 'buttonText', copy);
   const buttons = [];
   if (zeroToPay) buttons.push(`<button class="btn block" type="submit" name="provider" value="giftcard">${esc(buttonText)}</button>`);
   else {
-    if (prepayOk && usable.includes('stripe')) buttons.push(`<button class="btn block stripe" type="submit" name="provider" value="stripe">${esc(buttonText)} – kort${priced.mode === 'subscription' ? ' (abonnement)' : ''}</button>`);
-    if (prepayOk && usable.includes('paypal')) buttons.push(`<button class="btn block paypal" type="submit" name="provider" value="paypal">${esc(buttonText)} – PayPal</button>`);
-    if (reserveOk) buttons.push(`<button class="btn block ghost" type="submit" name="provider" value="reserve">Reserver time (betal ved oppmøte)</button>`);
+    if (prepayOk && usable.includes('stripe')) buttons.push(`<button class="btn block stripe" type="submit" name="provider" value="stripe">${esc(buttonText)}${copy.checkout.payCard}${priced.mode === 'subscription' ? copy.checkout.subscriptionSuffix : ''}</button>`);
+    if (prepayOk && usable.includes('paypal')) buttons.push(`<button class="btn block paypal" type="submit" name="provider" value="paypal">${esc(buttonText)}${copy.checkout.payPaypal}</button>`);
+    if (reserveOk) buttons.push(`<button class="btn block ghost" type="submit" name="provider" value="reserve">${esc(copy.checkout.reserve)}</button>`);
   }
   const needsEmail = zeroToPay || reserveOk;
   const needsAddress = zeroToPay && ship.required && ship.method?.type !== 'pickup';
+  const emailLabel = needsEmail ? copy.checkout.email : copy.checkout.emailOptional;
   const checkout = priced.ok && buttons.length
     ? `<form method="post" action="/api/cms/checkout">
-<label for="email">E-post${needsEmail ? '' : ' (valgfritt – fylles ellers inn på betalingssiden)'}</label><input id="email" type="email" name="email" value="${esc(cart.email)}" maxlength="160"${needsEmail ? ' required' : ''}>
-${reserveOk || needsAddress ? `<label for="name">Navn</label><input id="name" name="name" maxlength="120"${needsAddress ? ' required' : ''}>` : ''}
-${reserveOk ? '<label for="phone">Telefon</label><input id="phone" name="phone" maxlength="40">' : ''}
-${needsAddress ? '<label for="line">Leveringsadresse</label><input id="line" name="line" maxlength="160" autocomplete="street-address" required><label for="postal">Postnummer</label><input id="postal" name="postal" maxlength="12" autocomplete="postal-code" required><label for="city">Sted</label><input id="city" name="city" maxlength="80" autocomplete="address-level2" required>' : ''}
-<label for="note">Melding til butikken (valgfritt)</label><textarea id="note" name="note" maxlength="500">${esc(cart.note)}</textarea>
-${consentHtml !== undefined ? consentHtml : settings.checkout.reminderConsent ? `<label class="check"><input type="checkbox" name="consent" value="1"${cart.consent ? ' checked' : ''}> <span class="small">${esc(settings.checkout.reminderText)}</span></label>` : ''}
-<div class="card" style="background:#fafaf8;margin:12px 0 0"><p class="small">${esc(settings.checkout.termsText)}${settings.checkout.termsUrl ? ` <a href="${esc(settings.checkout.termsUrl)}" target="_blank" rel="noopener">Les salgsbetingelsene</a>` : ''}</p>
-<p class="small"><strong>Angrerett:</strong> ${esc(settings.checkout.withdrawalText)} <a href="/api/cms/angreskjema" target="_blank" rel="noopener">Angreskjema</a></p>
-<label class="check"><input type="checkbox" name="terms" value="1" required> <span class="small">Jeg har lest og godtar salgsbetingelsene og informasjonen om angrerett.</span></label></div>
+<label for="email">${esc(emailLabel)}</label><input id="email" type="email" name="email" value="${esc(cart.email)}" maxlength="160"${needsEmail ? ' required' : ''}>
+${reserveOk || needsAddress ? `<label for="name">${esc(copy.checkout.name)}</label><input id="name" name="name" maxlength="120"${needsAddress ? ' required' : ''}>` : ''}
+${reserveOk ? `<label for="phone">${esc(copy.checkout.phone)}</label><input id="phone" name="phone" maxlength="40">` : ''}
+${needsAddress ? `<label for="line">${esc(copy.checkout.address)}</label><input id="line" name="line" maxlength="160" autocomplete="street-address" required><label for="postal">${esc(copy.checkout.postal)}</label><input id="postal" name="postal" maxlength="12" autocomplete="postal-code" required><label for="city">${esc(copy.checkout.city)}</label><input id="city" name="city" maxlength="80" autocomplete="address-level2" required>` : ''}
+<label for="note">${esc(copy.checkout.note)}</label><textarea id="note" name="note" maxlength="500">${esc(cart.note)}</textarea>
+${consentHtml !== undefined ? consentHtml : settings.checkout.reminderConsent ? `<label class="check"><input type="checkbox" name="consent" value="1"${cart.consent ? ' checked' : ''}> <span class="small">${esc(localizeSetting(settings.checkout.reminderText, 'reminderText', copy))}</span></label>` : ''}
+${legalCard(settings, copy)}
 ${buttons.join('')}</form>`
     : !priced.ok
-      ? '<p class="err">Rett opp feilene over før du bestiller.</p>'
-      : '<p class="muted">Nettbetaling er ikke satt opp ennå. Ta kontakt for å bestille.</p>';
-  const body = `${settings.orders.testMode ? TEST_BANNER : ''}${notice ? `<div class="ok">${esc(notice)}</div>` : ''}${errorList(errors)}
-<div class="grid"><div><div class="card"><h1>Handlekurv</h1><table><thead><tr><th>Vare</th><th class="r">Antall</th><th class="r">Sum</th><th></th></tr></thead><tbody>${linesHtml}</tbody></table>
-<div class="row" style="margin-top:12px"><form method="post" action="/api/cms/cart/code" class="row"><input name="code" placeholder="Rabattkode" maxlength="40" aria-label="Rabattkode"><button class="btn ghost small" type="submit" style="flex:0 0 auto">Bruk</button></form>
-<form method="post" action="/api/cms/cart/giftcard" class="row"><input name="code" placeholder="Gavekortkode" maxlength="40" aria-label="Gavekortkode"><button class="btn ghost small" type="submit" style="flex:0 0 auto">Bruk</button></form></div>
+      ? `<p class="err">${esc(copy.checkout.fixErrors)}</p>`
+      : `<p class="muted">${esc(copy.checkout.paymentNotSetUp)}</p>`;
+  const body = `${settings.orders.testMode ? testBanner(copy) : ''}${notice ? `<div class="ok">${esc(notice)}</div>` : ''}${errorList(errors)}
+<div class="grid"><div><div class="card"><h1>${esc(copy.cart.title)}</h1><table><thead><tr><th>${esc(copy.cart.item)}</th><th class="r">${esc(copy.cart.quantity)}</th><th class="r">${esc(copy.cart.sum)}</th><th></th></tr></thead><tbody>${linesHtml}</tbody></table>
+<div class="row" style="margin-top:12px"><form method="post" action="/api/cms/cart/code" class="row"><input name="code" placeholder="${esc(copy.cart.discountCode)}" maxlength="40" aria-label="${esc(copy.cart.discountCode)}"><button class="btn ghost small" type="submit" style="flex:0 0 auto">${esc(copy.cart.apply)}</button></form>
+<form method="post" action="/api/cms/cart/giftcard" class="row"><input name="code" placeholder="${esc(copy.cart.giftCardCode)}" maxlength="40" aria-label="${esc(copy.cart.giftCardCode)}"><button class="btn ghost small" type="submit" style="flex:0 0 auto">${esc(copy.cart.apply)}</button></form></div>
 <p>${codes} ${cards}</p></div>${shipHtml}</div>
-<div><div class="card"><h2>Oppsummering</h2>${totalsTable(priced)}${checkout}</div>
-${seller ? `<p class="seller">${esc(seller.name)}${seller.orgNumber ? ` · Org.nr. ${esc(seller.orgNumber)}${seller.vatRegistered ? ' MVA' : ''}` : ''}${seller.address ? ` · ${esc(seller.address)}` : ''}${seller.email ? ` · ${esc(seller.email)}` : ''}${seller.phone ? ` · ${esc(seller.phone)}` : ''}</p>` : ''}</div></div>`;
-  return layout({ title: 'Handlekurv', siteName, accent, cartCount, body });
+<div><div class="card"><h2>${esc(copy.cart.summary)}</h2>${totalsTable(priced, copy)}${checkout}</div>
+${sellerLine(seller, copy)}</div></div>`;
+  return layout({ title: copy.cart.title, siteName, accent, cartCount, body, shell, kind, strings: copy });
 }
 
 /** Thank-you or failed-payment page after checkout. */
-export function resultPage({ ok, siteName, settings, message = '', order = null, pending = false }) {
+export function resultPage({ ok, siteName, settings, message = '', order = null, pending = false, shell = null, kind = '', strings = null }) {
+  const copy = stringsOf(strings);
   const accent = settings?.checkout?.accentColor;
   if (!ok) {
+    const title = pending ? copy.result.pendingTitle : copy.result.failedTitle;
+    const heading = pending ? copy.result.pendingHeading : copy.result.failedTitle;
     return layout({
-      title: pending ? 'Venter på betaling' : 'Betalingen ble ikke fullført',
+      title,
       siteName,
       accent,
-      body: `<div class="card"><h1>${pending ? 'Venter på bekreftelse' : 'Betalingen ble ikke fullført'}</h1><p class="muted">${esc(message || 'Ingen penger er trukket. Prøv igjen eller ta kontakt.')}</p>${pending ? '<p><a class="btn" href="">Sjekk igjen</a></p>' : '<a class="btn ghost" href="/api/cms/cart">Tilbake til handlekurven</a>'}</div>`,
+      shell,
+      kind,
+      strings: copy,
+      body: `<div class="card"><h1>${esc(heading)}</h1><p class="muted">${esc(message || copy.result.failedDefault)}</p>${pending ? `<p><a class="btn" href="">${esc(copy.result.checkAgain)}</a></p>` : `<a class="btn ghost" href="/api/cms/cart">${esc(copy.result.backToCart)}</a>`}</div>`,
     });
   }
   const c = String(order?.currency || 'nok').toLowerCase();
-  const lines = (order?.lines || []).map((l) => `<tr><td>${l.quantity} × ${lineName(l)}</td><td class="r">${money(l.lineTotalMinor, c)}</td></tr>`).join('');
+  const lines = (order?.lines || []).map((l) => `<tr><td>${l.quantity} \u00d7 ${lineName(l, copy)}</td><td class="r">${money(l.lineTotalMinor, c, copy)}</td></tr>`).join('');
+  const text = message || (order?.paymentProvider === 'reserve' ? copy.result.reserved : copy.result.paid);
+  const shipping = order?.shippingMinor ? `<tr><td>${esc(order.shippingMethod?.name ? fmt(copy.cart.shippingNamed, { name: order.shippingMethod.name }) : copy.cart.shipping)}</td><td class="r">${money(order.shippingMinor, c, copy)}</td></tr>` : '';
   return layout({
-    title: 'Takk for bestillingen',
+    title: copy.result.thanksTitle,
     siteName,
     accent,
-    body: `<div class="card"><h1>Takk for bestillingen!</h1><p>Ordrenummer <strong>${esc(order?.number || '')}</strong>. ${esc(message || (order?.paymentProvider === 'reserve' ? 'Timen er reservert. Du får bekreftelse på e-post.' : 'Betalingen er mottatt. Du får kvittering på e-post.'))}</p>
-${lines ? `<table>${lines}${order.shippingMinor ? `<tr><td>Frakt${order.shippingMethod?.name ? `: ${esc(order.shippingMethod.name)}` : ''}</td><td class="r">${money(order.shippingMinor, c)}</td></tr>` : ''}<tr><td><strong>Totalt</strong></td><td class="r"><strong>${money(order.totalMinor, c)}</strong></td></tr></table>` : ''}
-<p class="muted small">Ombestemt deg? Bruk <a href="/api/cms/angreskjema?order=${esc(order?.number || '')}">angreskjemaet</a>. Se bestillingene dine på <a href="/api/cms/account">Min side</a>.</p><a class="btn" href="/">Tilbake til butikken</a></div>`,
+    shell,
+    kind,
+    strings: copy,
+    body: `<div class="card"><h1>${esc(copy.result.thanksHeading)}</h1><p>${esc(copy.result.orderNumber)} <strong>${esc(order?.number || '')}</strong>. ${esc(text)}</p>
+${lines ? `<table>${lines}${shipping}<tr><td><strong>${esc(copy.cart.total)}</strong></td><td class="r"><strong>${money(order.totalMinor, c, copy)}</strong></td></tr></table>` : ''}
+<p class="muted small">${esc(copy.result.changedMind)} <a href="${WITHDRAWAL_FORM_PATH}?order=${esc(order?.number || '')}">${esc(copy.result.formLink)}</a>. ${esc(copy.result.seeOrders)} <a href="/api/cms/account">${esc(copy.result.myPage)}</a>.</p><a class="btn" href="/">${esc(copy.result.backToShop)}</a></div>`,
   });
 }
 
 /** Simple message page in the storefront style. */
-export function messagePage({ title, text, siteName, settings, ok = true, html = '' }) {
-  return layout({ title, siteName, accent: settings?.checkout?.accentColor, body: `<div class="card"><h1>${esc(title)}</h1>${text ? `<p class="${ok ? '' : 'err'}">${esc(text)}</p>` : ''}${html}<p><a href="/">Tilbake til forsiden</a></p></div>` });
+export function messagePage({ title, text, siteName, settings, ok = true, html = '', shell = null, kind = '', strings = null }) {
+  const copy = stringsOf(strings);
+  return layout({ title, siteName, accent: settings?.checkout?.accentColor, shell, kind, strings: copy, body: `<div class="card"><h1>${esc(title)}</h1>${text ? `<p class="${ok ? '' : 'err'}">${esc(text)}</p>` : ''}${html}<p><a href="/">${esc(copy.common.backToFront)}</a></p></div>` });
 }
