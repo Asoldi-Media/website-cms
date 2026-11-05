@@ -167,7 +167,7 @@ export function createCustomers({ db, dataPath, events: bus = NO_EVENTS, clock =
      * Add an order to its customer (made on the first order). Returns { row, created }, or null
      * without a usable e-mail. `source` is 'checkout' (default) or 'import'.
      */
-    function upsertFromOrder(order, { source = 'checkout' } = {}) {
+    function upsertFromOrder(order, { source = 'checkout', silent = false, orderAt: orderTime = '' } = {}) {
         const address = normalizeCustomerEmail(order?.customerEmail);
         if (!address)
             return null;
@@ -180,11 +180,13 @@ export function createCustomers({ db, dataPath, events: bus = NO_EVENTS, clock =
                 row = blankRow(address, source, now);
                 rows.push(row);
             }
-            row.name = clean(order.customerName, 120) || row.name;
-            row.phone = clean(order.customerPhone, 40) || row.phone;
-            if (order.shippingAddress?.line)
+            // A historic order never replaces what a newer order or the owner already put on the row.
+            const history = source === 'import';
+            row.name = (history ? row.name || clean(order.customerName, 120) : clean(order.customerName, 120) || row.name);
+            row.phone = (history ? row.phone || clean(order.customerPhone, 40) : clean(order.customerPhone, 40) || row.phone);
+            if (order.shippingAddress?.line && !(history && row.address))
                 row.address = order.shippingAddress;
-            const orderAt = clean(order.createdAt, 40) || at;
+            const orderAt = clean(orderTime, 40) || clean(order.createdAt, 40) || at;
             if (!row.orderIds.includes(order.id)) {
                 row.orderIds.push(order.id);
                 row.totalSpentMinor = (row.totalSpentMinor || 0) + (Number(order.totalMinor) || 0);
@@ -199,7 +201,8 @@ export function createCustomers({ db, dataPath, events: bus = NO_EVENTS, clock =
             row.updatedAt = at;
             return { rows, result: { row: { ...row }, created } };
         });
-        if (result?.created)
+        // A silent upsert (the historic orders import) makes the row without telling the automations about a new customer.
+        if (result?.created && !silent)
             bus.emit('customer.created', { customerId: result.row.id, email: address });
         return result;
     }

@@ -13,9 +13,20 @@ import { balanceOf, publicGiftcard } from './giftcards.js';
 import { exportProducts, importProducts } from './csv.js';
 import { ordersCsv, parseRange, salesReport, vatReport } from './reports.js';
 import { toMinor } from './money.js';
+import { vatIncludesManual } from './settings.js';
 import { productVariants, variantStockQty } from './product.js';
 import { emitStockChanges } from './stock.js';
+import { renderOrderSheets, PRINT_KINDS } from './order-print.js';
 import { isSignInFileName } from '../secret.js';
+import { listUnifiedOrders, toUnifiedOrder, unifiedOrders } from '../orders.js';
+import { importOrders, parseImportInput } from '../orders-import.js';
+import { SHOP_MODE_VALUES } from '../shop-mode.js';
+
+/** What the bulk order endpoint does. */
+const BULK_ACTIONS = Object.freeze(['ship', 'label', 'cancel', 'print', 'export']);
+/** Most orders one bulk or print call takes, and how many run at once. */
+const BULK_MAX = 200;
+const BULK_PARALLEL = 5;
 
 function clean(value, max = 200) {
   return String(value ?? '').trim().slice(0, max);
@@ -32,7 +43,7 @@ const PRIVATE_EXT = new Set(['.pdf', '.zip', '.epub', '.mp3', '.wav', '.mp4', '.
  * `onSettingsSaved(before, after, patch, req)` is told after each shop settings save; `settingsLock(fn)`
  * runs the save and that call together (the settings spec lock, so no spec lands in between).
  */
-export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privateDir, onSettingsSaved = null, settingsLock = (fn) => fn() }) {
+export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privateDir, onSettingsSaved = null, settingsLock = (fn) => fn(), shopMode = null, onModeSaved = null }) {
   const { store, db, giftcards } = shop;
   const bus = shop.events || { emit: () => null };
   const actor = (req) => req.actor?.username || req.actor?.name || 'admin';
@@ -246,9 +257,10 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
     res.json(shop.readCheckouts().filter((c) => !status || c.status === status).slice(-200).reverse().map((c) => ({ ref: c.ref, status: c.status, provider: c.provider, email: c.email, consent: c.consent, amountMinor: c.amountMinor, currency: c.currency, items: (c.priced?.lines || []).map((l) => `${l.quantity} × ${l.name}`), createdAt: c.createdAt, reminderSentAt: c.reminderSentAt || '', orderId: c.orderId || '' })));
   });
 
-  const realOrders = () => store.getAllOrders().filter((o) => !o.test);
+  // Reports read web, manual and imported orders in the one shop shape (orders.js toUnifiedOrder), so /orders/stats and the reports agree.
+  const realOrders = () => unifiedOrders(store.getAllOrders().filter((o) => !o.test), { settings: db.getSettings() });
   router.get('/shop/admin/reports', adminAuth, (req, res) => res.json(salesReport(realOrders(), parseRange(req.query))));
-  router.get('/shop/admin/reports/vat', adminAuth, (req, res) => res.json(vatReport(realOrders(), parseRange(req.query))));
+  router.get('/shop/admin/reports/vat', adminAuth, (req, res) => res.json(vatReport(realOrders(), parseRange(req.query), { includeManual: vatIncludesManual(db.getSettings()) })));
   router.get('/shop/admin/reports/orders.csv', adminAuth, (req, res) => {
     res.type('text/csv').set('Content-Disposition', 'attachment; filename="ordrer.csv"').send(ordersCsv(realOrders(), parseRange(req.query)));
   });
@@ -312,7 +324,7 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
   router.get('/orders/:id', adminAuth, (req, res) => {
     const order = store.getOrderById(req.params.id);
     if (!order) return res.status(404).json({ message: 'Fant ikke ordren.' });
-    res.json(order);
+    res.json(toUnifiedOrder(order, { settings: db.getSettings() }));
   });
   router.post('/orders/:id/ship', adminAuth, async (req, res) => {
     try {
@@ -344,13 +356,108 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
     res.json(order);
   });
   router.post('/orders/:id/cancel', adminAuth, (req, res) => {
-    const order = store.getOrderById(req.params.id);
-    if (!order) return res.status(404).json({ message: 'Fant ikke ordren.' });
-    if (['paid', 'partially_refunded'].includes(order.paymentStatus)) return res.status(409).json({ message: 'Ordren er betalt. Refunder den i stedet.' });
-    for (const id of order.bookingIds) ops.cancelBookingRow(id, 'ordre kansellert');
-    const cancelled = store.updateOrder(order.id, { status: 'cancelled', events: [...order.events, { at: new Date().toISOString(), type: 'cancelled', text: 'Ordren er kansellert.', by: actor(req) }] }).order;
-    if (order.status !== 'cancelled') bus.emit('order.cancelled', { orderId: order.id, number: order.number, by: 'admin' });
-    res.json(cancelled);
+    try {
+      res.json(ops.cancelOrder(req.params.id, { by: actor(req) }));
+    } catch (err) {
+      send(res, err);
+    }
+  });
+
+  // ---- Unified order list, bulk actions, print sheets and the historic import.
+  const unifiedAll = () => unifiedOrders(store.getAllOrders(), { settings: db.getSettings() });
+
+  router.get('/shop/admin/orders', adminAuth, (req, res) => {
+    res.json(listUnifiedOrders(unifiedAll(), req.query || {}));
+  });
+
+  /** Ids from a body list or a comma separated query value, without repeats. */
+  const idList = (value) => [...new Set((Array.isArray(value) ? value : String(value || '').split(',')).map((id) => clean(id, 80)).filter(Boolean))];
+
+  router.post('/shop/admin/orders/bulk', adminAuth, async (req, res) => {
+    const body = req.body || {};
+    const action = clean(body.action, 20);
+    if (!BULK_ACTIONS.includes(action)) return res.status(400).json({ message: `Ukjent handling. Bruk ${BULK_ACTIONS.join(', ')}.` });
+    const ids = idList(body.ids);
+    if (!ids.length) return res.status(400).json({ message: 'Velg minst én ordre.' });
+    if (ids.length > BULK_MAX) return res.status(400).json({ message: `Velg høyst ${BULK_MAX} ordrer om gangen.` });
+    const by = actor(req);
+    const carrier = clean(body.carrier, 60);
+    const notify = body.notify === undefined ? true : body.notify === true || body.notify === 'true' || body.notify === '1';
+    const unified = new Map(unifiedAll().map((o) => [o.id, o]));
+    const one = async (id) => {
+      try {
+        const order = store.getOrderById(id);
+        if (!order) return { id, ok: false, status: 404, error: 'Fant ikke ordren.' };
+        if (action === 'ship') {
+          if (order.fulfillment.status === 'fulfilled' && order.status === 'shipped') return { id, ok: false, status: 409, error: 'Ordren er allerede sendt.' };
+          const shipped = await ops.ship(id, { carrier, notify, by });
+          return { id, ok: true, number: shipped.number, fulfillment: shipped.fulfillment.status };
+        }
+        if (action === 'cancel') {
+          const cancelled = ops.cancelOrder(id, { by });
+          return { id, ok: true, number: cancelled.number, status: cancelled.status };
+        }
+        if (action === 'label') {
+          const labelled = shop.addEvent(id, 'label', `Fraktetikett skrevet ut${carrier ? ` (${carrier})` : ''}.`, by);
+          return { id, ok: Boolean(labelled), number: order.number };
+        }
+        // print and export read the order; the sheet or file comes with the answer.
+        return { id, ok: true, number: unified.get(id)?.number || order.number };
+      } catch (err) {
+        return { id, ok: false, status: err.status || 500, error: err.message || 'Noe gikk galt.' };
+      }
+    };
+    const results = [];
+    for (let i = 0; i < ids.length; i += BULK_PARALLEL) results.push(...(await Promise.all(ids.slice(i, i + BULK_PARALLEL).map(one))));
+    const answer = { action, results, succeeded: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length };
+    const found = ids.filter((id) => results.find((r) => r.id === id)?.ok).map((id) => unified.get(id)).filter(Boolean);
+    if (action === 'print') {
+      const kind = PRINT_KINDS.includes(clean(body.kind, 20)) ? clean(body.kind, 20) : 'packing';
+      answer.printUrl = `${req.baseUrl}/shop/admin/orders/print?kind=${kind}&ids=${found.map((o) => encodeURIComponent(o.id)).join(',')}`;
+    }
+    if (action === 'export') answer.csv = ordersCsv(found, { from: 0, to: Number.MAX_SAFE_INTEGER });
+    db.audit({ action: `orders-bulk-${action}`, by, requested: ids.length, succeeded: answer.succeeded, failed: answer.failed });
+    res.json(answer);
+  });
+
+  router.get('/shop/admin/orders/print', adminAuth, (req, res) => {
+    const kind = clean(req.query.kind, 20) || 'packing';
+    if (!PRINT_KINDS.includes(kind)) return res.status(400).json({ message: `Ukjent type. Bruk ${PRINT_KINDS.join(' eller ')}.` });
+    const ids = idList(req.query.ids);
+    if (!ids.length || ids.length > BULK_MAX) return res.status(400).json({ message: `Velg mellom 1 og ${BULK_MAX} ordrer.` });
+    const all = new Map(unifiedAll().map((o) => [o.id, o]));
+    const orders = ids.map((id) => all.get(id)).filter(Boolean);
+    if (!orders.length) return res.status(404).json({ message: 'Fant ikke ordrene.' });
+    res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'" });
+    res.type('html').send(renderOrderSheets(orders, kind));
+  });
+
+  // Historic orders: read-only, never in the VAT report, customers without consent (orders-import.js).
+  router.post('/shop/admin/orders/import', ownerAuth, express.text({ type: ['text/csv', 'text/plain'], limit: '5mb' }), express.json({ limit: '5mb' }), (req, res) => {
+    const parsed = parseImportInput(req.body);
+    if (parsed.error) return res.status(400).json({ message: parsed.error });
+    const dryRun = req.query.dryRun === '1' || req.body?.dryRun === true;
+    const result = importOrders(shop, parsed.rows, { dryRun });
+    if (!dryRun) db.audit({ action: 'orders-import', by: actor(req), imported: result.imported, duplicates: result.duplicates, invalid: result.invalid.length, totalMinor: result.totalMinor });
+    res.json(result);
+  });
+
+  // The shop mode (shop-mode.js). The owner's change is stamped, so a later settings spec reports a conflict instead of overwriting it.
+  router.get('/shop/admin/mode', adminAuth, (_req, res) => {
+    if (!shopMode) return res.json({ mode: 'sell', source: 'default', modes: SHOP_MODE_VALUES });
+    const resolved = shopMode.resolve();
+    res.json({ ...resolved, canSell: resolved.mode === 'sell', modes: SHOP_MODE_VALUES });
+  });
+  router.put('/shop/admin/mode', ownerAuth, (req, res) => {
+    if (!shopMode) return res.status(404).json({ message: 'Fant ikke.' });
+    const mode = clean(req.body?.mode, 20);
+    if (!SHOP_MODE_VALUES.includes(mode)) return res.status(400).json({ message: `Ukjent modus. Bruk ${SHOP_MODE_VALUES.join(', ')}.` });
+    settingsLock(() => {
+      shopMode.write(mode, { source: 'admin', by: actor(req) });
+      onModeSaved?.();
+    });
+    db.audit({ action: 'shop-mode', by: actor(req), mode });
+    res.json({ ...shopMode.resolve(), canSell: mode === 'sell', modes: SHOP_MODE_VALUES });
   });
   router.get('/shop/admin/audit', ownerAuth, (_req, res) => res.json(db.list('audit').slice(-200).reverse()));
 }

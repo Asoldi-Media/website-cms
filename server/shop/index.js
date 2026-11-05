@@ -168,9 +168,9 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
   }
 
   /** Add the order to its customer (made on the first order; server/shop/customers.js). Returns { row, created }, or null without an email. */
-  function upsertCustomer(order) {
+  function upsertCustomer(order, options) {
     try {
-      return customers.upsertFromOrder(order);
+      return customers.upsertFromOrder(order, options);
     } catch (error) {
       // A busy customer list never stops an order: the order is saved, only its customer row misses this update.
       if (error?.code !== 'busy') throw error;
@@ -551,8 +551,80 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
     return counts;
   }
 
+  /** Next number of the owner's own order log: M-1, M-2, ... (gap-free, its own series). */
+  function nextManualNumber() {
+    return `M-${db.nextNumber('manual', 1)}`;
+  }
+
+  /** Next number of the historic orders import: H-1, H-2, ... (its own series; real order numbers are never used). */
+  function nextImportNumber() {
+    return `H-${db.nextNumber('import', 1)}`;
+  }
+
+  /**
+   * Write what a promotion to production clears to {dataPath}/cms/private/test-archive-<time>.json: the test
+   * orders with the bookings, gift cards, subscriptions, downloads, checkouts and customers they made, and the
+   * leads and form submissions received before `at`. The file is read back before this returns, so nothing is
+   * cleared unless the archive is whole. Returns { file, counts, leadIds, submissionIds }.
+   */
+  function archiveTestData({ at = '', by = '' } = {}) {
+    const cutoff = Date.parse(at);
+    const before = Number.isFinite(cutoff) ? cutoff : Date.now();
+    const orders = store.getAllOrders().filter((o) => o.test);
+    const ids = new Set(orders.map((o) => o.id));
+    const madeByTest = (row) => row.test || ids.has(row.orderId);
+    const receivedBefore = (row) => {
+      const ms = Date.parse(row.createdAt || row.signupAt || '');
+      return !Number.isFinite(ms) || ms < before;
+    };
+    const archive = {
+      version: 1,
+      archivedAt: new Date().toISOString(),
+      promotion: { at: String(at || ''), by: String(by || '').slice(0, 120) },
+      orders,
+      bookings: db.list('bookings').filter(madeByTest),
+      giftcards: db.list('giftcards').filter(madeByTest),
+      subscriptions: db.list('subscriptions').filter(madeByTest),
+      downloads: db.list('downloads').filter(madeByTest),
+      checkouts: readCheckouts().filter((c) => ids.has(c.orderId)),
+      customers: db.list('customers').filter((c) => (c.orderIds || []).some((id) => ids.has(id))),
+      leads: store.getAllLeads().filter(receivedBefore),
+      submissions: store.getAllSubmissions().filter(receivedBefore),
+    };
+    const counts = Object.fromEntries(Object.entries(archive).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, v.length]));
+    const file = join(dataPath, 'cms', 'private', `test-archive-${archive.archivedAt.replace(/[:.]/g, '-')}.json`);
+    writeJsonAtomic(file, archive, { mode: 0o600 });
+    const written = JSON.parse(readFileSync(file, 'utf8'));
+    if (!written || written.orders?.length !== orders.length) throw new Error('The test data archive could not be written.');
+    return { file, counts, leadIds: archive.leads.map((l) => l.id), submissionIds: archive.submissions.map((s) => s.id) };
+  }
+
+  /**
+   * The promotion hook: archive the test data (archiveTestData), then clear it with clearTestData() and delete the
+   * archived staging leads and form submissions. Nothing is cleared when the archive fails (it throws first).
+   * Returns { archive: { file, counts }, cleared }.
+   */
+  function archiveAndClearTestData(promotion = {}) {
+    const archive = archiveTestData(promotion);
+    return clearArchivedTestData(archive, promotion);
+  }
+
+  /** The second half of archiveAndClearTestData, for a caller that archived first (the settings applier). */
+  function clearArchivedTestData(archive, promotion = {}) {
+    const cleared = clearTestData();
+    cleared.leads = archive.leadIds.filter((id) => store.deleteLead(id).ok).length;
+    cleared.submissions = archive.submissionIds.filter((id) => store.deleteSubmission(id).ok).length;
+    db.audit({ action: 'test-data-promotion', by: String(promotion.by || '').slice(0, 120), promotedAt: String(promotion.at || ''), archive: archive.file.split(/[\\/]/).pop(), ...cleared });
+    return { archive: { file: archive.file, counts: archive.counts }, cleared };
+  }
+
   return {
     clearTestData,
+    archiveTestData,
+    archiveAndClearTestData,
+    clearArchivedTestData,
+    nextManualNumber,
+    nextImportNumber,
     handleExpired,
     handleInvoicePaid,
     handleSubscriptionUpdated,

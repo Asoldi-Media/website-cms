@@ -287,7 +287,7 @@ test('an apostrophe in the local part is an address: export, erase and the reaso
 test('the registry lists every store with its retention; old finished checkouts are removed by the retention job', async () => {
   await withSeededShop(async ({ base, admin, root, cms }) => {
     const stores = (await api(base, admin, 'GET', '/admin/privacy/stores')).data.stores;
-    assert.deepEqual(stores.map((s) => s.id).sort(), ['backups', 'checkouts', 'customers', 'email', 'events', 'leads', 'orders', 'shop', 'submissions']);
+    assert.deepEqual(stores.map((s) => s.id).sort(), ['backups', 'checkouts', 'customers', 'email', 'events', 'leads', 'orders', 'shop', 'submissions', 'test-archive']);
     assert.ok(stores.every((s) => s.retention && s.retention.action));
     assert.equal(JSON.stringify(stores).match(/\bWS\d/), null, 'plain owner names');
     const old = new Date(Date.now() - 91 * 86_400_000).toISOString();

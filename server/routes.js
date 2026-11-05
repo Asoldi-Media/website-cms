@@ -10,7 +10,10 @@ import { SIX_HOURS_MS, localBlogEnabled } from './local-blog.js';
 import { seedTestBlogPosts } from './test-posts.js';
 import { resolveCmsDataPath } from './data-path.js';
 import { DEFAULT_FEATURES, normalizeFeatures, publicCategory, publicProduct, resolveCatalogType, } from './catalog.js';
-import { filterOrders, summarizeOrders, rangeFromPreset } from './orders.js';
+import { filterOrders, isReadOnlyOrder, rangeFromPreset, unifiedOrders } from './orders.js';
+import { salesReport } from './shop/reports.js';
+import { createShopMode, modeSells } from './shop-mode.js';
+import { legacyFeaturesOf, specFromSeed } from './setup-source.js';
 import { publicLead } from './leads.js';
 import { isPostPublic, publicPost } from './blog.js';
 import { canDeleteUsers, normalizeRank, normalizeUserLang, requireOwner } from './ranks.js';
@@ -25,7 +28,7 @@ import { mountStorefront } from './shop/storefront.js';
 import { createOps } from './shop/ops.js';
 import { mountAccount } from './shop/account.js';
 import { mountShopAdmin, mountPayments } from './shop/admin-routes.js';
-import { formatMoney } from './shop/money.js';
+import { formatMoney, minorFactor } from './shop/money.js';
 import { createSsoVerifier, ssoLandingHtml, SSO_SESSION_MS } from './sso.js';
 import { createHubCredential } from './hub-credential.js';
 import { createEmailTemplateStore, mergeFieldsMeta, shouldSeedAsoldiPresets } from './email-templates.js';
@@ -89,7 +92,8 @@ function fallbackConfig(setup = null) {
     const devEcommerce = process.env.CMS_DEV_ECOMMERCE === '1';
     const publicUrl = String(process.env.CMS_PUBLIC_URL || '').trim();
     const domain = publicUrl.replace(/^https?:\/\//, '').split('/')[0];
-    const seedFlags = setup && typeof setup.legacyFeatures === 'object' && setup.legacyFeatures ? normalizeFeatures({ ...DEFAULT_FEATURES, ...setup.legacyFeatures }) : null;
+    const seedLegacy = legacyFeaturesOf(setup);
+    const seedFlags = seedLegacy ? normalizeFeatures({ ...DEFAULT_FEATURES, ...seedLegacy }) : null;
     const seedCatalog = seedFlags?.ecommerce && setup.catalogType ? resolveCatalogType(setup.catalogType) : null;
     return {
         features: applyDevFlags(seedFlags || { ...DEFAULT_FEATURES }),
@@ -220,7 +224,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     /** The fallback config's shop flag (seed flags, else the defaults, plus CMS_DEV_ECOMMERCE) without its side effects. */
     function unlinkedShopFlag() {
         const setup = seedSetup.current();
-        const legacy = setup && typeof setup.legacyFeatures === 'object' && setup.legacyFeatures ? { ...DEFAULT_FEATURES, ...setup.legacyFeatures } : DEFAULT_FEATURES;
+        const legacy = legacyFeaturesOf(setup) ? { ...DEFAULT_FEATURES, ...legacyFeaturesOf(setup) } : DEFAULT_FEATURES;
         return normalizeFeatures(legacy).ecommerce || process.env.CMS_DEV_ECOMMERCE === '1';
     }
     /** The hub's site-config: 60 s in memory, the last good answer on disk (hub-config.js). */
@@ -440,7 +444,16 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         onClientEdit: (section) => settingsSpec.stampEdited(section),
         seedSpec: () => seedSetup.current()?.featureSpec || null,
     });
-    registerBuiltInSections(settingsSpec, { shopDb: shop.db, siteSettings: createSiteSettings(resolvedDataPath) });
+    const siteSettingsStore = createSiteSettings(resolvedDataPath);
+    /** The shop mode (shop-mode.js): its own file, written by the applier and by the owner. */
+    const shopMode = createShopMode({ dataPath: resolvedDataPath, seed: () => siteSeed, siteSettings: siteSettingsStore, clock });
+    registerBuiltInSections(settingsSpec, {
+        shopDb: shop.db,
+        siteSettings: siteSettingsStore,
+        shopMode,
+        // A spec that turns test mode off with a promotion archives the test data first, then clears it (shop/index.js).
+        promotion: { archive: (promotion) => shop.archiveTestData(promotion), clear: (archived, promotion) => shop.clearArchivedTestData(archived, promotion) },
+    });
     registerEmailSection(settingsSpec, { dataPath: resolvedDataPath, featureStore, getConfig: () => hubConfig.current() || configFallback() });
     const featureBlocks = createFeatureBlocks({ dataPath: resolvedDataPath, clock });
     const featureGuard = createFeatureGuard({
@@ -473,15 +486,31 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         config.adminSynced = true;
     });
     hubConfig.onChange(({ config, raw, source }) => {
-        if (raw?.pendingSettings && typeof raw.pendingSettings === 'object')
+        if (raw?.pendingSettings && typeof raw.pendingSettings === 'object') {
             settingsSpec.applySpec(raw.pendingSettings, { source: source === 'local' ? 'local' : 'hub', context: { config } });
+            applyUnheldSeedSections({ config });
+        }
     });
     /** Apply the seed's setup block when it is new or changed (the higher revision wins). */
     function applySeedSetup() {
         const { setup, changed } = seedSetup.read();
         if (!changed || !setup)
             return null;
-        return settingsSpec.applySpec(setup, { source: 'seed', context: { config: hubConfig.current() } });
+        const context = { config: hubConfig.current() };
+        const applied = settingsSpec.applySpec(setup, { source: 'seed', context });
+        // Sections no spec decided here (the hub's spec never named them) come from the seed's copy.
+        applyUnheldSeedSections(context);
+        return applied;
+    }
+    function applyUnheldSeedSections(context) {
+        try {
+            const spec = specFromSeed(seedSetup.current() ? { setup: seedSetup.current() } : siteSeed);
+            if (spec)
+                settingsSpec.applyUnheld(spec, { source: 'seed', context });
+        }
+        catch (error) {
+            console.warn(`[cms] The seed's other settings could not be applied: ${error?.message || error}`);
+        }
     }
     try {
         // Sections an earlier version kept for later and this version has a store for (settings-spec.js).
@@ -1114,17 +1143,28 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     router.get('/orders/stats', adminAuth, attachCmsConfig, (req, res) => {
         const query = req.query || {};
         const rangeQuery = { ...query, range: query.range || 'month' };
-        const filtered = filterOrders(store.getAllOrders().filter((o) => !o.test), rangeQuery);
-        const window = rangeFromPreset(rangeQuery.range, rangeQuery.from, rangeQuery.to);
+        // One source of truth: web, manual and imported orders through the same sales report as /shop/admin/reports (shop/reports.js).
+        const settings = shop.db.getSettings();
+        const filtered = filterOrders(unifiedOrders(store.getAllOrders().filter((o) => !o.test), { settings }), { ...rangeQuery, range: 'all' });
+        const window = rangeQuery.range === 'all' ? { from: new Date(0), to: new Date() } : rangeFromPreset(rangeQuery.range, rangeQuery.from, rangeQuery.to);
+        const report = salesReport(filtered, { from: window.from.getTime(), to: window.to.getTime() });
+        const factor = minorFactor(settings.currency);
         res.json({
-            ...summarizeOrders(filtered),
+            count: report.orders,
+            revenue: report.grossMinor / factor,
+            average: report.orders ? report.grossMinor / factor / report.orders : 0,
+            revenueMinor: report.grossMinor,
+            bySource: report.bySource,
             range: rangeQuery.range,
             from: window.from.toISOString(),
             to: window.to.toISOString(),
         });
     });
     router.post('/orders', adminAuth, attachCmsConfig, (req, res) => {
-        const result = store.createOrder(req.body || {});
+        // A manual order is a sale the owner logs by hand. It gets the next number of the M series (a test order, the next TEST- one);
+        // its number, source and import fields are the server's, never the body's.
+        const { number: _number, source: _source, importKey: _importKey, externalId: _externalId, ...input } = req.body || {};
+        const result = store.createOrder({ ...input, source: 'manual' }, { assignNumber: (order) => (order.test ? shop.nextOrderNumber(true) : shop.nextManualNumber()) });
         if (!result.ok) {
             res.status(400).json({ message: result.error });
             return;
@@ -1132,7 +1172,16 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.status(201).json(result.order);
     });
     router.put('/orders/:id', adminAuth, attachCmsConfig, (req, res) => {
-        const result = store.updateOrder(req.params.id, req.body || {});
+        const current = store.getOrderById(req.params.id);
+        if (current && isReadOnlyOrder(current)) {
+            res.status(409).json({ message: 'Ordren er importert fra tidligere salg og kan ikke endres.' });
+            return;
+        }
+        // The number is fixed once an order has one, and the source and import fields never change.
+        const { source: _source, importKey: _importKey, externalId: _externalId, ...input } = req.body || {};
+        if (current?.number)
+            delete input.number;
+        const result = store.updateOrder(req.params.id, input);
         if (!result.ok) {
             res.status(result.error === 'Order not found' ? 404 : 400).json({ message: result.error });
             return;
@@ -1218,7 +1267,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         // With a hub link only a hub answer counts (the cached one or the saved one, never a fallback), and health never
         // asks the hub for it. Without one the local config is the config, or the fallback config's shop flag, read
         // without fallbackConfig()'s switch side effects.
-        shopMode: () => healthShopMode({
+        // The mode file (shop-mode.js) decides when it exists.
+        shopMode: () => shopMode.read()?.mode || healthShopMode({
             seed: siteSeed,
             hubConfig: hubConfig.linked ? hubConfig.current() : hubConfig.current() || { features: { ecommerce: unlinkedShopFlag() } },
         }),
@@ -1592,6 +1642,17 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             settings: store.getAnalytics({ domain: config.domain || '' }),
         });
     });
+    // The shop mode (shop-mode.js): a shop that is not in `sell` mode takes no cart additions and no orders.
+    router.use((req, res, next) => {
+        if (req.method !== 'POST' || (req.path !== '/cart/add' && req.path !== '/checkout'))
+            return next();
+        const { mode } = shopMode.resolve();
+        if (modeSells(mode))
+            return next();
+        const message = { closed: 'Nettbutikken er ikke åpen ennå.', display: 'Nettbutikken viser bare produktene akkurat nå.' }[mode] || 'Nettbutikken er ikke i bruk.';
+        res.setHeader('Cache-Control', 'no-store');
+        return wantsJson(req) ? res.status(409).json({ code: `shop-${mode}`, mode, message }) : res.status(409).type('html').send(`<!doctype html><meta charset="utf-8"><title>${message}</title><p>${message}</p>`);
+    });
     mountPayments(router, shop, { adminAuth, ownerAuth: allow(), siteOrigin });
     mountStorefront(router, shop, { siteOrigin });
     mountAccount(router, shop, shopOps, { siteOrigin, privateDir });
@@ -1602,6 +1663,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         // A section the owner saves is never overwritten by a later settings spec (unless it forces it).
         onSettingsSaved: (before, after, patch) => settingsSpec.stampEdited(changedShopSections(before, after, patch)),
         settingsLock: (fn) => settingsSpec.locked(fn),
+        shopMode,
+        onModeSaved: () => settingsSpec.stampEdited('shop.mode'),
     });
     mountEmailRoutes(router, { engine: emailEngine, dataPath: resolvedDataPath, adminAuth, ownerAuth: allow(), settingsSpec, clock, testClock: testMode || String(process.env.CMS_EMAIL_TEST_CLOCK || '').trim() === '1' });
     /** The personal-data registry (server/privacy/registry.js): one export and one erase over every store. */

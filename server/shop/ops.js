@@ -5,6 +5,7 @@
 import { newId } from './db.js';
 import { balanceOf } from './giftcards.js';
 import { formatMoney } from './money.js';
+import { isReadOnlyOrder } from '../orders.js';
 
 const CARRIERS = {
   posten: (n) => `https://sporing.posten.no/sporing/${encodeURIComponent(n)}`,
@@ -25,6 +26,11 @@ export function trackingUrlFor(carrier, number) {
 
 function fail(status, message) {
   return Object.assign(new Error(message), { status });
+}
+
+/** An order of the historic import is read-only: nothing here changes it. */
+function assertWritable(order) {
+  if (isReadOnlyOrder(order)) throw fail(409, 'Ordren er importert fra tidligere salg og kan ikke endres.');
 }
 
 /** Amount already refunded per line key across earlier refunds. */
@@ -89,7 +95,8 @@ export function createOps(shop, { ipHash = () => '' } = {}) {
   async function ship(orderId, { lines = null, carrier = '', trackingNumber = '', trackingUrl = '', notify = true, by = '' } = {}) {
     const order = store.getOrderById(orderId);
     if (!order) throw fail(404, 'Fant ikke ordren.');
-    const shippable = order.lines.filter((l) => l.kind === 'physical');
+    assertWritable(order);
+    const shippable =order.lines.filter((l) => l.kind === 'physical');
     const wanted = lines?.length ? lines : shippable.map((l) => ({ key: l.key, quantity: l.quantity - l.fulfilledQty - l.refundedQty }));
     const shipped = [];
     const nextLines = order.lines.map((l) => {
@@ -118,6 +125,7 @@ export function createOps(shop, { ipHash = () => '' } = {}) {
   async function refund(orderId, { lines = [], shipping = false, amountMinor = null, restock = true, reason = '', by = '' } = {}) {
     const order = store.getOrderById(orderId);
     if (!order) throw fail(404, 'Fant ikke ordren.');
+    assertWritable(order);
     if (order.paymentStatus === 'refunded') throw fail(409, 'Ordren er allerede refundert i sin helhet.');
     if (!['paid', 'partially_refunded'].includes(order.paymentStatus)) throw fail(409, 'Ordren er ikke betalt, så det er ingenting å refundere. Kanseller den i stedet.');
     const calc = computeRefund(order, { lines, shipping, amountMinor });
@@ -217,6 +225,7 @@ export function createOps(shop, { ipHash = () => '' } = {}) {
   async function resend(orderId, kind = 'order') {
     const order = store.getOrderById(orderId);
     if (!order) throw fail(404, 'Fant ikke ordren.');
+    assertWritable(order);
     if (kind === 'credit-note') {
       const last = order.refunds[order.refunds.length - 1];
       if (!last) throw fail(400, 'Ordren har ingen kreditnota.');
@@ -250,5 +259,17 @@ export function createOps(shop, { ipHash = () => '' } = {}) {
     return { matched: Boolean(matches) };
   }
 
-  return { ship, refund, resend, withdraw, cancelBookingByCustomer, cancelBookingRow };
+  /** Cancel an order that is not paid (a paid one is refunded instead), with its bookings. Throws 404 or 409. */
+  function cancelOrder(orderId, { by = '' } = {}) {
+    const order = store.getOrderById(orderId);
+    if (!order) throw fail(404, 'Fant ikke ordren.');
+    assertWritable(order);
+    if (['paid', 'partially_refunded'].includes(order.paymentStatus)) throw fail(409, 'Ordren er betalt. Refunder den i stedet.');
+    for (const id of order.bookingIds) cancelBookingRow(id, 'ordre kansellert');
+    const cancelled = store.updateOrder(order.id, { status: 'cancelled', events: [...order.events, { at: new Date().toISOString(), type: 'cancelled', text: 'Ordren er kansellert.', by }] }).order;
+    if (order.status !== 'cancelled') bus.emit('order.cancelled', { orderId: order.id, number: order.number, by: 'admin' });
+    return cancelled;
+  }
+
+  return { ship, refund, resend, withdraw, cancelBookingByCustomer, cancelBookingRow, cancelOrder };
 }
