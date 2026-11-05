@@ -372,7 +372,7 @@ function isStrikeLike(el, index) {
   if (!text || text.length > 40 || !/\d/.test(text)) return false;
   if (WAS_PRICE.test(text)) return true;
   const classes = String(el.attribs.class || '').toLowerCase().split(/\s+/);
-  const struck = el.tag === 's' || el.tag === 'del' || el.tag === 'strike' || /line-through/i.test(String(el.attribs.style || '')) || classes.includes('line-through');
+  const struck = el.tag === 's' || el.tag === 'del' || el.tag === 'strike' || /line-through/i.test(String(el.attribs.style || '')) || classes.some((c) => /line-through|strike/.test(c));
   return struck && PRICE_ONLY.test(text);
 }
 
@@ -398,7 +398,9 @@ function priceBlockTest(index) {
   }
   return (el) => {
     const block = index.closest(el, (a) => a.i !== el.i && holders.has(a.i));
-    return !!block && block.tag !== 'body' && block.tag !== 'html' && index.descendants(block).length <= PRICE_BLOCK_MAX;
+    if (!block || block.tag === 'body' || block.tag === 'html') return false;
+    // A big info column still owns a struck price that sits directly in it, next to the wrapper of the price slot.
+    return index.descendants(block).length <= PRICE_BLOCK_MAX || index.parentOf(el)?.i === block.i;
   };
 }
 

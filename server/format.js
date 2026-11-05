@@ -70,7 +70,8 @@ export function formatMoney(value, { locale = 'nb-NO', currency = 'NOK', priceFo
   const pf = priceFormat && typeof priceFormat === 'object' ? priceFormat : null;
   if (!pf) return currencyStyle(amount, locale, currency || 'NOK');
   const whole = Number.isInteger(amount);
-  const decimals = Number.isInteger(pf.decimals) ? pf.decimals : whole ? 0 : 2;
+  // A price with øre is never rounded away, so the page shows what is charged.
+  const decimals = Number.isInteger(pf.decimals) ? (pf.decimals === 0 && !whole ? 2 : pf.decimals) : whole ? 0 : 2;
   const mark = decimalMark(locale);
   const useDash = pf.dash === true && whole && decimals === 0;
   const base = numberFormat(locale, { minimumFractionDigits: decimals, maximumFractionDigits: decimals, useGrouping: false });

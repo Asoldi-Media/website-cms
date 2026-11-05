@@ -488,3 +488,31 @@ test('a stage that changes nothing does not parse the page again, and a product 
   const parse = median(() => indexHtml(page));
   assert.ok(fill < parse * 3, `fill ${fill.toFixed(1)} ms against one parse ${parse.toFixed(1)} ms`);
 });
+
+test('a struck price marked by a framework class is removed when the product has no førpris', () => {
+  const product = mk({ id: 'p9', name: 'Nol', price: 40 });
+  const ctx = ctxOf({});
+  const card = (cls) => `<section data-cms-listing="source=catalog"><div data-cms-slot="listing.item"><h5 data-cms-slot="listing.item.name">Demo</h5><div><span class="${cls}">$20.00</span> <span data-cms-slot="listing.item.price">$18.00</span></div></div></section>`;
+  for (const cls of ['text-muted text-decoration-line-through', 'line-through text-gray-500', 'strike-price']) {
+    const out = fillPage(card(cls), { kind: 'other', products: [product], ctx }).html;
+    assert.equal(out.includes('20.00'), false, cls);
+  }
+  const filler = '<li>x</li>'.repeat(50);
+  const page = (inner) => `<html><body><div class="info"><h1 data-cms-slot="product.name">x</h1>${inner}<ul>${filler}</ul></div></body></html>`;
+  for (const inner of [
+    '<div class="fs-5"><span class="text-decoration-line-through">$45.00</span> <span data-cms-slot="product.price">$40.00</span></div>',
+    '<div class="price"><span data-cms-slot="product.price">$40.00</span></div><del class="was">$45.00</del>',
+  ]) {
+    const out = fillProduct(page(inner), { product, products: [product], categories: [], ctx }).html;
+    assert.equal(out.includes('45.00'), false, inner);
+  }
+  const promo = '<footer><p>Sale <s>kr 999</s></p></footer>';
+  const kept = fillProduct(`<html><body><main><h1 data-cms-slot="product.name">x</h1><p data-cms-slot="product.price">1</p><ul>${filler}</ul></main>${promo}</body></html>`, { product, products: [product], categories: [], ctx }).html;
+  assert.ok(kept.includes(promo));
+});
+
+test('a price with øre is not rounded away when the price format asks for no decimals', () => {
+  const options = { locale: 'nb-NO', currency: 'NOK', priceFormat: { symbol: 'kr', position: 'prefix', decimals: 0, dash: true } };
+  assert.equal(plainSpaces(formatMoney(299.5, options)), 'kr 299,50');
+  assert.equal(plainSpaces(formatMoney(299, options)), 'kr 299,-');
+});

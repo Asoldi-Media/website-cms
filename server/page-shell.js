@@ -257,15 +257,40 @@ export function applyHead(html, head) {
 
 const HEAD_TAGS = new Set(['title', 'meta', 'link', 'style', 'script', 'base', 'noscript', 'template']);
 
+/** Offset of the first character in [from, to) that is neither whitespace nor part of a comment, or -1. */
+function firstText(html, from, to) {
+  let i = from;
+  while (i < to) {
+    if (html.startsWith('<!--', i)) {
+      const close = html.indexOf('-->', i + 4);
+      i = close < 0 ? to : close + 3;
+    } else if (/\s/.test(html[i]) || html[i] === '\uFEFF') i += 1;
+    else return i;
+  }
+  return -1;
+}
+
 /** Where the head content of a page without a <head> start tag lies: after the doctype and <html>, up to the first body content. */
 function implicitHeadRange(index, htmlEl) {
   let start = htmlEl ? htmlEl.openEnd : 0;
   if (!htmlEl) {
-    const doctype = /^s*<!doctype[^>]*>/i.exec(index.html);
+    const doctype = /^[\s\uFEFF]*(?:<!--[\s\S]*?-->[\s\uFEFF]*)*<!doctype[^>]*>/i.exec(index.html);
     if (doctype) start = doctype[0].length;
   }
   const first = index.elements.find((el) => el.openStart >= start && el.tag !== 'html' && !HEAD_TAGS.has(el.tag) && !index.closest(index.parentOf(el), (a) => HEAD_TAGS.has(a.tag)));
-  return [start, first ? Math.max(start, first.openStart) : start];
+  const end = first ? Math.max(start, first.openStart) : start;
+  // Text that is not a comment ends the head: the browser would start the body there.
+  let at = start;
+  for (const el of index.elements) {
+    if (el.openStart < start || el.openStart >= end) continue;
+    const parent = index.parentOf(el);
+    if (parent && parent.openStart >= start && parent.tag !== 'html') continue;
+    const text = firstText(index.html, at, el.openStart);
+    if (text >= 0) return [start, text];
+    at = Math.max(at, el.end);
+  }
+  const text = firstText(index.html, at, end);
+  return [start, text >= 0 ? text : end];
 }
 
 function styleTags(seed) {
@@ -294,6 +319,13 @@ export function renderInShell({ seed, body = '', head = null, kind = '', pageTit
   const published = patches ?? store?.siteEdits?.readPublished?.()?.patches ?? store?.readPublishedSiteEdits?.()?.patches ?? [];
   const chrome = sourceRoute ? chromePatches(seed, published) : [];
   if (chrome.length) index = patchedIndex(loaded, chrome, sourceRoute, cache);
+  if (!hasMainRegion(index)) {
+    // The published chrome edits removed the region that holds the page: show the shell as it was.
+    const message = 'The published shell edits removed data-cms-region="main": using the shell without them.';
+    loaded.warnings.push(message);
+    warn(message);
+    index = loaded.index;
+  }
 
   const main = mainRegion(index);
   const splicer = new Splicer(index);

@@ -3,7 +3,7 @@
 // carry no specificity; and the client's published edits to the chrome show on every CMS page.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -452,6 +452,76 @@ test('a derived shell is parsed once per index.html version, then reused', () =>
     assert.equal(cache.stats().misses, 1);
     for (let i = 0; i < 15; i += 1) renderInShell({ seed, publicPath: dir, body: '<p>x</p>', cache });
     assert.equal(cache.stats().misses, 1, 'fifteen renders, still one parse');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a derived shell is not read again while index.html keeps its modification time', () => {
+  const home = (mark) => `<!doctype html><html><head><title>t</title></head><body><header>H</header><main>m</main><footer>${mark}</footer></body></html>`;
+  const dir = site({ 'index.html': home('OLDFOOT') });
+  try {
+    const seed = seedOf({ shell: { file: '_cms/shell.html', allowDerived: true } });
+    const cache = new CompileCache();
+    const fixed = new Date(1700000000000);
+    utimesSync(join(dir, 'index.html'), fixed, fixed);
+    const before = statSync(join(dir, 'index.html'));
+    assert.ok(renderInShell({ seed, publicPath: dir, body: 'x', cache }).html.includes('OLDFOOT'));
+    writeFileSync(join(dir, 'index.html'), home('NEWFOOT'));
+    utimesSync(join(dir, 'index.html'), before.atime, before.mtime);
+    assert.ok(renderInShell({ seed, publicPath: dir, body: 'x', cache }).html.includes('OLDFOOT'), 'served from the cached parse');
+    const later = new Date(before.mtimeMs + 5000);
+    utimesSync(join(dir, 'index.html'), later, later);
+    assert.ok(renderInShell({ seed, publicPath: dir, body: 'x', cache }).html.includes('NEWFOOT'), 'a new modification time is read again');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a shell without html and head start tags keeps its doctype first and its head tags in the head', () => {
+  const HEAD = { title: 'New', description: 'D', canonical: 'https://example.com/x', robots: 'noindex,follow' };
+  const shells = [
+    '\n<!DOCTYPE html>\n<title>Old</title><meta name="description" content="old"><main data-cms-region="main">demo</main>',
+    '\ufeff<!DOCTYPE html><title>Old</title><main data-cms-region="main">demo</main>',
+    '<!-- built --><!DOCTYPE html><title>Old</title><main data-cms-region="main">demo</main>',
+  ];
+  for (const shell of shells) {
+    const dir = site({ '_cms/shell.html': shell });
+    try {
+      const html = renderInShell({ seed: seedOf({ shell: { file: '_cms/shell.html' } }), publicPath: dir, body: '<p>B</p>', head: HEAD, cache: new CompileCache(), warn: () => {} }).html;
+      assert.ok(html.toLowerCase().indexOf('<!doctype') < html.indexOf('<head>'), 'the doctype comes before the head');
+      assert.equal((html.match(/<title>/g) || []).length, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const dir = site({ '_cms/shell.html': '<!DOCTYPE html><html><title>Old</title>Hello <main data-cms-region="main">demo</main></html>' });
+  try {
+    const html = renderInShell({ seed: seedOf({ shell: { file: '_cms/shell.html' } }), publicPath: dir, body: '<p>B</p>', head: HEAD, cache: new CompileCache(), warn: () => {} }).html;
+    assert.ok(html.indexOf('</head>') < html.indexOf('Hello'), 'loose text starts the body, after the head');
+    assert.ok(html.indexOf('<title>New</title>') < html.indexOf('Hello'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('published chrome edits that remove the main region leave the page rendered in the shell as it was', () => {
+  const shell = '<!doctype html><html><head><title>x</title></head><body><div data-asoldi-text="wrap"><header>H</header><main data-cms-region="main">demo</main><footer data-asoldi-text="foot">F</footer></div></body></html>';
+  const seed = seedOf({ shell: { file: '_cms/shell.html', sourceRoute: '/', chromeKeys: ['wrap', 'foot'] } });
+  for (const patch of [{ type: 'remove', key: 'wrap', route: '/' }, { type: 'text', key: 'wrap', value: 'oops', route: '/' }]) {
+    const dir = site({ '_cms/shell.html': shell });
+    try {
+      const out = renderInShell({ seed, publicPath: dir, body: '<p>BODY</p>', patches: [patch], cache: new CompileCache(), warn: () => {} });
+      assert.ok(out.html.includes('BODY'));
+      assert.ok(out.warnings.some((w) => w.includes('removed')));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const dir = site({ '_cms/shell.html': shell });
+  try {
+    const out = renderInShell({ seed, publicPath: dir, body: '<p>BODY</p>', patches: [{ type: 'text', key: 'foot', value: 'Ny fot', route: '/' }], cache: new CompileCache(), warn: () => {} });
+    assert.ok(out.html.includes('Ny fot') && out.html.includes('BODY'), 'a footer edit still applies');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
