@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { Parser } from 'htmlparser2';
 import { parseHTML } from 'linkedom';
 import { RICH_PROFILE, htmlToText, safeUrl } from '../server/sanitize.js';
-import { descriptionHtml, normalizeProduct, publicProduct } from '../server/catalog.js';
+import { descriptionHtml, normalizeProduct, publicProduct, sanitizeDescription } from '../server/catalog.js';
+import { isDescriptionMarkup } from '../server/description.js';
 import { migration } from '../server/migrations/2.3.0-products.js';
 import { writeJsonAtomic } from '../server/atomic-write.js';
 import { createStore } from '../server/store.js';
@@ -88,12 +89,9 @@ test('a Shopify HTML body is stored and shown without script, handlers or javasc
     const served = catalog.products.find((product) => product.id === stored.id);
     const byHandle = await fetch(`${cms.base}/products/${stored.handle}`).then((res) => res.json());
     for (const value of [stored.description, served.description, served.descriptionHtml, byHandle.description, byHandle.descriptionHtml]) {
-      assert.equal(value.includes('<script'), false, value);
-      assert.equal(/\son[a-z0-9:-]+\s*=/i.test(value), false, value);
-      assert.equal(/javascript:/i.test(value), false, value);
+      assert.equal(value, '<p>Tekst</p>', value);
     }
     assert.equal(htmlToText(served.descriptionHtml), 'Tekst');
-    assert.equal((served.descriptionHtml.match(/<p>Tekst<\/p>/g) || []).length, 1);
     const page = '<html><body data-asoldi-page-kind="product-page"><div data-cms-slot="product.description">x</div></body></html>';
     for (const config of [null, { contract: 2, locale: 'nb-NO', currency: 'NOK' }]) {
       const document = await runRuntime(page, `/products/${stored.id}`, catalog, config);
@@ -205,5 +203,46 @@ test('a plain-text description is stored unchanged and escaped when shown', asyn
   } finally {
     await close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('plain text with an angle bracket is stored unchanged, and a broken image is dropped', async () => {
+  for (const text of ['Størrelse <M> passer', 'Pris <ca 100,->', 'Vekt <5 kg', 'x <y> z </y>']) {
+    assert.equal(sanitizeDescription(text), text, text);
+    assert.equal(isDescriptionMarkup(text), false, text);
+  }
+  assert.equal(descriptionHtml('Størrelse <M> passer'), '<p>Størrelse &lt;M&gt; passer</p>');
+  assert.equal(normalizeProduct({ id: 'p', name: 'P', price: 10, priceLabel: 'Fra <ca 500>' }).priceLabel, 'Fra <ca 500>');
+  const shopify = '<img src=x onerror=alert(1)><script>alert(1)</script><p>Tekst</p>';
+  assert.equal(sanitizeDescription(shopify), '<p>Tekst</p>');
+  assert.equal(descriptionHtml(shopify), '<p>Tekst</p>');
+  assert.equal(sanitizeDescription(sanitizeDescription(shopify)), sanitizeDescription(shopify));
+  assert.match(sanitizeDescription('<img src="/uploads/a.jpg" alt="A">'), /src="\/uploads\/a\.jpg"/);
+  assert.match(sanitizeDescription('<img src="https://cdn.example.com/a.jpg">'), /src="https:\/\/cdn\.example\.com\/a\.jpg"/);
+  for (const src of ['x', 'images/a.jpg', '//evil.test/a.jpg']) {
+    const html = sanitizeDescription(`<p>Hei</p><img src="${src}">`);
+    assert.equal(html.includes('<img'), false, src);
+    assert.equal(sanitizeDescription(html), html, src);
+  }
+  for (const markup of ['<x onclick=alert(1)>hi</x>', '<p>hi</p>', '<!-- c -->hi', '<S>hei</S>']) {
+    assert.equal(isDescriptionMarkup(markup), true, markup);
+    assert.equal(sanitizeDescription(markup).includes('onclick'), false, markup);
+  }
+  const root = mkdtempSync(path.join(tmpdir(), 'cms-plain-angle-'));
+  const cms = await bootCms({ dataPath: root, adminSecret: 'test-secret', siteKey: 'plain-angle' });
+  try {
+    const headers = await login(cms.base);
+    const created = await fetch(`${cms.base}/products`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Genser', price: 10, description: 'Størrelse <M> passer\n\nVask på 40' }),
+    }).then((res) => res.json());
+    assert.equal(created.description, 'Størrelse <M> passer\n\nVask på 40');
+    const page = await fetch(`${cms.base}/shop/product/${created.id}`).then((res) => res.text());
+    // The shop page shows plain text in one paragraph, exactly as it did before descriptions could hold markup.
+    assert.equal(page.includes('<p>Størrelse &lt;M&gt; passer\n\nVask på 40</p>'), true);
+  } finally {
+    await cms.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

@@ -3,7 +3,7 @@
  * kind: physical | digital | service | booking | subscription | giftcard
  */
 import { parseMajor } from './money.js';
-import { htmlToText } from '../sanitize.js';
+import { descriptionText } from '../description.js';
 
 export const PRODUCT_KINDS = ['physical', 'digital', 'service', 'booking', 'subscription', 'giftcard'];
 const DAY = 24 * 60 * 60 * 1000;
@@ -274,8 +274,7 @@ export function publicCommerce(product, now = Date.now()) {
 
 /** A description as text for structured data: markup is reduced to its text, plain text stays as written. */
 function plainDescription(value) {
-  const text = String(value || '');
-  return /<\/?[a-zA-Z!]/.test(text) ? htmlToText(text) : text;
+  return descriptionText(value);
 }
 
 /** schema.org Product JSON-LD with an Offer per variant. */

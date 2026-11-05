@@ -2,7 +2,7 @@
 import { readFileSync, existsSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import bcrypt from 'bcryptjs';
-import { assignHandles, nextHandle, normalizeCategory, normalizePrice, normalizeProduct, pruneProductRefs, slugifyHandle, upgradeLegacyProduct } from './catalog.js';
+import { assignHandles, inputText, nextHandle, normalizeCategory, normalizePrice, normalizeProduct, pruneProductRefs, slugifyHandle, upgradeLegacyProduct } from './catalog.js';
 import { normalizeOrder, normalizeSettings } from './orders.js';
 import { filterLeads, normalizeLead, normalizeList, slugifyListName } from './leads.js';
 import { normalizePost, publishDuePost, slugify as slugifyPost } from './blog.js';
@@ -112,7 +112,16 @@ export function createStore(dataPath) {
         return pruneProductRefs(assignHandles(products));
     }
     function takenHandles(products, exceptId) {
-        return new Set(products.filter((product) => product.id !== exceptId).map((product) => product.handle).filter(Boolean));
+        const used = new Set();
+        for (const product of products) {
+            if (!product || product.id === exceptId)
+                continue;
+            if (product.handle)
+                used.add(product.handle);
+            if (product.id)
+                used.add(product.id);
+        }
+        return used;
     }
     function writeProducts(products) {
         writeJson(PRODUCTS_PATH, products.map((row) => normalizeProduct(row)).filter(Boolean));
@@ -346,24 +355,36 @@ export function createStore(dataPath) {
             const slug = slugifyHandle(handle);
             if (!slug)
                 return false;
-            return !readProducts().some((product) => product.id !== exceptId && product.handle === slug);
+            return !takenHandles(readProducts(), exceptId).has(slug);
         },
         suggestHandle(handle, exceptId) {
             return nextHandle(handle, takenHandles(readProducts(), exceptId));
         },
         createProduct(input) {
-            const name = String(input?.name || '').trim();
+            const name = inputText(input?.name).trim();
             if (!name)
                 return { ok: false, error: 'Product name is required' };
             const products = readProducts();
             const now = new Date().toISOString();
             const maxSort = products.reduce((max, product) => Math.max(max, product.sortOrder || 0), -1);
-            const wanted = String(input?.handle || '').trim() ? input.handle : name;
+            const used = takenHandles(products);
+            const provided = input && Object.prototype.hasOwnProperty.call(input, 'handle') ? input.handle : undefined;
+            let handle;
+            if (provided == null || (typeof provided === 'string' && provided.trim() === ''))
+                handle = nextHandle(name, used);
+            else {
+                const slug = slugifyHandle(provided);
+                if (!slug)
+                    return { ok: false, error: 'Invalid handle', code: 'handle-invalid' };
+                if (used.has(slug))
+                    return { ok: false, error: 'Handle is taken', code: 'handle-taken', suggestion: nextHandle(slug, used) };
+                handle = slug;
+            }
             const product = normalizeProduct({
                 ...input,
                 id: nextId(),
                 name,
-                handle: nextHandle(wanted, takenHandles(products)),
+                handle,
                 status: input?.status === 'draft' ? 'draft' : 'active',
                 productType: input?.productType || input?.layout || '',
                 sortOrder: input?.sortOrder !== undefined ? input.sortOrder : maxSort + 1,
@@ -387,9 +408,9 @@ export function createStore(dataPath) {
                 const nextSlug = slugifyHandle(body.handle);
                 if (!nextSlug)
                     return { ok: false, error: 'Invalid handle', code: 'handle-invalid' };
-                if (nextSlug !== current.handle && products.some((product) => product.id !== id && product.handle === nextSlug)) {
-                    return { ok: false, error: 'Handle is taken', code: 'handle-taken', suggestion: nextHandle(nextSlug, takenHandles(products, id)) };
-                }
+                const used = takenHandles(products, id);
+                if (nextSlug !== current.handle && used.has(nextSlug))
+                    return { ok: false, error: 'Handle is taken', code: 'handle-taken', suggestion: nextHandle(nextSlug, used) };
                 if (nextSlug !== current.handle && current.handle) {
                     handleHistory = [...(current.handleHistory || []).filter((item) => slugifyHandle(item) !== nextSlug), current.handle];
                 }

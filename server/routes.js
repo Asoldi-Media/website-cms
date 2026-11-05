@@ -729,7 +729,19 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             res.json({ now: new Date(clock()).toISOString(), ...result });
         });
     }
-    router.get('/catalog', async (req, res) => {
+    // A nested query or a bad product body must answer, never reject: Express 4 does not catch an async throw.
+    function answerOr500(handler) {
+        return async (req, res) => {
+            try {
+                await handler(req, res);
+            }
+            catch {
+                if (!res.headersSent)
+                    res.status(500).json({ message: 'Server error' });
+            }
+        };
+    }
+    router.get('/catalog', answerOr500(async (req, res) => {
         const config = await hubConfig.get();
         const products = store.getAllProducts().filter(isPublicProduct);
         if (!config.features.ecommerce && !products.length) {
@@ -762,7 +774,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             pages: result.pages,
             facets: result.facets,
         });
-    });
+    }));
     // The hub confirms an enrollment by asking this site's own domain for the proof of a nonce the
     // CMS sent it in the last two minutes (server/hub-credential.js). Anything else is 404.
     router.get('/hub-enroll-proof', (req, res) => {
@@ -1133,7 +1145,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             suggestion: store.suggestHandle(handle, req.params.id),
         });
     });
-    router.post('/products', adminAuth, attachCmsConfig, async (req, res) => {
+    router.post('/products', adminAuth, attachCmsConfig, answerOr500(async (req, res) => {
         const problem = validateProductInput(req.body || {});
         if (problem) {
             res.status(400).json({ message: problem.message, field: problem.field });
@@ -1151,7 +1163,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         }
         emitStockChanges(events, null, result.product, shop.db.getSettings().checkout.lowStockAt);
         res.status(201).json(result.product);
-    });
+    }));
     router.put('/products/:id', adminAuth, attachCmsConfig, (req, res) => {
         const problem = validateProductInput(req.body || {});
         if (problem) {
@@ -1177,7 +1189,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         }
         res.json({ ok: true });
     });
-    router.get('/products/:handleOrId', async (req, res) => {
+    router.get('/products/:handleOrId', answerOr500(async (req, res) => {
         const config = await hubConfig.get();
         const products = store.getAllProducts();
         const active = products.filter(isPublicProduct);
@@ -1195,7 +1207,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         const checkout = (await shop.readyProviders()).length > 0;
         const publicIds = new Set(active.map((row) => row.id));
         res.json({ ...publicProduct(product, { publicIds }), buyable: checkout && isBuyable(product), rating });
-    });
+    }));
     router.get('/settings', adminAuth, attachCmsConfig, async (req, res) => {
         const catalogType = resolveCatalogType(req.cmsConfig?.ecommerceCatalogType);
         const fallbackPreset = catalogType === 'tiers' ? 'service' : 'normal';

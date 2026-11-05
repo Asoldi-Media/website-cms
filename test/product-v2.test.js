@@ -11,6 +11,7 @@ import {
   normalizeProduct,
   pruneProductRefs,
   publicProduct,
+  queryCatalog,
   slugifyHandle,
   validateProductInput,
 } from '../server/catalog.js';
@@ -165,6 +166,12 @@ test('handles stay unique, a rename does not move the handle, and history keeps 
     assert.equal(history.at(-1), 'steg-11');
     assert.equal(history.includes('blotkake-ost-al'), false);
     assert.equal(store.getProductById(current).handle, handle);
+    // A handle made from a name never equals another product's id, on create or when handles are filled in.
+    const byId = store.createProduct({ name: first.product.id, price: 12 });
+    assert.notEqual(byId.product.handle, first.product.id);
+    const filled = assignHandles([{ id: 'genser-bla', name: 'Genser', handle: '' }, { id: 'p2', name: 'Genser blå', handle: '' }]);
+    assert.equal(filled[0].handle, 'genser');
+    assert.equal(filled[1].handle, 'genser-bla-2');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -291,7 +298,7 @@ test('the public catalog hides drafts, searches, and a save round-trips with a p
     assert.equal(renamed.status, 200);
     assert.equal((await fetch(`${cms.base}/products/${active.handle}`)).status, 200);
     const cart = await fetch(`${cms.base}/cart/add`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ product: draft.id }) });
-    assert.equal(cart.status, 400);
+    assert.equal(cart.status, 404);
 
     const found = await fetch(`${cms.base}/catalog?q=boxer&sort=price-asc&page=2&limit=12`).then((res) => res.json());
     assert.equal(found.total, 19);
@@ -379,6 +386,115 @@ test('the public catalog hides drafts, searches, and a save round-trips with a p
     assert.equal(checkBody.available, false);
     assert.equal(checkBody.handle, 'round-trip');
     assert.equal((await fetch(`${cms.base}/products/${draft.id}/handle-check?handle=!!!`, { headers })).status, 400);
+  } finally {
+    await cms.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a nested catalog query does not throw, and a following catalog request still answers', async () => {
+  assert.doesNotThrow(() => queryCatalog([{ id: 'a', name: 'A', handle: 'a', status: 'active', price: 10, categoryIds: [], tags: [] }], [], { q: { toString: 'x' }, page: { toString: 'x' } }));
+  const root = mkdtempSync(path.join(tmpdir(), 'cms-query-crash-'));
+  mkdirSync(path.join(root, 'cms'), { recursive: true });
+  writeFileSync(path.join(root, 'cms', 'products.json'), fixture('shop.products.json'));
+  writeFileSync(path.join(root, 'cms', 'categories.json'), fixture('shop.categories.json'));
+  const cms = await bootCms({ dataPath: root, adminSecret: 'test-secret', siteKey: 'query-crash' });
+  try {
+    const headers = await login(cms.base);
+    const queries = [
+      'q[toString]=x', 'category[toString]=x', 'collection[toString]=x', 'tag[toString]=x',
+      'page[toString]=x', 'limit[toString]=x', 'sort[toString]=x', 'q=boxer', 'q[]=boxer&q[]=x', 'page[]=2',
+    ];
+    for (const query of queries) {
+      const res = await fetch(`${cms.base}/catalog?${query}`);
+      assert.equal(res.status, 200, query);
+      await res.json();
+    }
+    const searched = await fetch(`${cms.base}/catalog?q[]=boxer&q[]=x`).then((res) => res.json());
+    assert.equal(searched.total, 19);
+    const paged = await fetch(`${cms.base}/catalog?q=boxer&sort=price-asc&page[]=2&limit=12`).then((res) => res.json());
+    assert.equal(paged.page, 2);
+    const legacyRes = await fetch(`${cms.base}/catalog`);
+    assert.equal(legacyRes.status, 200);
+    const legacy = await legacyRes.json();
+    assert.deepEqual(Object.keys(legacy).sort(), ['catalogType', 'categories', 'checkout', 'name', 'products']);
+    assert.equal(legacy.page, undefined);
+    const json = { ...headers, 'Content-Type': 'application/json' };
+    const holder = await fetch(`${cms.base}/products`, { method: 'POST', headers: json, body: JSON.stringify({ name: 'Holder', price: 10 }) });
+    assert.equal(holder.status, 201);
+    const holderId = (await holder.json()).id;
+    const bodies = [
+      { name: 'A', handle: { toString: 'x' } },
+      { name: 'A', seo: { title: { toString: 'x' } } },
+      { name: 'A', priceLabel: { toString: 'x' } },
+      { name: 'A', tags: [{ toString: 'x' }] },
+      { name: { toString: 'x' } },
+      { name: 'A', description: { toString: 'x' } },
+    ];
+    for (const body of bodies) {
+      const saved = await fetch(`${cms.base}/products`, { method: 'POST', headers: json, body: JSON.stringify(body) });
+      assert.ok(saved.status === 201 || (saved.status >= 400 && saved.status < 500), `${saved.status} ${JSON.stringify(body)}`);
+      await saved.json().catch(() => null);
+    }
+    // A field the product model does not clean yet still gets an answer instead of stopping the server.
+    const unknownShape = await fetch(`${cms.base}/products`, { method: 'POST', headers: json, body: JSON.stringify({ name: 'A', comparePrice: { toString: 'x' } }) });
+    assert.ok(unknownShape.status === 201 || unknownShape.status >= 400, String(unknownShape.status));
+    await unknownShape.json().catch(() => null);
+    assert.equal((await fetch(`${cms.base}/catalog`)).status, 200);
+    const put = await fetch(`${cms.base}/products/${holderId}`, { method: 'PUT', headers: json, body: JSON.stringify({ handle: { toString: 'x' } }) });
+    assert.equal(put.status, 400);
+    const handleCheck = await fetch(`${cms.base}/products/${holderId}/handle-check?handle[toString]=x`, { headers });
+    assert.equal(handleCheck.status, 400);
+    const again = await fetch(`${cms.base}/catalog`);
+    assert.equal(again.status, 200);
+    assert.equal((await again.json()).page, undefined);
+  } finally {
+    await cms.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a draft is hidden on the shop pages, and a handle cannot copy another product id', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cms-draft-handle-'));
+  const cms = await bootCms({ dataPath: root, adminSecret: 'test-secret', siteKey: 'draft-handle' });
+  try {
+    const headers = await login(cms.base);
+    const json = { ...headers, 'Content-Type': 'application/json' };
+    const send = (path, body, method = 'POST') => fetch(`${cms.base}${path}`, { method, headers: json, body: JSON.stringify(body) });
+    const draft = await send('/products', { name: 'Skjult vare', price: 55, status: 'draft', description: '<p>hemmelig</p>' }).then((res) => res.json());
+    assert.equal((await fetch(`${cms.base}/products/skjult-vare`)).status, 404);
+    const hidden = await fetch(`${cms.base}/shop/product/${draft.id}`);
+    assert.equal(hidden.status, 404);
+    assert.equal((await hidden.text()).includes('hemmelig'), false);
+    assert.equal((await fetch(`${cms.base}/checkout?product=${encodeURIComponent(draft.id)}`)).status, 404);
+    assert.equal((await fetch(`${cms.base}/shop/slots?product=${encodeURIComponent(draft.id)}&date=2026-12-01`)).status, 404);
+    const cart = await fetch(`${cms.base}/cart/add`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ product: draft.id }) });
+    assert.equal(cart.status, 404);
+    const shown = await send(`/products/${draft.id}`, { status: 'active' }, 'PUT');
+    assert.equal(shown.status, 200);
+    const page = await fetch(`${cms.base}/shop/product/${draft.id}`);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /Skjult vare/);
+
+    const first = await send('/products', { name: 'En', price: 1 }).then((res) => res.json());
+    const second = await send('/products', { name: 'To', price: 2 }).then((res) => res.json());
+    const third = await send('/products', { name: 'Tre', price: 3 }).then((res) => res.json());
+    const copied = await send(`/products/${third.id}`, { handle: second.id }, 'PUT');
+    assert.equal(copied.status, 409);
+    const copiedBody = await copied.json();
+    assert.equal(copiedBody.code, 'handle-taken');
+    assert.ok(copiedBody.suggestion);
+    assert.equal((await fetch(`${cms.base}/products/${second.id}`).then((res) => res.json())).id, second.id);
+    const taken = await send('/products', { name: 'Fire', price: 4, handle: first.handle });
+    assert.equal(taken.status, 409);
+    assert.equal((await taken.json()).code, 'handle-taken');
+    const sameA = await send('/products', { name: 'Samme navn', price: 5 }).then((res) => res.json());
+    const sameB = await send('/products', { name: 'Samme navn', price: 6 }).then((res) => res.json());
+    assert.equal(sameA.handle, 'samme-navn');
+    assert.equal(sameB.handle, 'samme-navn-2');
+    const check = await fetch(`${cms.base}/products/${first.id}/handle-check?handle=${encodeURIComponent(second.id)}`, { headers }).then((res) => res.json());
+    assert.equal(check.available, false);
+    assert.ok(check.suggestion);
   } finally {
     await cms.close();
     rmSync(root, { recursive: true, force: true });

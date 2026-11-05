@@ -7,6 +7,7 @@ import { formatMoney } from './money.js';
 import { formatLocal } from './bookings.js';
 import { productVariants, variantLabel, variantPricing, variantStockQty } from './product.js';
 import { descriptionHtml } from '../catalog.js';
+import { isDescriptionMarkup } from '../description.js';
 
 /** HTML-escape a value. */
 export function esc(value) {
@@ -126,7 +127,7 @@ ${reviews.map((r) => `<div class="review"><span class="stars">${'★'.repeat(r.r
 ${product.kind === 'giftcard' ? '' : priceBlock(product, chosen, currency, now)}
 ${product.kind === 'subscription' && product.subscription.trialDays ? `<p class="muted">${product.subscription.trialDays} dager gratis prøveperiode. Kan sies opp når som helst.</p>` : product.kind === 'subscription' ? '<p class="muted">Fornyes automatisk. Kan sies opp når som helst.</p>' : ''}
 ${buy}
-${product.description ? (/<\/?[a-zA-Z!]/.test(product.description) ? descriptionHtml(product.description) : `<p>${esc(product.description)}</p>`) : ''}
+${product.description ? (isDescriptionMarkup(product.description) ? descriptionHtml(product.description) : `<p>${esc(product.description)}</p>`) : ''}
 ${product.included?.length ? `<ul>${product.included.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}
 ${product.allergens ? `<p class="muted small">Allergener: ${esc(product.allergens)}</p>` : ''}
 <p class="muted small">Alle priser inkluderer merverdiavgift.</p></div></div></div>${reviewHtml}`;

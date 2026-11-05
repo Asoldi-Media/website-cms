@@ -119,6 +119,10 @@ test('a display price becomes a number, a month or year, and the original label'
     ['1,499.00/year', 1499, 'year'],
     ['fra 3 500,-', 3500, ''],
     ['Pris på forespørsel', null, ''],
+    ['12 mnd binding – 399,-/mnd', 399, 'month'],
+    ['2 timer: 990,-', 990, ''],
+    ['Medlemskap 1 år 4990,-', 4990, 'year'],
+    ['Behandling 60 min 890', 890, ''],
   ];
   for (const [text, price, interval] of cases) assert.deepEqual(parseDisplayPrice(text), { price, interval }, text);
   const raw = normalizeProduct({ id: 't', name: 'Medlem', productType: 'tiers', price: '1499,-/mnd' });
@@ -162,6 +166,22 @@ test('the product migration is idempotent, keeps order, and is recorded at boot'
     const applied = readMigrationsLedger(root).applied['2.3.0-products-v2'];
     assert.equal(applied.status, 'ok');
     assert.ok(applied.backup);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the migration keeps a plain size note byte for byte', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cms-plain-mig-'));
+  try {
+    mkdirSync(path.join(root, 'cms'), { recursive: true });
+    const text = 'Størrelse <M> passer';
+    writeFileSync(path.join(root, 'cms', 'products.json'), JSON.stringify([{ id: 'p', name: 'Genser', price: 10, description: text }]));
+    migration.run(ctxFor(root));
+    const stored = JSON.parse(readFileSync(path.join(root, 'cms', 'products.json'), 'utf8'));
+    assert.equal(stored[0].description, text);
+    migration.run(ctxFor(root));
+    assert.equal(JSON.parse(readFileSync(path.join(root, 'cms', 'products.json'), 'utf8'))[0].description, text);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

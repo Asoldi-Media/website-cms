@@ -1,5 +1,6 @@
 /** Product and category fields shared by the store and GET /api/cms/catalog. */
-import { htmlToText, richText, safeUrl, sanitizeRich } from './sanitize.js';
+import { esc, htmlToText, safeUrl, sanitizeRich } from './sanitize.js';
+import { descriptionText, isDescriptionMarkup } from './description.js';
 import { parseMajor } from './shop/money.js';
 import { normalizeCommerceFields, productVariants, publicCommerce, variantPricing } from './shop/product.js';
 export const CATALOG_TYPES = ['menu', 'tiers', 'normal'];
@@ -140,15 +141,38 @@ export const PRODUCT_LIMITS = Object.freeze({
 
 const HANDLE_LETTERS = { æ: 'ae', ø: 'o', å: 'a', ä: 'a', ö: 'o', ü: 'u', ß: 'ss' };
 const PLAN_DEFAULTS = { interval: '', highlight: false, badge: '', features: [], ctaMode: 'contact', ctaUrl: '' };
-const RICH_MARK = /<\/?[a-zA-Z!]/;
 const richCache = new Map();
+
+/**
+ * Text from a request value. A string, finite number or boolean is converted. Anything else is empty,
+ * so an object (a nested query or a JSON value whose toString was replaced) cannot throw.
+ * @param {unknown} value
+ */
+export function inputText(value) {
+    if (typeof value === 'string')
+        return value;
+    if (typeof value === 'number' && Number.isFinite(value))
+        return String(value);
+    if (typeof value === 'boolean')
+        return String(value);
+    return '';
+}
+
+/** A query value: a string, or the first string of a repeated parameter. Nested values are absent. */
+function queryValue(value) {
+    if (typeof value === 'string')
+        return value;
+    if (Array.isArray(value) && typeof value[0] === 'string')
+        return value[0];
+    return '';
+}
 
 /**
  * A URL-safe handle: lowercase, Scandinavian letters folded, at most 80 characters.
  * @param {unknown} text
  */
 export function slugifyHandle(text) {
-    let value = String(text ?? '').toLowerCase().replace(/[æøåäöüß]/g, (ch) => HANDLE_LETTERS[ch]);
+    let value = inputText(text).toLowerCase().replace(/[æøåäöüß]/g, (ch) => HANDLE_LETTERS[ch]);
     value = value.normalize('NFKD').replace(/\p{M}/gu, '');
     value = value.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
     if (value.length > PRODUCT_LIMITS.handle)
@@ -162,10 +186,25 @@ export function slugifyHandle(text) {
  * @param {unknown} value
  */
 export function sanitizeDescription(value) {
-    const text = String(value ?? '');
-    if (!text || !RICH_MARK.test(text))
+    const text = inputText(value);
+    if (!text || !isDescriptionMarkup(text))
         return text;
-    return memoRich(text);
+    return dropLooseImages(memoRich(text));
+}
+
+/** Drop description images whose address is not http(s) or a single-slash path. The sanitizer quotes attributes. */
+function dropLooseImages(html) {
+    return html.replace(/<img\b[^>]*>/gi, (tag) => {
+        const src = /\ssrc="([^"]*)"/i.exec(tag);
+        if (!src)
+            return '';
+        const url = src[1].replace(/&amp;/g, '&');
+        if (/^https?:\/\//i.test(url))
+            return tag;
+        if (url.startsWith('/') && !url.startsWith('//'))
+            return tag;
+        return '';
+    });
 }
 
 /** sanitizeRich with a bounded cache (cleared when full): the same descriptions are cleaned on every read. */
@@ -181,29 +220,62 @@ function memoRich(text) {
 }
 
 /**
- * Description as HTML a page can insert: sanitized markup, or plain text escaped into paragraphs (`richText`).
+ * Description as HTML a page can insert: sanitized markup, or plain text escaped into paragraphs.
+ * Plain text is escaped here. The shared rich-text helper would treat `<M>` as a tag and strip it.
  * @param {unknown} value
  */
 export function descriptionHtml(value) {
-    const text = String(value ?? '').trim();
+    const text = inputText(value).trim();
     if (!text)
         return '';
-    return RICH_MARK.test(text) ? memoRich(text) : richText(text);
+    if (isDescriptionMarkup(text))
+        return sanitizeDescription(text);
+    return text
+        .split(/\r?\n\s*\r?\n/)
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .map((part) => `<p>${esc(part).replace(/\r?\n/g, '<br>')}</p>`)
+        .join('');
 }
 
 /**
- * The first number in a display price, and a month or year interval when the text names one.
+ * The price in display text (a marked amount, otherwise a number that is not a count), and a month or year when the text names one.
  * @param {unknown} text
  * @returns {{price: number|null, interval: ''|'month'|'year'}}
  */
 export function parseDisplayPrice(text) {
-    const raw = String(text ?? '');
-    const match = raw.match(/(\d{1,3}(?:(?:[ \u00a0\u202f]|\.(?=\d{3}(?!\d))|,(?=\d{3}(?!\d)))\d{3})+|\d+)(?:([.,])(\d{1,2}))?(?:[.,]-)?/);
-    if (!match)
+    const raw = inputText(text);
+    const pattern = /(\d{1,3}(?:(?:[ \u00a0\u202f]|\.(?=\d{3}(?!\d))|,(?=\d{3}(?!\d)))\d{3})+|\d+)(?:([.,])(\d{1,2}))?/g;
+    const found = [];
+    for (let match = pattern.exec(raw); match; match = pattern.exec(raw)) {
+        const digits = match[1].replace(/[ \u00a0\u202f.,]/g, '');
+        const price = Number(match[3] ? `${digits}.${match[3]}` : digits);
+        if (!Number.isFinite(price))
+            continue;
+        found.push({ price, before: raw.slice(0, match.index), after: raw.slice(match.index + match[0].length) });
+    }
+    if (!found.length)
         return { price: null, interval: '' };
-    const digits = match[1].replace(/[ \u00a0\u202f.,]/g, '');
-    const price = Number(match[3] ? `${digits}.${match[3]}` : digits);
-    return { price: Number.isFinite(price) ? price : null, interval: displayInterval(raw) };
+    const chosen = found.find((row) => moneyMark(row.before, row.after))
+        || found.find((row) => !countAfter(row.after))
+        || found[0];
+    return { price: chosen.price, interval: displayInterval(raw) };
+}
+
+const COUNT_AFTER = /^\s*(?:måneder|måned|maaned|months|month|mnd|mån|uker|uke|weeks|week|dager|dag|days|day|timer|time|hours|hour|minutter|minutt|minutes|år|aar|years|year|personer|pers|ganger|gang|stk|min|md|t|x)(?![a-zæøåäöü])/i;
+
+function moneyMark(before, after) {
+    if (/^(?:,-|\.-|:-)/.test(after))
+        return true;
+    if (/^\s*(?:kr|nok|€|\$)(?![a-zæøåäöü])/i.test(after))
+        return true;
+    if (after.startsWith('/'))
+        return true;
+    return /(?:^|[^a-z0-9æøåäöü])(?:kr|nok|€|\$|fra|from)\.?\s*$/i.test(before);
+}
+
+function countAfter(after) {
+    return COUNT_AFTER.test(after);
 }
 
 function displayInterval(text) {
@@ -258,7 +330,13 @@ export function nextHandle(text, used) {
  */
 export function assignHandles(products) {
     const list = Array.isArray(products) ? products : [];
-    const used = new Set(list.map((product) => product?.handle).filter(Boolean));
+    const used = new Set();
+    for (const product of list) {
+        if (product?.handle)
+            used.add(product.handle);
+        if (product?.id)
+            used.add(product.id);
+    }
     return list.map((product) => {
         if (!product || product.handle)
             return product;
@@ -304,12 +382,12 @@ export function validateProductInput(body) {
     if (Array.isArray(body.images) && body.images.length > PRODUCT_LIMITS.images)
         return { message: `At most ${PRODUCT_LIMITS.images} images`, field: 'images' };
     const tags = Array.isArray(body.tags) ? body.tags : (typeof body.tags === 'string' ? body.tags.split(',') : null);
-    if (tags && tags.filter((tag) => String(tag ?? '').trim()).length > PRODUCT_LIMITS.tags)
+    if (tags && tags.filter((tag) => inputText(tag).trim()).length > PRODUCT_LIMITS.tags)
         return { message: `At most ${PRODUCT_LIMITS.tags} tags`, field: 'tags' };
-    if (body.seo && typeof body.seo === 'object') {
-        if (String(body.seo.title ?? '').length > PRODUCT_LIMITS.seoTitle)
+    if (body.seo && typeof body.seo === 'object' && !Array.isArray(body.seo)) {
+        if (inputText(body.seo.title).length > PRODUCT_LIMITS.seoTitle)
             return { message: `SEO title is at most ${PRODUCT_LIMITS.seoTitle} characters`, field: 'seo.title' };
-        if (String(body.seo.description ?? '').length > PRODUCT_LIMITS.seoDescription)
+        if (inputText(body.seo.description).length > PRODUCT_LIMITS.seoDescription)
             return { message: `SEO description is at most ${PRODUCT_LIMITS.seoDescription} characters`, field: 'seo.description' };
     }
     if (body.status !== undefined && !PRODUCT_STATUSES.includes(body.status))
@@ -347,23 +425,24 @@ export function findPublicProduct(products, handleOrId) {
 export function queryCatalog(products, categories, query = {}) {
     const list = Array.isArray(products) ? products : [];
     const cats = Array.isArray(categories) ? categories : [];
-    const sort = ['manual', 'price-asc', 'price-desc', 'newest', 'best'].includes(query.sort) ? query.sort : 'manual';
-    const page = Math.max(1, Math.floor(Number(query.page)) || 1);
-    let limit = Math.floor(Number(query.limit));
+    const sortValue = queryValue(query.sort);
+    const sort = ['manual', 'price-asc', 'price-desc', 'newest', 'best'].includes(sortValue) ? sortValue : 'manual';
+    const page = Math.max(1, Math.floor(Number(queryValue(query.page))) || 1);
+    let limit = Math.floor(Number(queryValue(query.limit)));
     if (!limit || limit < 1)
         limit = 24;
     if (limit > 100)
         limit = 100;
-    const tokens = fold(query.q).split(/\s+/).filter(Boolean);
-    const category = String(query.category || '');
-    const collection = String(query.collection || '');
-    const tag = String(query.tag || '').trim().toLowerCase();
+    const tokens = fold(queryValue(query.q)).split(/\s+/).filter(Boolean);
+    const category = queryValue(query.category);
+    const collection = queryValue(query.collection);
+    const tag = queryValue(query.tag).trim().toLowerCase();
     const names = new Map(cats.map((row) => [String(row.id), row.name]));
     const hay = (product) => fold([
         product.name, product.subtitle, product.sku, product.brand, product.handle,
         ...(product.tags || []),
         ...(product.categoryIds || []).map((id) => names.get(String(id)) || ''),
-        htmlToText(product.description),
+        descriptionText(product.description),
     ].join(' '));
     const hit = (product, skip) => {
         if (skip !== 'category' && category && product.categoryId !== category && !(product.categoryIds || []).includes(category))
@@ -451,7 +530,7 @@ function dedupeIds(value, max, selfId = '') {
     const out = [];
     const seen = new Set();
     for (const item of Array.isArray(value) ? value : []) {
-        const id = String(item ?? '').trim();
+        const id = inputText(item).trim();
         if (!id || id === selfId || seen.has(id))
             continue;
         seen.add(id);
@@ -467,7 +546,7 @@ function normalizeTags(value) {
     const out = [];
     const seen = new Set();
     for (const item of items) {
-        const tag = String(item ?? '').trim().toLowerCase().slice(0, PRODUCT_LIMITS.tagLength);
+        const tag = inputText(item).trim().toLowerCase().slice(0, PRODUCT_LIMITS.tagLength);
         if (!tag || seen.has(tag))
             continue;
         seen.add(tag);
@@ -479,16 +558,16 @@ function normalizeTags(value) {
 }
 
 function normalizeImages(raw) {
-    const legacy = String(raw.imageUrl || raw.image || '');
+    const legacy = inputText(raw.imageUrl || raw.image || '');
     const images = [];
     if (Array.isArray(raw.images)) {
         for (const item of raw.images) {
             if (images.length >= PRODUCT_LIMITS.images)
                 break;
-            const url = safeUrl(item && typeof item === 'object' ? item.url : item, { schemes: ['http', 'https'] });
+            const url = safeUrl(inputText(item && typeof item === 'object' ? item.url : item), { schemes: ['http', 'https'] });
             if (!url)
                 continue;
-            const image = { url, alt: htmlToText(item?.alt || '').slice(0, PRODUCT_LIMITS.alt) };
+            const image = { url, alt: htmlToText(inputText(item?.alt)).slice(0, PRODUCT_LIMITS.alt) };
             const width = positiveInt(item?.width);
             const height = positiveInt(item?.height);
             if (width)
@@ -505,7 +584,7 @@ function normalizeImages(raw) {
 }
 
 function normalizeCategoryIds(raw) {
-    const legacy = raw.categoryId ? String(raw.categoryId) : '';
+    const legacy = raw.categoryId ? inputText(raw.categoryId) : '';
     if (Array.isArray(raw.categoryIds) && raw.categoryIds.length) {
         const categoryIds = dedupeIds(raw.categoryIds, PRODUCT_LIMITS.categoryIds);
         return { categoryId: categoryIds[0] || '', categoryIds };
@@ -515,14 +594,14 @@ function normalizeCategoryIds(raw) {
 
 /** Plain text of a short field: markup is reduced to its text; text without markup is kept as typed (trimmed). */
 function plain(value, max) {
-    const text = String(value ?? '');
+    const text = inputText(value);
     // eslint-disable-next-line no-control-regex
-    const out = RICH_MARK.test(text) ? htmlToText(text) : text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
+    const out = isDescriptionMarkup(text) ? htmlToText(text) : text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
     return out.slice(0, max);
 }
 
 function dateOnly(value) {
-    const text = String(value ?? '').trim();
+    const text = inputText(value).trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(text))
         return '';
     const [year, month, day] = text.split('-').map(Number);
@@ -591,7 +670,7 @@ function normalizeSeo(value) {
     return {
         title: plain(seo.title, PRODUCT_LIMITS.seoTitle),
         description: plain(seo.description, PRODUCT_LIMITS.seoDescription),
-        ogImage: safeUrl(seo.ogImage, { schemes: ['http', 'https'] }) || '',
+        ogImage: safeUrl(inputText(seo.ogImage), { schemes: ['http', 'https'] }) || '',
         noindex: Boolean(seo.noindex),
     };
 }
@@ -615,7 +694,7 @@ function normalizePlan(value) {
         badge: plain(value.badge, PRODUCT_LIMITS.badge),
         features,
         ctaMode: value.ctaMode === 'buy' ? 'buy' : 'contact',
-        ctaUrl: safeUrl(value.ctaUrl) || '',
+        ctaUrl: safeUrl(inputText(value.ctaUrl)) || '',
     };
 }
 
@@ -632,7 +711,7 @@ function normalizeModifierGroups(value) {
     for (const group of Array.isArray(value) ? value : []) {
         if (groups.length >= PRODUCT_LIMITS.modifierGroups)
             break;
-        const id = String(group?.id || '').trim();
+        const id = inputText(group?.id).trim();
         if (!idOk(id))
             continue;
         const min = boundInt(group?.min);
@@ -643,7 +722,7 @@ function normalizeModifierGroups(value) {
         for (const option of Array.isArray(group?.options) ? group.options : []) {
             if (options.length >= PRODUCT_LIMITS.modifierOptions)
                 break;
-            const optionId = String(option?.id || '').trim();
+            const optionId = inputText(option?.id).trim();
             if (!idOk(optionId))
                 continue;
             const price = parseMajor(option?.price);
@@ -707,8 +786,8 @@ export function normalizeProduct(raw, { defaultProductType = null } = {}) {
     const soldOut = Boolean(raw.soldOut);
     const stockQty = soldOut ? 0 : normalizeStockQty(raw.stockQty);
     const productType = normalizeCatalogType(raw.productType || raw.layout) || (defaultProductType ? resolveCatalogType(defaultProductType) : '');
-    const id = String(raw.id || '');
-    const handle = raw.handle != null && String(raw.handle).trim() ? slugifyHandle(raw.handle) : '';
+    const id = inputText(raw.id);
+    const handle = slugifyHandle(raw.handle);
     const pictures = normalizeImages(raw);
     const categories = normalizeCategoryIds(raw);
     const status = raw.status === 'draft' ? 'draft' : 'active';
@@ -719,7 +798,7 @@ export function normalizeProduct(raw, { defaultProductType = null } = {}) {
         status,
         handle,
         handleHistory: normalizeHandleHistory(raw.handleHistory, handle),
-        name: String(raw.name || raw.title || ''),
+        name: inputText(raw.name || raw.title || ''),
         price: normalizePrice(raw.price),
         comparePrice: String(raw.comparePrice || raw.comparisonPrice || '').trim(),
         contactInsteadOfPrice: Boolean(raw.contactInsteadOfPrice),
