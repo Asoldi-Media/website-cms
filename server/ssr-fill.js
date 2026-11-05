@@ -20,7 +20,7 @@ import { compileHtml, HtmlIndex, indexHtml, Splicer } from './html-splice.js';
 import { formatDate, formatMoney, parseAmount } from './format.js';
 import { descriptionHtml } from './catalog.js';
 import { holdsOnlyPhrasing, inlineParagraphs } from './description.js';
-import { esc, htmlToText, richText, renderBlocks, safeUrl } from './sanitize.js';
+import { esc, htmlToText, renderBlocks, safeUrl } from './sanitize.js';
 import { productVariants, variantPricing } from './shop/product.js';
 
 const SLOT = 'data-cms-slot';
