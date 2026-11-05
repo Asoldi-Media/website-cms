@@ -36,6 +36,7 @@ import { createSiteEditsStore } from './site-edits.js';
 import { siteHydratorScript } from './site-hydrator.js';
 import { siteEditorRuntimeScript } from './site-editor-runtime.js';
 import { contentRuntimeScript } from './content-runtime.js';
+import { commerceRoutes, commerceRuntimeScript } from './commerce-runtime.js';
 import { aliasRedirect, resolveRoutes } from './routes-map.js';
 import { extractSlotMapFromHtml } from './slot-map.js';
 import { contentCoverage, resolvePublicHtml } from './html-tracker.js';
@@ -1247,6 +1248,12 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
         res.setHeader('Cache-Control', 'public, max-age=300');
         res.send(contentRuntimeScript());
+    });
+    const commerceRuntimeSource = commerceRuntimeScript({ routes: commerceRoutes(siteSeed), language: siteSeed.site.language });
+    router.get('/commerce-runtime.js', (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.send(commerceRuntimeSource);
     });
     router.get('/site-editor-runtime.js', (_req, res) => {
         res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
