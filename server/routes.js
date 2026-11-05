@@ -1215,7 +1215,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         siteKey,
         hubUrl,
         // A server.js that mounts the CMS itself does not say where the address came from: read it from env and file.
-        hubSource: hubSource || inferHubSource({ hubUrl, root: siteSeedInput && typeof siteSeedInput === 'object' ? '' : dirname(resolveSiteSeedFile({ siteSeedPath })) }),
+        hubSource: hubSource || inferHubSource({ hubUrl, root: siteSeedInput && typeof siteSeedInput === 'object' ? '' : (typeof siteSeedPath === 'string' && siteSeedPath ? dirname(resolve(siteSeedPath)) : dirname(resolveSiteSeedFile({ siteSeedPath }) || '')) }),
         seed: () => siteSeed,
         // The hash of the bytes this seed was loaded from at start, never of a file changed on disk since.
         seedHash: loadedSiteSeedHash(siteSeed),

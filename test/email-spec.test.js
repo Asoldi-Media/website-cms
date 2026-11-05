@@ -141,3 +141,26 @@ test('email settings: defaults never start automatic email; applyEmailSpec skips
   assert.ok(applied.includes('recovery') && skipped.includes('winback'));
   assert.equal(next.winback.enabled, false);
 });
+
+test('a forced store-only revision is not replayed over what the owner changed after it, once the section starts applying', () => {
+  const { root, spec } = site();
+  try {
+    const result = spec.applySpec({ rev: 1, sections: { email: { ...SPEC_EMAIL, rev: 1, recovery: { enabled: true, steps: [{ delayMinutes: 60 }] } } }, force: ['email'] }, { source: 'hub' });
+    assert.deepEqual(result.stored, ['email']);
+    // The owner edits the recovery steps (PUT /email/settings does this) and the edit is stamped.
+    const settings = readEmailSettings(root);
+    settings.recovery.steps = [{ delayMinutes: 240, discount: null }];
+    writeFileSync(emailSettingsPath(root), JSON.stringify(settings));
+    spec.stampEdited('email.recovery');
+    // The version that reads the store flips the flag: a fresh spec registers the same section as applying.
+    const later = createSettingsSpec({ dataPath: root, registry: featureRegistry(), log: quiet });
+    registerEmailSection({ ...later, registerSection: (name, handler) => later.registerSection(name, { ...handler, storeOnly: false }) }, { dataPath: root, getConfig: () => tier3 });
+    const replay = later.applyDeferred();
+    assert.deepEqual(replay.applied, ['email']);
+    assert.deepEqual(replay.conflicts, ['email.recovery'], 'the edited part is reported as a conflict, not overwritten');
+    assert.deepEqual(readEmailSettings(root).recovery.steps.map((s) => s.delayMinutes), [240], 'the owner value survives the replay');
+    assert.ok(later.readState().editedAt['email.recovery'], 'the owner edit stamp is kept');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

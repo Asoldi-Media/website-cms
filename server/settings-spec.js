@@ -233,7 +233,9 @@ export function createSettingsSpec({ dataPath, clock = () => Date.now(), log = c
             if (handler.storeOnly === true) {
                 out.stored.push(name);
                 out.deferred.push(name);
-                state.deferred[name] = { rev, source, at, force: isForced, stored: true, value };
+                // The handler has written the value, so the kept row never re-forces it: a later replay (once the flag is off)
+                // must not overwrite what the owner changed since. The force already cleared the edit stamp below.
+                state.deferred[name] = { rev, source, at, force: false, stored: true, value };
             }
             else {
                 out.applied.push(name);

@@ -68,7 +68,7 @@ const SEED_V2 = {
   unknownKey: { kept: 'in the file only' },
 };
 
-async function bootSite({ hubUrl, seed = SEED_V2, crlf = false, hubSource = 'file', siteConfig = null } = {}) {
+async function bootSite({ hubUrl, seed = SEED_V2, crlf = false, hubSource = 'file', siteConfig = null, writeSeed = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'cms-health-'));
   const publicPath = join(root, 'public');
   mkdirSync(join(publicPath, '_cms'), { recursive: true });
@@ -76,7 +76,7 @@ async function bootSite({ hubUrl, seed = SEED_V2, crlf = false, hubSource = 'fil
   writeFileSync(join(publicPath, '_cms', 'shell.html'), '<!doctype html><title>shell</title>');
   const seedPath = join(root, 'cms.site.json');
   const text = `${JSON.stringify(seed, null, 2)}\n`;
-  writeFileSync(seedPath, crlf ? text.replace(/\n/g, '\r\n') : text);
+  if (writeSeed) writeFileSync(seedPath, crlf ? text.replace(/\n/g, '\r\n') : text);
   if (siteConfig) writeFileSync(join(root, 'cms.config.json'), JSON.stringify(siteConfig));
   const app = express();
   app.use(express.json());
@@ -421,4 +421,22 @@ test('ssr errors are counted for 24 hours', () => {
 test('siteKeyFingerprint is the first 12 hex characters of sha256(key)', () => {
   assert.equal(siteKeyFingerprint('abc'), createHash('sha256').update('abc').digest('hex').slice(0, 12));
   assert.equal(siteKeyFingerprint(''), '');
+});
+
+test('a legacy server.js for a site with no seed file still gets the hub source from the cms.config.json beside the seed path', async () => {
+  const hub = await standInHub();
+  const before = process.env.CMS_HUB_URL;
+  delete process.env.CMS_HUB_URL;
+  const cwd = process.cwd();
+  process.chdir(tmpdir());
+  const site = await bootSite({ hubUrl: hub.url, hubSource: '', siteConfig: { hubUrl: hub.url }, writeSeed: false });
+  try {
+    const { body } = await healthAfterHubCheck(site.base);
+    assert.equal(body.hub.source, 'file');
+  } finally {
+    process.chdir(cwd);
+    await site.close();
+    await hub.close();
+    if (before !== undefined) process.env.CMS_HUB_URL = before;
+  }
 });

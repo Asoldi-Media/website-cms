@@ -5,7 +5,7 @@
  * directory), then the default address.
  */
 import { existsSync, readFileSync } from 'fs';
-import { join } from 'path';
+import { dirname, join, resolve } from 'path';
 
 export const DEFAULT_HUB_URL = 'https://asoldi.com';
 
@@ -26,7 +26,13 @@ export function readSiteConfig(root) {
 /** cms.config.json from `root` (the folder of the site's seed file) when it has one, else from the working directory. */
 function siteConfigFor(root) {
     const fromRoot = root ? readSiteConfig(root) : {};
-    return Object.keys(fromRoot).length ? fromRoot : readSiteConfig(process.cwd());
+    if (Object.keys(fromRoot).length)
+        return fromRoot;
+    const fromCwd = readSiteConfig(process.cwd());
+    if (Object.keys(fromCwd).length)
+        return fromCwd;
+    // The oldest server.js shape names no seed path: use the folder of the script that started the process.
+    return process.argv[1] ? readSiteConfig(dirname(resolve(process.argv[1]))) : {};
 }
 
 /**
