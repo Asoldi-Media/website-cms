@@ -239,6 +239,13 @@ export const FUNNEL_MODES = Object.freeze(['bind', 'synthesize', 'keep']);
 export const SHOP_MODES = Object.freeze(['sell', 'display', 'closed', 'none']);
 /** SEO behaviour a seed can rely on. */
 export const SEO_FEELERS = Object.freeze(['seo.contentHead', 'seo.sitemap', 'seo.robots', 'seo.hostGuard', 'seo.redirects']);
+/** `seo` block version this CMS reads. */
+export const SEO_SEED_VERSION = 1;
+/**
+ * Feeler names of the `seo` block. No `seo.` prefix, so they are not feature-tree keys.
+ * Append-only: a name is never renamed or removed, and new names go at the end.
+ */
+export const SEO_SEED_FEELERS = Object.freeze(['contentHead', 'sitemap', 'robots', 'hostGuard', 'redirects']);
 const ADMIN_CONTENT_ENDPOINTS_V1 = [
     { id: 'posts.admin.list', method: 'GET', path: '/api/cms/admin/posts' },
     { id: 'posts.admin.create', method: 'POST', path: '/api/cms/admin/posts' },
@@ -416,6 +423,7 @@ export function cmsCapabilities() {
         funnelModes: [...FUNNEL_MODES],
         shopModes: [...SHOP_MODES],
         seoFeelers: [...SEO_FEELERS],
+        seo: { seedVersion: SEO_SEED_VERSION, feelers: [...SEO_SEED_FEELERS] },
     };
 }
 /** `product.{name,price}; listing.item.{name}; page.title` for a slot list (grouped by everything before the last dot). */
@@ -474,6 +482,110 @@ function namedList(values, capabilities) {
         return capabilities.pageKinds || PAGE_KINDS;
     return null;
 }
+const REDIRECT_PATH_MAX = 300;
+
+function isRedirectHttp(value) {
+    if (typeof value !== 'string' || !value)
+        return false;
+    try {
+        const url = new URL(value);
+        return (url.protocol === 'http:' || url.protocol === 'https:') && Boolean(url.hostname);
+    }
+    catch {
+        return false;
+    }
+}
+
+/** A site path a redirect may use: `/` start, no `//`, query, hash or `..`, at most 300 characters, not under `api` or `admin`. */
+function isRedirectPath(value) {
+    if (typeof value !== 'string')
+        return false;
+    if (!value || value.length > REDIRECT_PATH_MAX || !value.startsWith('/') || value.startsWith('//'))
+        return false;
+    if (/\s|[?#\\<>"'`]/.test(value) || value.split('/').includes('..'))
+        return false;
+    if (/^\/(?:api|admin)(?:\/|$)/i.test(value))
+        return false;
+    return true;
+}
+
+/** A redirect target: a site path, optionally with a query string, or an absolute http(s) URL checked separately. */
+function isRedirectTarget(value) {
+    if (typeof value !== 'string')
+        return false;
+    const query = value.indexOf('?');
+    const path = query === -1 ? value : value.slice(0, query);
+    if (!isRedirectPath(path))
+        return false;
+    if (query === -1)
+        return true;
+    const search = value.slice(query + 1);
+    return search.length > 0 && !/[\s#\\<>"'`]/.test(search);
+}
+
+function redirectParamNames(value) {
+    let path = String(value || '');
+    if (/^https?:\/\//i.test(path)) {
+        try {
+            path = new URL(path).pathname;
+        }
+        catch {
+            return [];
+        }
+    }
+    else
+        path = path.split('?')[0];
+    const names = [];
+    for (const segment of path.split('/')) {
+        if (segment.startsWith(':') && segment.length > 1)
+            names.push(segment.slice(1));
+    }
+    return names;
+}
+
+/**
+ * Problems in a `seo.redirects` list. Not an array is one error. Each other error names the entry index.
+ * A path, an absolute http(s) URL, status 301 or 302, and `:name` segments that the source path also has, are accepted.
+ * @param {unknown} redirects
+ * @returns {string[]}
+ */
+export function seoRedirectErrors(redirects) {
+    if (!Array.isArray(redirects))
+        return ['seo.redirects is not an array'];
+    const errors = [];
+    const seen = new Set();
+    redirects.forEach((entry, index) => {
+        const at = `seo.redirects[${index}]`;
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            errors.push(`${at} is not an object`);
+            return;
+        }
+        if (!isRedirectPath(entry.from))
+            errors.push(`${at} from is not a site path`);
+        const toIsPath = isRedirectTarget(entry.to);
+        if (!toIsPath && !isRedirectHttp(entry.to))
+            errors.push(`${at} to is not a site path or http(s) URL`);
+        if (toIsPath || isRedirectHttp(entry.to)) {
+            const fromNames = new Set(isRedirectPath(entry.from) ? redirectParamNames(entry.from) : []);
+            for (const name of redirectParamNames(entry.to)) {
+                if (!fromNames.has(name))
+                    errors.push(`${at} to uses :${name} which is not in from`);
+            }
+        }
+        if (Object.prototype.hasOwnProperty.call(entry, 'status') && entry.status !== 301 && entry.status !== 302)
+            errors.push(`${at} status ${entry.status} is not 301 or 302`);
+        if (typeof entry.from === 'string' && entry.from === entry.to)
+            errors.push(`${at} from and to are the same`);
+        if (typeof entry.from === 'string') {
+            if (seen.has(entry.from))
+                errors.push(`${at} from is repeated`);
+            else
+                seen.add(entry.from);
+        }
+    });
+    return errors;
+}
+
 /** True when a live seed only uses feelers this version still implements. No seed is compatible. */
 export function checkCmsSeedCompatibility(seed, capabilities = cmsCapabilities()) {
     if (!seed || typeof seed !== 'object') {
@@ -580,6 +692,9 @@ export function checkCmsSeedCompatibility(seed, capabilities = cmsCapabilities()
         if (mode && !shopModeOk.has(mode))
             errors.push(`shop mode "${mode}" is not in this CMS`);
     }
+    const seo = seed.seo;
+    if (seo && typeof seo === 'object' && !Array.isArray(seo) && Object.prototype.hasOwnProperty.call(seo, 'redirects'))
+        errors.push(...seoRedirectErrors(seo.redirects));
     return { ok: errors.length === 0, errors };
 }
 let htmlparser = null;
