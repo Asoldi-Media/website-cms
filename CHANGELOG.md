@@ -28,6 +28,10 @@
 - Template pages can be filled on the server: product, post, listing (grouped by category, `data-cms-listing` queries, category filter links), pinned items, `data-cms-when`, cart badge and total. Prices follow the site locale or the template's own price format (`kr 1 299,00`, `$1,299.00`, `1 299 kr`, `kr 299,-`); a compare-at price is only ever a real førpris, and the template's own strikethrough or "før 499,-" text in a bound card is removed. An unknown product or post is reported as not found. Output carries `<html data-cms-ssr="1">`.
 - One HTML sanitizer for everything a person types (`server/sanitize.js`): an allow-list built on sanitize-html with helpers for URLs, same-site paths and request values. 80 payloads from the usual XSS evasion classes are tested in post blocks and product descriptions.
 - Content runtime version 6 (`/api/cms/content-runtime.js?v=6`): it leaves a server-filled page alone except for the cart badge, builds links from the routes in `window.__CMS__`, fills `data-cms-listing` and `data-cms-item` blocks, and on a version 2 page no longer falls back to the first product or post (the slots are hidden). Pages without `window.__CMS__` behave as before. New dependency: `sanitize-html` (exact version).
+- Products can be a draft or active, and store a handle, extra images, tags, SEO and a price label. The public catalog and the public product page list only active products. See [docs/products.md](docs/products.md).
+- A product description is cleaned every time it is saved and again when it is read. Plain text is stored as typed. Markup is reduced to the same safe HTML the rest of the CMS allows.
+- A tier price that was display text, such as `1499,-/mnd`, is stored as a number plus that text as the label, so the page still shows the same price. This runs once at startup, after a backup, and the heartbeat reports it.
+- `GET /api/cms/catalog` can search, sort and page. `GET /api/cms/products/:handle` returns one active product, including by an old handle.
 
 ## 2.2.2 (2026-10-23)
 
