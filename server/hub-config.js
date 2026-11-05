@@ -14,9 +14,11 @@
  *  - The saved answer carries a tag of the hub origin and site key (a hash, not the key); a file
  *    written for another site or hub is ignored, so a reused data folder never serves it.
  *  - A reachable hub that answers 404 (the site is no longer on the hub) keeps the saved answer
- *    in use for `notFoundDropMs` (7 days) from the first 404; then the saved answer is dropped and
- *    the fallback is served. A good answer ends the 404 period. Its start is kept in the saved
- *    file, so a restart does not reset it. Other failures never drop the saved answer.
+ *    in use for `notFoundDropMs` (7 days) from the first 404; the first 404 answer after that drops
+ *    the saved answer and the fallback is served. A good answer ends the 404 period. Its start is
+ *    kept in the saved file, so a restart does not reset it. Only an actual 404 answer drops the
+ *    saved answer, never the clock alone or another failure: a restart during a long outage still
+ *    serves it.
  *  - A failed fetch is retried at most once per `ttlMs`, so a hub that is down is not asked on
  *    every request.
  *  - Local source: {dataPath}/cms/dev-hub-config.json stands in for the hub only when there is no
@@ -142,8 +144,7 @@ export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_
             const since = Date.parse(saved.notFoundSince || '');
             if (Number.isFinite(since)) {
                 notFoundSince = notFoundSince === null ? since : Math.min(notFoundSince, since);
-                if (clock() - notFoundSince >= notFoundDropMs)
-                    return null;
+                // Remembered so the next actual 404 counts from the first one; the clock alone never drops the answer.
             }
             return { config: prepare(saved.config), at: clock(), source: 'lkg', stale: true, key: stableKey(saved.config), savedAt: saved.savedAt || null };
         }

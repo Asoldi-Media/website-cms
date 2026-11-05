@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<title>Demo menu</title>
+</head>
+<body data-asoldi-page-kind="product-index">
+<header><a href="/">Fjellbakeriet Test</a><span data-cms-slot="cart.count">3</span></header>
+<main data-cms-region="main">
+  <h1 data-cms-slot="page.title">Demo Menu Title</h1>
+  <nav class="filters" data-cms-slot="listing.filter"><a class="chip" href="/demo-filter">Demo filter</a></nav>
+  <section class="menu" data-cms-listing="source=catalog&group=category">
+    <div class="group" data-cms-slot="listing.group">
+      <h2 data-cms-slot="listing.group.name">Demo Group Heading</h2>
+      <ul>
+        <li class="dish" data-cms-slot="listing.item">
+          <span class="n" data-cms-slot="listing.item.name">Demo Dish One</span>
+          <span class="p" data-cms-slot="listing.item.price">99 kr</span>
+          <s data-cms-slot="listing.item.comparePrice">149 kr</s>
+          <del class="strike">før 149,-</del>
+          <span data-cms-slot="listing.item.soldOut" hidden>Demo sold out</span>
+        </li>
+        <li class="dish" data-cms-slot="listing.item">
+          <span class="n" data-cms-slot="listing.item.name">Demo Dish Two</span>
+        </li>
+      </ul>
+    </div>
+    <div class="group" data-cms-slot="listing.group"><h2 data-cms-slot="listing.group.name">Second demo group</h2></div>
+    <article class="static-card" data-cms-listing-extra><h3>Static demo card</h3><p>Hardcoded dish that must go</p></article>
+    <p data-cms-slot="listing.empty" hidden>No items yet</p>
+  </section>
+</main>
+<footer>Fjellbakeriet Test AS</footer>
+</body>
+</html>

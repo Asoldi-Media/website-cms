@@ -303,3 +303,12 @@ test('--redact keeps every byte of a Latin-1 file it does not replace', async ()
   assert.equal(applied.code, 0, applied.out);
   assert.deepEqual(readFileSync(path.join(dir, 'export.csv')), latin1('Bjørn Ærlig;key <redacted:anthropic-key>\r\n'));
 });
+
+test('this test file holds no key-shaped text, also under a vendored path with no allowlist', () => {
+  const lines = readFileSync(fileURLToPath(import.meta.url), 'utf8').split(/\r?\n/);
+  const findings = lib.scanLines('templates/site/vendor/client-cms/test/secret-scan.test.js', lines, {});
+  assert.deepEqual(findings.filter((f) => !lib.PII_RULE_IDS.has(f.rule) && !lib.PLAN_RULE_IDS.has(f.rule)), [], 'no secret rule matches');
+  // The same text with the key written out does match (negative control for the scan itself).
+  const literal = [{ line: 1, text: `const k = '${FAKE_ANTHROPIC}';` }];
+  assert.ok(lib.scanLines('x/secret-scan.test.js', literal, {}).some((f) => f.rule === 'anthropic-key'));
+});

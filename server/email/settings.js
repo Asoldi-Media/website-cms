@@ -14,6 +14,11 @@ import { join } from 'path';
 import { writeJsonAtomic } from '../atomic-write.js';
 
 export const EMAIL_SETTINGS_VERSION = 1;
+/**
+ * True while no email engine reads these settings: the section is then reported as stored (and kept as
+ * deferred), not as applied. The engine that sends from them sets this to false.
+ */
+export const EMAIL_SECTION_STORE_ONLY = true;
 /** Parts of the email section that are applied (and edited) one by one. */
 export const EMAIL_SPEC_PARTS = Object.freeze(['sender', 'identity', 'recovery', 'welcome', 'winback', 'reviewRequest', 'campaigns', 'ownerNotifications', 'evidence', 'features']);
 const MIN_DELAY = 30;
@@ -205,6 +210,7 @@ function pick(value, keys) {
  */
 export function registerEmailSection(settingsSpec, { dataPath, featureStore = null, getConfig = () => null }) {
     settingsSpec.registerSection('email', {
+        storeOnly: EMAIL_SECTION_STORE_ONLY,
         apply(value, ctx = {}) {
             const editedAt = ctx.editedAt || {};
             const skip = ctx.force ? new Set() : new Set(EMAIL_SPEC_PARTS.filter((part) => editedAt[`email.${part}`]));

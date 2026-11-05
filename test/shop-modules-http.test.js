@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { api, shopSettings, withShop } from './_shop-harness.js';
 import { shopModulesFrom, visibleShopPages } from '../client/shop-modules.js';
@@ -29,14 +29,29 @@ test('a shop saved before modules existed shows every module, and its data is un
   }, { seed: seedLegacyShop });
 });
 
-test('switching a module off is saved and survives other settings saves', async () => {
-  await withShop(async ({ base, admin }) => {
-    const saved = await shopSettings(base, admin, { modules: { reviews: false } });
-    assert.equal(saved.modules.reviews, false);
-    assert.equal(saved.modules.discounts, true);
-    assert.equal(menu(saved.modules).includes('Omtaler'), false, 'Omtaler leaves the admin menu');
-    const again = await shopSettings(base, admin, { seller: { legalName: 'Nytt navn AS' } });
-    assert.equal(again.modules.reviews, false, 'an explicit false stays off');
-    assert.equal(again.modules.bookings, true);
+const storedSettings = (root) => JSON.parse(readFileSync(path.join(root, 'cms', 'shop', 'settings.json'), 'utf8'));
+
+test('the settings PUT no longer writes modules: a legacy shop gets no modules block and still reads every module on', async () => {
+  await withShop(async ({ base, admin, root }) => {
+    const saved = await shopSettings(base, admin, { modules: { reviews: false }, seller: { legalName: 'Nytt navn AS' } });
+    assert.equal(saved.seller.legalName, 'Nytt navn AS', 'the rest of the PUT is saved');
+    assert.equal(saved.modules.reviews, true, 'the sent modules are ignored');
+    assert.equal('modules' in storedSettings(root), false, 'nothing about modules is written');
   }, { seed: seedLegacyShop });
+});
+
+test('a modules block stored by an earlier version stays exactly as it was, so the first-run migration still reads it', async () => {
+  const seed = (root) => {
+    seedLegacyShop(root);
+    writeFileSync(path.join(root, 'cms', 'shop', 'settings.json'), JSON.stringify({ currency: 'nok', modules: { reviews: false } }));
+  };
+  await withShop(async ({ base, admin, root }) => {
+    const before = await api(base, admin, 'GET', '/shop/admin/settings');
+    assert.equal(before.data.modules.reviews, false, 'existing data reads unchanged');
+    assert.equal(before.data.modules.bookings, true);
+    const after = await shopSettings(base, admin, { modules: { reviews: true, bookings: false }, seller: { legalName: 'Nytt navn AS' } });
+    assert.equal(after.modules.reviews, false, 'a PUT does not switch it back on');
+    assert.equal(after.modules.bookings, true);
+    assert.deepEqual(storedSettings(root).modules, { reviews: false }, 'the stored block is carried over untouched');
+  }, { seed });
 });

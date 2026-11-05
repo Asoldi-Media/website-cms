@@ -40,7 +40,7 @@ const INCOMPLETE_GRACE_MS = 60 * 60 * 1000;
  */
 export const BACKUP_PERSONAL_DATA_STORE = Object.freeze({
     id: 'backups',
-    owner: 'WS6',
+    owner: 'platform',
     path: 'cms/backups/*',
     fields: Object.freeze(['copies of all cms JSON stores']),
     /** A set pinned by a failing boot migration is kept until that migration succeeds, then expires after `days`. */

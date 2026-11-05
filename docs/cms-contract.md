@@ -140,7 +140,9 @@ answers with `hub.checkedAt` null.
   CMS loaded at start.
 - `hub.source` is `env`, `file` or `default` as `startSite()` resolved it. A `server.js` that mounts the CMS itself does
   not say, so the CMS reads it the same way: the address equals a set `CMS_HUB_URL` (`env`), else the `hubUrl` in
-  `cms.config.json` in the working directory (`file`), else the default address (`default`); otherwise `unknown`.
+  `cms.config.json` in the folder of the site's `cms.site.json` (`file`; the working directory when the seed was given as
+  an object or that folder has no config), else the default address (`default`); otherwise `unknown`. A `server.js`
+  started from another folder still reports the right source.
 - `shop.mode` is one of `SHOP_MODES` or `''` when the CMS does not know it yet, never a fixed default. It comes from
   the seed's `setup.sections['shop.mode']` (a mode, or `{ mode }`), else from the hub config the CMS holds: the
   cached hub answer, or the saved one once the cache has loaded it (`features.ecommerce` on gives `sell`, off gives

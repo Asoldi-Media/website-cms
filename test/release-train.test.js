@@ -104,7 +104,8 @@ test('hubPairStatus: the hub copy must be this features.js and its tree must bui
     assert.equal(missing.ok, false);
     assert.match(missing.problems[0], /cms-features\.js does not exist yet/);
     writeFileSync(path.join(dir, 'lib', 'cms-features.js'), readFileSync(new URL('../server/features.js', import.meta.url)));
-    assert.deepEqual(hubPairStatus(dir), { ok: true, evidence: ['hub lib/cms-features.js matches server/features.js', 'hub data/cms-feature-tree.json builds a registry'], problems: [] });
+    writeFileSync(path.join(dir, 'lib', 'cms-spec-schema.js'), readFileSync(new URL('../server/cms-spec-schema.js', import.meta.url)));
+    assert.deepEqual(hubPairStatus(dir), { ok: true, evidence: ['hub lib/cms-features.js matches server/features.js', 'hub lib/cms-spec-schema.js matches server/cms-spec-schema.js', 'hub data/cms-feature-tree.json builds a registry'], problems: [] });
     const lf = readFileSync(new URL('../server/features.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     writeFileSync(path.join(dir, 'lib', 'cms-features.js'), lf.replace(/\n/g, '\r\n'));
     assert.equal(hubPairStatus(dir).ok, true, 'CRLF and LF copies of the same text match');
@@ -172,6 +173,23 @@ test('CLI: check reports the train state; canary exits non-zero on a failing sit
     const synced = spawnSync(process.execPath, [SCRIPT, 'check', '2.3.0', '--from', 'v2.2.0', '--hub', hub], { encoding: 'utf8' });
     assert.match(synced.stdout, /ok {3}hub registry sync ships first - hub data\/cms-feature-tree\.json matches/);
     assert.match(synced.stdout, /TODO hub copy of the feature resolver loads - .*cms-features\.js does not exist yet/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('hubPairStatus: the hub copy of the settings validator must be this cms-spec-schema.js', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cms-hubpair-schema-'));
+  try {
+    mkdirSync(path.join(dir, 'lib'));
+    mkdirSync(path.join(dir, 'data'));
+    writeFileSync(path.join(dir, 'data', 'cms-feature-tree.json'), JSON.stringify(TREE));
+    writeFileSync(path.join(dir, 'lib', 'cms-features.js'), readFileSync(new URL('../server/features.js', import.meta.url)));
+    assert.match(hubPairStatus(dir).problems.join(' '), /cms-spec-schema\.js does not exist yet/);
+    writeFileSync(path.join(dir, 'lib', 'cms-spec-schema.js'), '// stale validator\n');
+    assert.match(hubPairStatus(dir).problems.join(' '), /differs from server\/cms-spec-schema\.js/);
+    writeFileSync(path.join(dir, 'lib', 'cms-spec-schema.js'), readFileSync(new URL('../server/cms-spec-schema.js', import.meta.url)));
+    assert.equal(hubPairStatus(dir).ok, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

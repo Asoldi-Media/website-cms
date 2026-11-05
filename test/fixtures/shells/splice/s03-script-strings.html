@@ -1,0 +1,13 @@
+<!doctype html>
+<html><head><title>Scripts</title>
+<script>var a = "</div></main><footer>fake</footer>"; var b = '<p data-cms-slot="product.name">x</p>';</script>
+<script type="text/template"><div data-cms-region="main"></div></script>
+<style>a:after{content:"</div>"}</style>
+</head>
+<body>
+<main data-cms-region="main"><h2 data-cms-slot="product.name">Real</h2></main>
+<script>
+  document.write('<scr' + 'ipt src="/x.js"></scr' + 'ipt>');
+  if (a < b && b > a) { console.log("</body></html>"); }
+</script>
+</body></html>
