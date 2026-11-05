@@ -3,6 +3,7 @@
  * kind: physical | digital | service | booking | subscription | giftcard
  */
 import { parseMajor } from './money.js';
+import { htmlToText } from '../sanitize.js';
 
 export const PRODUCT_KINDS = ['physical', 'digital', 'service', 'booking', 'subscription', 'giftcard'];
 const DAY = 24 * 60 * 60 * 1000;
@@ -271,6 +272,12 @@ export function publicCommerce(product, now = Date.now()) {
   };
 }
 
+/** A description as text for structured data: markup is reduced to its text, plain text stays as written. */
+function plainDescription(value) {
+  const text = String(value || '');
+  return /<\/?[a-zA-Z!]/.test(text) ? htmlToText(text) : text;
+}
+
 /** schema.org Product JSON-LD with an Offer per variant. */
 export function productJsonLd(product, { origin, currency = 'nok', rating = null, now = Date.now() } = {}) {
   const offers = productVariants(product)
@@ -293,7 +300,7 @@ export function productJsonLd(product, { origin, currency = 'nok', rating = null
     '@context': 'https://schema.org',
     '@type': 'Product',
     name: product.name,
-    description: String(product.description || product.subtitle || '').slice(0, 5000) || undefined,
+    description: plainDescription(product.description || product.subtitle).slice(0, 5000) || undefined,
     image: product.imageUrl ? (product.imageUrl.startsWith('http') ? product.imageUrl : `${origin}${product.imageUrl.startsWith('/') ? '' : '/'}${product.imageUrl}`) : undefined,
     sku: product.sku || undefined,
     gtin: product.barcode || undefined,

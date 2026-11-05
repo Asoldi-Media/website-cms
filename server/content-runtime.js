@@ -329,7 +329,7 @@ function fillProductItem(clone, item){
   setSlot(clone,'listing.item.name',{text:compact(item.name)});
   setSlot(clone,'listing.item.image',{src:compact(item.imageUrl),show:!!compact(item.imageUrl)});
   var contact=!!item.contactInsteadOfPrice;
-  setSlot(clone,'listing.item.price',{text:contact?(compact(item.cta)||'Kontakt'):money(item.price),show:contact||item.price!=null});
+  setSlot(clone,'listing.item.price',{text:contact?(compact(item.cta)||'Kontakt'):(compact(item.priceLabel)||money(item.price)),show:contact||item.price!=null||!!compact(item.priceLabel)});
   var href=routeHref('product', compact(item.id), '/products/'+compact(item.id));
   setSlot(clone,'listing.item.href',{href:href});
   if (clone.tagName==='A') clone.setAttribute('href', href);

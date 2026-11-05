@@ -13,6 +13,7 @@ import { migration } from '../server/migrations/2.3.0-products.js';
 import { writeJsonAtomic } from '../server/atomic-write.js';
 import { createStore } from '../server/store.js';
 import { contentRuntimeScript } from '../server/content-runtime.js';
+import { productJsonLd } from '../server/shop/product.js';
 import { bootCms } from './_cms-boot.js';
 import { TEST_ADMIN_PASSWORD } from './_admin.js';
 
@@ -102,6 +103,11 @@ test('a Shopify HTML body is stored and shown without script, handlers or javasc
       assert.equal([...slot.querySelectorAll('*')].some((el) => [...el.attributes].some((attr) => attr.name.toLowerCase().startsWith('on'))), false);
       assert.match(slot.innerHTML, /<p>Tekst<\/p>/);
     }
+    // The shop's own product page shows the cleaned markup, not its tags as text, and nothing that runs.
+    const shopPage = await fetch(`${cms.base}/shop/product/${encodeURIComponent(stored.id)}`).then((res) => res.text());
+    assert.match(shopPage, /<p>Tekst<\/p>/);
+    assert.equal(shopPage.includes('&lt;p&gt;Tekst'), false);
+    assert.equal(/onerror|<script>alert/i.test(shopPage), false);
   } finally {
     await cms.close();
     rmSync(root, { recursive: true, force: true });
@@ -169,6 +175,13 @@ test('the public payload cleans a description again, even on a row that skipped 
     assert.deepEqual(problems(value), [], value);
     assert.equal(htmlToText(value), 'Hei');
   }
+});
+
+test('structured data carries the description as text', () => {
+  const html = normalizeProduct({ id: 'ld', name: 'Ld', price: 10, description: '<p>Myk <strong>bomull</strong></p><script>alert(1)</script>' });
+  assert.equal(productJsonLd(html, { origin: 'https://example.com' }).description, 'Myk bomull');
+  const plain = normalizeProduct({ id: 'pl', name: 'Pl', price: 10, description: 'Linje en\n\nLinje to & mer' });
+  assert.equal(productJsonLd(plain, { origin: 'https://example.com' }).description, 'Linje en\n\nLinje to & mer');
 });
 
 test('a plain-text description is stored unchanged and escaped when shown', async () => {

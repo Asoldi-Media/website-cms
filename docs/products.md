@@ -34,6 +34,7 @@ The description is cleaned on every save (the admin, a CSV import, a first-boot 
 - Text with tags is reduced to the shared allow-list (the same cleaner posts use). Scripts, event handlers and `javascript:` URLs are dropped.
 - Plain text is stored unchanged, including characters such as `&` and `<`.
 - The public payload adds `descriptionHtml`: safe markup, or the plain text escaped and split into paragraphs. A page inserts that HTML as it is and does not wrap it in another paragraph.
+- The shop's own product page (`/api/cms/shop/product/:id`) shows a description with markup as that cleaned markup, and plain text exactly as before. Structured data (JSON-LD) carries the description as text.
 
 ## Handles
 
@@ -49,7 +50,7 @@ New products are `active` unless the save says `draft`. The public catalog and `
 
 ## Price label and plans
 
-A tier whose price was display text is stored as a number, the original text in `priceLabel`, and a plan whose call to action is contact. `1499,-/mnd` becomes price `1499`, label `1499,-/mnd`, interval `month`. Text with no number becomes price `0` and an empty interval. The page shows `priceLabel` whenever it is set, so the visitor still reads the original text. A contact plan has no purchasable price.
+A tier whose price was display text is stored as a number, the original text in `priceLabel`, and a plan whose call to action is contact. `1499,-/mnd` becomes price `1499`, label `1499,-/mnd`, interval `month`. Text with no number becomes price `0` and an empty interval. Product pages and listing cards show `priceLabel` whenever it is set (in the browser runtime and when the server fills the page), so the visitor still reads the original text. A contact plan has no purchasable price: it cannot be put in the cart, and the shop's own product page keeps asking the visitor to get in touch.
 
 ## Startup migration
 

@@ -6,6 +6,7 @@
 import { formatMoney } from './money.js';
 import { formatLocal } from './bookings.js';
 import { productVariants, variantLabel, variantPricing, variantStockQty } from './product.js';
+import { descriptionHtml } from '../catalog.js';
 
 /** HTML-escape a value. */
 export function esc(value) {
@@ -68,7 +69,7 @@ export function productPage({ product, settings, providers, siteName, cartCount,
   const chosen = variants.find((v) => v.id === variantId) || variants[0];
   const head = jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : '';
   let buy;
-  if (product.contactInsteadOfPrice || typeof product.price === 'string') {
+  if (product.contactInsteadOfPrice || typeof product.price === 'string' || (product.plan && product.plan.ctaMode !== 'buy')) {
     buy = '<p class="muted">Ta kontakt for å bestille dette produktet.</p>';
   } else if (!providers.length && !(product.kind === 'booking' && settings.bookings.payMode !== 'prepay')) {
     buy = '<p class="muted">Nettbestilling er ikke satt opp ennå. Ta kontakt for å bestille.</p>';
@@ -125,7 +126,7 @@ ${reviews.map((r) => `<div class="review"><span class="stars">${'★'.repeat(r.r
 ${product.kind === 'giftcard' ? '' : priceBlock(product, chosen, currency, now)}
 ${product.kind === 'subscription' && product.subscription.trialDays ? `<p class="muted">${product.subscription.trialDays} dager gratis prøveperiode. Kan sies opp når som helst.</p>` : product.kind === 'subscription' ? '<p class="muted">Fornyes automatisk. Kan sies opp når som helst.</p>' : ''}
 ${buy}
-${product.description ? `<p>${esc(product.description)}</p>` : ''}
+${product.description ? (/<\/?[a-zA-Z!]/.test(product.description) ? descriptionHtml(product.description) : `<p>${esc(product.description)}</p>`) : ''}
 ${product.included?.length ? `<ul>${product.included.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}
 ${product.allergens ? `<p class="muted small">Allergener: ${esc(product.allergens)}</p>` : ''}
 <p class="muted small">Alle priser inkluderer merverdiavgift.</p></div></div></div>${reviewHtml}`;

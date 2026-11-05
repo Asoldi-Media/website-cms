@@ -12,11 +12,12 @@ import { migration } from '../server/migrations/2.3.0-products.js';
 import { MIGRATIONS, readMigrationsLedger, runBootMigrations } from '../server/migrations.js';
 import { writeJsonAtomic } from '../server/atomic-write.js';
 import { createStore } from '../server/store.js';
-import { fillProduct, makeContext } from '../server/ssr-fill.js';
+import { fillPage, fillProduct, makeContext } from '../server/ssr-fill.js';
 import { normalizeSiteSeed } from '../server/site-seed.js';
 import { contentRuntimeScript } from '../server/content-runtime.js';
 import { isBuyable } from '../server/shop/product.js';
 import { priceCart } from '../server/shop/pricing.js';
+import { bootCms } from './_cms-boot.js';
 
 const quiet = { error() {}, warn() {}, log() {} };
 const fixture = (name) => readFileSync(fileURLToPath(new URL(`./fixtures/products/${name}`, import.meta.url)), 'utf8');
@@ -179,6 +180,58 @@ test('a migrated tier with a display price cannot be bought and has no variant p
       settings: { currency: 'nok', country: 'NO', checkout: { maxQuantity: 10 }, tax: { pricesIncludeTax: true, classes: {} }, shipping: { zones: [] } },
     });
     assert.ok(priced.errors.some((error) => error.message.includes(product.name)));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('listing cards show the same name and price text after the migration, in the browser and on the server', async () => {
+  const legacy = JSON.parse(fixture('legacy-public.json')).salon;
+  const categories = JSON.parse(fixture('salon.categories.json'));
+  const root = place('salon');
+  try {
+    migration.run(ctxFor(root));
+    const migrated = createStore(root).getAllProducts().map((product) => publicProduct(product));
+    const html = '<html><body data-asoldi-page-kind="product-index"><div data-cms-listing="limit=50"><div data-cms-slot="listing.item"><b data-cms-slot="listing.item.name">x</b><span data-cms-slot="listing.item.price">x</span></div></div></body></html>';
+    const cards = (document) => [...document.querySelectorAll('[data-cms-slot="listing.item"]')].map((el) => {
+      const price = el.querySelector('[data-cms-slot="listing.item.price"]');
+      return `${el.querySelector('[data-cms-slot="listing.item.name"]').textContent.trim()} | ${price.textContent.trim()} | ${price.hasAttribute('hidden') ? 'hidden' : 'shown'}`;
+    });
+    for (const config of [null, { contract: 2, locale: 'nb-NO', currency: 'NOK' }]) {
+      const before = cards(await run({ html, path: '/products', config, catalog: { products: legacy, categories } }));
+      const after = cards(await run({ html, path: '/products', config, catalog: { products: migrated, categories } }));
+      assert.equal(before.length, legacy.length);
+      assert.ok(before.some((line) => line.includes('1499,-/mnd')), before.join('\n'));
+      assert.deepEqual(after, before);
+    }
+    const ctx = makeContext(normalizeSiteSeed({ version: 2, site: { language: 'nb', locale: 'nb-NO', currency: 'NOK' } }), { cart: { count: 0, total: null } });
+    const server = (products) => cards(parseHTML(fillPage(html, { kind: 'product-index', products, categories, ctx }).html).document);
+    assert.ok(server(legacy).some((line) => line.includes('1499,-/mnd')));
+    assert.deepEqual(server(migrated), server(legacy));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the shop product page still asks the visitor to get in touch for a migrated tier', async () => {
+  const root = place('salon');
+  const id = JSON.parse(fixture('salon.products.json')).find((row) => row.price === '1499,-/mnd').id;
+  const page = async () => {
+    const cms = await bootCms({ dataPath: root, adminSecret: 'test-secret', siteKey: 'tier-page' });
+    try {
+      const res = await fetch(`${cms.base}/shop/product/${encodeURIComponent(id)}`);
+      assert.equal(res.status, 200);
+      return res.text();
+    } finally {
+      await cms.close();
+    }
+  };
+  try {
+    assert.match(await page(), /Ta kontakt for å bestille dette produktet\./);
+    migration.run(ctxFor(root));
+    const after = await page();
+    assert.match(after, /Ta kontakt for å bestille dette produktet\./);
+    assert.equal(after.includes('name="quantity"'), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
