@@ -8,7 +8,7 @@
  *  - htmlToText(html) makes the plain text part.
  *  - rewriteLinks(html, rewrite) points absolute links at a tracking route when a rewriter is given.
  *  - renderEmail(template, { values, identity, kind, ... }) -> { subject, html, text, check }.
- *  - checkEmail(html, { kind, identity, subject, text, imageHosts, hubFooter }) -> { ok, errors, warnings }.
+ *  - checkEmail(html, { kind, identity, design, subject, text, imageHosts, hubFooter }) -> { ok, errors, warnings }.
  *    Errors block a save and a send; the codes are listed in CHECK_CODES.
  */
 import { createRequire } from 'module';
@@ -120,13 +120,31 @@ function isAbsolute(url) {
     return /^https?:\/\/[^\s]+$/i.test(v) || /^\{\{\s*[A-Za-z][A-Za-z0-9_]*\s*\}\}/.test(v) || /^mailto:/i.test(v) || /^tel:/i.test(v);
 }
 
-/** True when the source names the seller: legal name, org number or personal name, and address (as text or merge field). */
-function senderBlockPresent(source, identity) {
-    const has = (field, value) => new RegExp(`\\{\\{\\s*${field}\\s*\\}\\}`).test(source)
-        || Boolean(value && (source.includes(String(value)) || source.includes(escapeHtml(String(value)))));
+/** The visible text of the source with entities decoded, so "&amp;" and "&#38;" both read as "&". */
+function decodedText(html) {
+    let out = '';
+    const p = new (parser().Parser)({ ontext(text) { out += text; } }, { decodeEntities: true });
+    p.write(String(html ?? ''));
+    p.end();
+    return out.replace(/\s+/g, ' ');
+}
+
+/**
+ * True when the source names the seller: legal name, org number or personal name, and address. Each
+ * may be a merge field, the identity value, or (for the address) the design's addressOverride, as
+ * literal text in any entity form.
+ */
+function senderBlockPresent(source, identity, design = null) {
+    const text = decodedText(source);
+    const literal = (value) => {
+        const v = value ? String(value).replace(/\s+/g, ' ').trim() : '';
+        return Boolean(v && (source.includes(v) || source.includes(escapeHtml(v)) || text.includes(v)));
+    };
+    const merge = (field) => new RegExp(`\\{\\{\\s*${field}\\s*\\}\\}`).test(source);
+    const has = (field, ...values) => merge(field) || values.some(literal);
     return has('senderLegalName', identity.legalName)
         && (has('senderOrgNumber', identity.orgNumber) || has('senderPersonalName', identity.personalName))
-        && has('senderAddress', identity.address);
+        && has('senderAddress', identity.address, design?.addressOverride);
 }
 
 function identityComplete(identity) {
@@ -141,7 +159,7 @@ function identityComplete(identity) {
  * image hosts. `hubFooter: true` means the hub injects the footer, so the unsubscribe link and the
  * sender block need not be in the HTML. Returns { ok, errors: [{code, message}], warnings: [] }.
  */
-export function checkEmail(html, { kind = 'campaign', identity = null, subject = null, text = null, imageHosts = null, hubFooter = false } = {}) {
+export function checkEmail(html, { kind = 'campaign', identity = null, subject = null, text = null, imageHosts = null, hubFooter = false, design = null } = {}) {
     const errors = [];
     const warnings = [];
     const add = (code, message) => errors.push({ code, message });
@@ -184,7 +202,7 @@ export function checkEmail(html, { kind = 'campaign', identity = null, subject =
             add('unsubscribe_missing', 'Marketing email needs the unsubscribe link ({{unsubscribeUrl}}).');
         if (!identityComplete(identity))
             add('sender_identity_missing', 'Missing sender information (legal name, org number or personal name, address and email).');
-        else if (!hubFooter && !senderBlockPresent(source, identity))
+        else if (!hubFooter && !senderBlockPresent(source, identity, design))
             add('sender_block_missing', 'Marketing email must name the seller (legal name, organisation number and address) in its footer.');
     }
     if (subject !== null) {
@@ -226,6 +244,6 @@ export function renderEmail(template, { values = {}, identity = null, design = n
     html = rewriteLinks(html, linkRewriter);
     const text = htmlToText(html);
     const mailKind = kind || template.kind || 'campaign';
-    const check = checkEmail(html, { kind: mailKind, identity, subject, text, imageHosts, hubFooter });
+    const check = checkEmail(html, { kind: mailKind, identity, design, subject, text, imageHosts, hubFooter });
     return { subject, html, text, check };
 }
