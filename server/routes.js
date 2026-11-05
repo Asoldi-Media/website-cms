@@ -1682,7 +1682,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     // Only a version 2 seed with a route table: the old checkout, product and cart addresses go to the localized
     // routes (server/routes-map.js). Without one nothing is registered here and the storefront answers as before.
     // It is middleware, not a second route, so the router keeps one route per method and path; it matches as the
-    // storefront's GET routes do (GET and HEAD, any letter case, an optional trailing slash).
+    // storefront's GET routes do (GET and HEAD, an optional trailing slash), except that the redirect itself is case sensitive: a request in another letter case goes on to the old page.
     const siteRoutes = resolveRoutes(siteSeed);
     if (siteRoutes) {
         const ALIAS_PATHS = /^\/(?:checkout|cart|shop\/product\/[^/]+)\/?$/i;

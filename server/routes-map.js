@@ -157,6 +157,16 @@ export function resolveRoutes(seed, opts) {
     return routes;
 }
 
+/** A stored route may hold percent-encoded literals; requests are compared decoded. */
+function literalOf(part) {
+    try {
+        return decodeURIComponent(part);
+    }
+    catch {
+        return part;
+    }
+}
+
 function segmentsOf(pathname) {
     const cut = pathname.split(/[?#]/, 1)[0];
     return cut.split('/').filter(Boolean).map((segment) => decodeURIComponent(segment));
@@ -193,7 +203,7 @@ export function matchRoute(pathname, routes) {
             const part = parts[i];
             if (part.startsWith(':'))
                 params[part.slice(1)] = segments[i];
-            else if (part === segments[i])
+            else if (literalOf(part) === segments[i])
                 literals += 1;
             else {
                 ok = false;

@@ -217,7 +217,7 @@ function ensureToast(){
     toastEl.setAttribute('role', 'status');
     toastEl.setAttribute('aria-live', 'polite');
     toastEl.setAttribute('aria-atomic', 'true');
-    toastEl.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483000;padding:12px 16px;border-radius:var(--cms-radius, 8px);background:var(--cms-bg, #fff);color:inherit;border:1px solid rgba(0,0,0,.2);box-shadow:0 8px 24px rgba(0,0,0,.18)';
+    toastEl.style.cssText = 'display:none;position:fixed;right:16px;bottom:16px;z-index:2147483000;padding:12px 16px;border-radius:var(--cms-radius, 8px);background:var(--cms-bg, #fff);color:inherit;border:1px solid rgba(0,0,0,.2);box-shadow:0 8px 24px rgba(0,0,0,.18)';
     if (document.body) document.body.appendChild(toastEl);
   }
   return toastEl;
@@ -231,6 +231,7 @@ function showToast(message, withLink, focusLink){
   var span = document.createElement('span');
   span.textContent = message || '';
   el.appendChild(span);
+  el.style.display = 'block';
   var link = null;
   if (withLink && routes.cart){
     link = document.createElement('a');
@@ -240,11 +241,13 @@ function showToast(message, withLink, focusLink){
     link.style.cssText = 'margin-left:12px;color:inherit;text-decoration:underline';
     el.appendChild(link);
   }
-  window.setTimeout(function(){
+  var clear = function(){
     if (gen !== toastGen || !toastEl) return;
-    if (toastEl.contains(document.activeElement)) return;
+    if (toastEl.contains(document.activeElement)){ window.setTimeout(clear, 6000); return; }
     toastEl.textContent = '';
-  }, 6000);
+    toastEl.style.display = 'none';
+  };
+  window.setTimeout(clear, 6000);
   if (focusLink && link) link.focus();
 }
 function showCount(count){
@@ -280,6 +283,7 @@ function addToCart(el, keyboard){
     }
     var payload = { productId: id, quantity: quantity };
     if (variantId) payload.variantId = variantId;
+    else if (product && product.variants && product.variants.length === 1 && product.variants[0] && product.variants[0].id != null && String(product.variants[0].id) !== 'default') payload.variantId = String(product.variants[0].id);
     return window.fetch(endpoints.add, {
       method: 'POST',
       credentials: 'same-origin',
@@ -334,7 +338,7 @@ function onClick(e){
   var el = e.target && e.target.closest && e.target.closest('[data-cms-command]');
   if (!el) return;
   var command = el.getAttribute('data-cms-command') || '';
-  if (!COMMANDS[command]) return;
+  if (!Object.prototype.hasOwnProperty.call(COMMANDS, command)) return;
   if (String(el.tagName).toUpperCase() === 'FORM') return;
   announce(el, command);
   e.stopImmediatePropagation();

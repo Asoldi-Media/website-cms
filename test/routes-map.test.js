@@ -633,3 +633,15 @@ test('the version 2 aliases are middleware: one route per method and path, and O
     assert.equal(post.headers.get('location') === '/handlekurv', false);
   });
 });
+
+test('a route stored percent-encoded matches its own path in both spellings', () => {
+  const built = computeSiteRoutes({
+    language: 'nb',
+    pages: [{ kind: 'product-index', route: '/v%C3%A5re-produkter' }, { kind: 'product-page', route: '/v%C3%A5re-produkter/kopp' }],
+  });
+  for (const request of ['/v%C3%A5re-produkter', '/våre-produkter']) {
+    assert.equal(matchRoute(request, built.routes).key, 'productIndex', request);
+  }
+  assert.equal(matchRoute('/v%C3%A5re-produkter/kopp', built.routes).key, 'product');
+  assert.equal(matchRoute('/x', { productIndex: '/a%ZZ' }), null);
+});

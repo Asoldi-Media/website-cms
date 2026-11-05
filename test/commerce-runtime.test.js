@@ -301,6 +301,37 @@ describe('commerce runtime in the browser', { concurrency: false }, () => {
     }
   });
 
+  test('cart.add sends the only variant of a product whose variant is not called default', async () => {
+    const page = openPage('<button id="add" data-cms-command="cart.add" data-cms-product="hat">Add</button>', {
+      fetchImpl(url) {
+        if (String(url).includes('/catalog'))
+          return Promise.resolve(jsonResponse(200, catalogOf([{ id: 'hat', variants: [{ id: 'only' }], kind: 'physical', buyable: true }])));
+        return Promise.resolve(jsonResponse(200, { count: 1 }));
+      },
+    });
+    try {
+      page.fire(page.document.getElementById('add'), 'click', { detail: 1, button: 0 });
+      await flush();
+      const post = page.calls.find((call) => call.url === '/api/cms/cart/add');
+      assert.deepEqual(JSON.parse(post.opts.body), { productId: 'hat', quantity: 1, variantId: 'only' });
+    }
+    finally {
+      page.close();
+    }
+  });
+
+  test('a data-cms-command that names an inherited property is not a command', async () => {
+    const page = openPage('<a id="x" data-cms-command="toString" href="#x">x</a>');
+    try {
+      const e = page.fire(page.document.getElementById('x'), 'click', { detail: 1, button: 0 });
+      assert.equal(e.defaultPrevented, false);
+      assert.equal(page.calls.length, 0);
+    }
+    finally {
+      page.close();
+    }
+  });
+
   test('cart.add posts JSON for one variant and updates the cart count', async () => {
     const page = openPage('<span id="count" data-cms-slot="cart.count" hidden>0</span><a id="asoldi-cart-fab" href="/api/cms/cart"><span>0</span></a><button id="add" data-cms-command="cart.add" data-cms-product="p1">Add</button>', {
       fetchImpl(url) {
@@ -523,9 +554,11 @@ describe('commerce runtime in the browser', { concurrency: false }, () => {
       await flush();
       const toast = page.document.getElementById('cms-toast');
       assert.match(toast.textContent, /Lagt i handlekurven/);
+      assert.equal(toast.style.display, 'block');
       assert.deepEqual(timers.map((timer) => timer.ms), [6000]);
       timers[0].fn();
       assert.equal(toast.textContent, '');
+      assert.equal(toast.style.display, 'none', 'an emptied toast takes no room on the page');
       assert.equal(page.document.getElementById('cms-toast'), toast, 'the live region stays in the page');
     }
     finally {
