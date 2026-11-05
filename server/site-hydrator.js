@@ -1,6 +1,7 @@
 /** Apply published asoldi patches. Nodes with data-cms-slot are left alone. */
 import { normalizePatch, normalizePatchList } from './site-edits.js';
 import { cmsConfigTag } from './content-runtime.js';
+import { COMMERCE_RUNTIME_TAG, wantsCommerceRuntime } from './commerce-runtime.js';
 export const TEXT_ATTR = 'data-asoldi-text';
 export const MEDIA_ATTR = 'data-asoldi-media';
 export const SECTION_ATTR = 'data-asoldi-section';
@@ -513,7 +514,7 @@ export function injectOnce(html, marker, tag) {
     return `${source}${tag}`;
 }
 /** Insert forms, hydrator, content, and editor scripts in contract order. */
-export function injectSiteRuntimes(html, { editor = false, analytics = false, injectAnalytics, cmsConfig = null } = {}) {
+export function injectSiteRuntimes(html, { editor = false, analytics = false, injectAnalytics, cmsConfig = null, seed = null } = {}) {
     let out = String(html || '');
     if (editor) {
         out = injectOnce(out, 'site-editor-runtime.js', '<script src="/api/cms/site-editor-runtime.js?v=6"></script>');
@@ -523,6 +524,7 @@ export function injectSiteRuntimes(html, { editor = false, analytics = false, in
         out = injectOnce(out, 'site-hydrator.js', '<script src="/api/cms/site-hydrator.js?v=5"></script>');
         out = injectOnce(out, 'content-runtime.js', '<script src="/api/cms/content-runtime.js?v=6" defer></script>');
     }
+    if (wantsCommerceRuntime(out, { editor, seed })) out = injectOnce(out, 'commerce-runtime.js', COMMERCE_RUNTIME_TAG);
     if (analytics && typeof injectAnalytics === 'function')
         out = injectAnalytics(out);
     return out;

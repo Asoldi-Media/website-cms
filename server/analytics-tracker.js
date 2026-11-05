@@ -191,9 +191,7 @@ send([ev('pageview')]);
 var last=Date.now();
 setInterval(function(){ if (document.visibilityState==='hidden') return; send([ev('ping',{ ms: Date.now()-last })]); last=Date.now(); }, 15000);
 document.addEventListener('visibilitychange', function(){ if (document.visibilityState==='hidden') send([ev('leave',{ ms: Date.now()-last })]); });
-document.addEventListener('click', function(e){
-  var el = e.target && e.target.closest && e.target.closest('a,button,[role=button]');
-  if (!el) return;
+function track(el, command){
   var href = (el.getAttribute && el.getAttribute('href')) || '';
   var label = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
   if (ctaPath && href) {
@@ -205,9 +203,18 @@ document.addEventListener('click', function(e){
     } catch (err) {}
   }
   var hrefLow = href.toLowerCase();
-  if (/legg i (handle)?kurv|add to cart|kjøp nå|buy now/.test(label) || (/cart|handlekurv/.test(hrefLow) && !/checkout|kasse/.test(hrefLow))) {
+  if (command === 'cart.add' || /legg i (handle)?kurv|add to cart|kjøp nå|buy now/.test(label) || (/cart|handlekurv/.test(hrefLow) && !/checkout|kasse/.test(hrefLow))) {
     send([ev('add_to_cart')]);
   }
+}
+document.addEventListener('click', function(e){
+  var el = e.target && e.target.closest && e.target.closest('a,button,[role=button]');
+  if (!el) return;
+  track(el, '');
+}, true);
+document.addEventListener('cms:command', function(e){
+  var el = e.target; if (!el || !el.getAttribute) return;
+  track(el, (e.detail && e.detail.command) || '');
 }, true);
 })();`;
 }

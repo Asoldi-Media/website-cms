@@ -39,6 +39,8 @@ import { createSiteEditsStore } from './site-edits.js';
 import { siteHydratorScript } from './site-hydrator.js';
 import { siteEditorRuntimeScript } from './site-editor-runtime.js';
 import { contentRuntimeScript } from './content-runtime.js';
+import { commerceRoutes, commerceRuntimeScript } from './commerce-runtime.js';
+import { aliasRedirect, resolveRoutes } from './routes-map.js';
 import { extractSlotMapFromHtml } from './slot-map.js';
 import { contentCoverage, resolvePublicHtml } from './html-tracker.js';
 import { cmsCapabilities } from './capabilities.js';
@@ -1369,6 +1371,12 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.setHeader('Cache-Control', 'public, max-age=300');
         res.send(contentRuntimeScript());
     });
+    const commerceRuntimeSource = commerceRuntimeScript({ routes: commerceRoutes(siteSeed), language: siteSeed.site.language });
+    router.get('/commerce-runtime.js', (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.send(commerceRuntimeSource);
+    });
     router.get('/site-editor-runtime.js', (_req, res) => {
         res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
@@ -1776,6 +1784,23 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         return wantsJson(req) ? res.status(409).json({ code: `shop-${mode}`, mode, message }) : res.status(409).type('html').send(`<!doctype html><meta charset="utf-8"><title>${message}</title><p>${message}</p>`);
     });
     mountPayments(router, shop, { adminAuth, ownerAuth: allow(), siteOrigin });
+    // Only a version 2 seed with a route table: the old checkout, product and cart addresses go to the localized
+    // routes (server/routes-map.js). Without one nothing is registered here and the storefront answers as before.
+    // It is middleware, not a second route, so the router keeps one route per method and path; it matches as the
+    // storefront's GET routes do (GET and HEAD, an optional trailing slash), except that the redirect itself is case sensitive: a request in another letter case goes on to the old page.
+    const siteRoutes = resolveRoutes(siteSeed);
+    if (siteRoutes) {
+        const ALIAS_PATHS = /^\/(?:checkout|cart|shop\/product\/[^/]+)\/?$/i;
+        router.use((req, res, next) => {
+            if ((req.method !== 'GET' && req.method !== 'HEAD') || !ALIAS_PATHS.test(req.path))
+                return next();
+            const url = new URL(req.originalUrl, 'http://site.invalid');
+            const hit = aliasRedirect({ pathname: url.pathname, search: url.search }, siteRoutes);
+            if (hit)
+                return res.redirect(hit.status, hit.location);
+            return next();
+        });
+    }
     mountStorefront(router, shop, { siteOrigin, emailState });
     mountAccount(router, shop, shopOps, { siteOrigin, privateDir });
     mountShopAdmin(router, shop, shopOps, {
