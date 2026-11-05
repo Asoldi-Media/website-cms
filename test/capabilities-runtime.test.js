@@ -31,14 +31,19 @@ test('the scanners find slot and attribute names', () => {
 });
 
 test('slot names in the runtimes are live slots', () => {
-  const live = new Set(cmsCapabilities().slots);
+  const caps = cmsCapabilities();
+  const live = new Set(caps.slots);
+  const commands = new Set(caps.commands);
   const scanned = SLOT_RUNTIMES.filter((name) => source(name) !== null);
   assert.ok(scanned.includes('content-runtime.js'));
   const missing = [];
   for (const name of scanned) {
-    for (const slot of slotNamesIn(source(name))) if (!live.has(slot)) missing.push(`${name}: ${slot}`);
+    for (const slot of slotNamesIn(source(name))) if (!live.has(slot) && !commands.has(slot)) missing.push(`${name}: ${slot}`);
   }
   assert.deepEqual(missing, []);
+  const sample = slotNamesIn("'cart.bogus' 'cart.add'");
+  assert.deepEqual(sample.filter((slot) => !live.has(slot) && !commands.has(slot)), ['cart.bogus']);
+  assert.ok(commands.has('cart.add') && sample.includes('cart.add'));
 });
 
 test('data-cms attributes in the runtimes are in CMS_ATTRIBUTES', () => {
