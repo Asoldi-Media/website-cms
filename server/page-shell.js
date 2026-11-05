@@ -41,6 +41,7 @@ export const ROBOTS_BY_KIND = Object.freeze({
   utility: 'noindex,follow',
 });
 
+/** The robots value a page of this kind gets unless the SEO settings say otherwise. */
 export function defaultRobotsForKind(kind) {
   return ROBOTS_BY_KIND[String(kind || '')] || 'index,follow';
 }

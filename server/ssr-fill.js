@@ -73,22 +73,26 @@ function fillRoute(pattern, values, fallback) {
   return route.replace(/:([A-Za-z]+)/g, (_m, name) => encodeURIComponent(String(values[name] ?? values.id ?? values.slug ?? '')));
 }
 
+/** Link to a product page, from the seed routes. */
 export function productHref(ctx, product) {
   const id = compact(product?.id);
   return fillRoute(ctx.routes.product, { id, slug: id }, `/products/${encodeURIComponent(id)}`);
 }
 
+/** Link to a post page, from the seed routes. */
 export function postHref(ctx, post) {
   const slug = compact(post?.slug || post?.id);
   return fillRoute(ctx.routes.blogPost, { id: slug, slug }, `/blog/${encodeURIComponent(slug)}`);
 }
 
+/** Link to a category listing, from the seed routes. */
 export function categoryHref(ctx, category) {
   const id = compact(category?.id);
   if (ctx.routes.productCategory) return fillRoute(ctx.routes.productCategory, { id, slug: id }, '');
   return `${ctx.routes.productIndex || '/products'}?category=${encodeURIComponent(id)}`;
 }
 
+/** Link to the cart, from the seed routes. */
 export function cartHref(ctx) {
   return ctx.routes.cart || '/api/cms/cart';
 }
@@ -285,6 +289,7 @@ function coverUrl(post) {
   return '';
 }
 
+/** The written excerpt of a post, else the start of its first text block. */
 export function postExcerpt(post) {
   const clip = (text) => (text.length > 160 ? `${text.slice(0, 159)}…` : text);
   if (compact(post?.excerpt)) return clip(compact(post.excerpt));

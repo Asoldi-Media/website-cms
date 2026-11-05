@@ -84,7 +84,8 @@ export function indexHtml(html) {
 /** Parsed page: element list plus lookups. */
 export class HtmlIndex {
   /**
-   * @param {string} html
+   * Wrap an element list in document order.
+   * @param {string} html the parsed text
    * @param {object[]} elements
    */
   constructor(html, elements) {
@@ -259,7 +260,10 @@ function escapeAttrValue(value) {
 
 /** Collects edits against one page and applies them in a single pass. */
 export class Splicer {
-  /** @param {HtmlIndex} index */
+  /**
+   * Start an empty edit list for a page.
+   * @param {HtmlIndex} index
+   */
   constructor(index) {
     this.index = index;
     this.html = index.html;
@@ -456,10 +460,12 @@ export function compileHtml(html, cache = shared) {
   return index;
 }
 
+/** Entry count, bytes and hit counts of a cache. */
 export function compileCacheStats(cache = shared) {
   return cache.stats();
 }
 
+/** Empty a cache. */
 export function clearCompileCache(cache = shared) {
   cache.clear();
 }

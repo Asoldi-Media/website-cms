@@ -50,6 +50,7 @@ export function cmsRuntimeConfig(seed, { ssr = false } = {}) {
     };
 }
 
+/** The browser script served at /api/cms/content-runtime.js. */
 export function contentRuntimeScript() {
     return `(function(){
 if (window.__cmsContentRuntime) return; window.__cmsContentRuntime = true;
