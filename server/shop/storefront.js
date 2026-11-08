@@ -7,6 +7,7 @@ import { lineKey } from './pricing.js';
 import { normalizeCode } from './discounts.js';
 import { normalizeGiftcardCode } from './giftcards.js';
 import { productJsonLd } from './product.js';
+import { isPublicProduct } from '../catalog.js';
 import { sellerBlock } from './documents.js';
 import { cartPage, productPage, resultPage } from './pages.js';
 import { clientIp as requestAddress } from '../login-limiter.js';
@@ -92,10 +93,15 @@ export function mountStorefront(router, shop, { siteOrigin }) {
     return res.redirect(303, '/api/cms/cart');
   }
 
+  function visibleProduct(id) {
+    const product = store.getProductById(clean(id, 80));
+    return product && isPublicProduct(product) ? product : null;
+  }
+
   async function renderProduct(req, res, productId, { status = 200, error = '' } = {}) {
     shop.rememberOrigin(siteOrigin(req));
     const settings = db.getSettings();
-    const product = store.getProductById(clean(productId, 80));
+    const product = visibleProduct(productId);
     const date = /^\d{4}-\d{2}-\d{2}$/.test(clean(req.query.date)) ? clean(req.query.date) : '';
     const slots = product?.kind === 'booking' && date ? shop.bookings.slotsFor(product, date) : null;
     const reviews = product ? db.list('reviews').filter((r) => r.productId === product.id && r.status === 'approved').slice(-50).reverse() : [];
@@ -123,7 +129,7 @@ export function mountStorefront(router, shop, { siteOrigin }) {
   router.get('/checkout', (req, res) => renderProduct(req, res, req.query.product));
 
   router.get('/shop/slots', (req, res) => {
-    const product = store.getProductById(clean(req.query.product, 80));
+    const product = visibleProduct(req.query.product);
     if (!product || product.kind !== 'booking') return res.status(404).json({ message: 'Fant ikke tjenesten.' });
     res.json({ date: clean(req.query.date, 10), slots: shop.bookings.slotsFor(product, clean(req.query.date, 10)) });
   });
@@ -131,7 +137,7 @@ export function mountStorefront(router, shop, { siteOrigin }) {
   router.post('/cart/add', form, async (req, res) => {
     const body = req.body || {};
     const productId = clean(body.productId || body.product, 80);
-    const product = store.getProductById(productId);
+    const product = visibleProduct(productId);
     if (!product) return isJson(req) ? res.status(404).json({ message: 'Fant ikke produktet.' }) : renderProduct(req, res, productId, { status: 404 });
     const item = {
       productId,
