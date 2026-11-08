@@ -1,7 +1,7 @@
 /**
  * Accessible names and keyboard reach for panels that were moved into the shell unchanged.
  * Works on whatever the panel renders, by structure only: a form control without a name gets one from
- * its placeholder, title, the text next to it or the option it shows; an iframe without a title gets
+ * its placeholder, title, or the text next to it; an iframe without a title gets
  * one; a scrolling region with nothing focusable inside becomes focusable. Anything already named is
  * left alone, so a rebuilt panel is not touched.
  */
@@ -23,9 +23,11 @@ function plainText(el) {
 
 /** True when the control already has a name the browser can use. */
 export function hasName(el) {
-  if (clean(el.getAttribute('aria-label')) || clean(el.getAttribute('aria-labelledby'))) return true;
-  if (clean(el.getAttribute('title'))) return true;
+  if (clean(el.getAttribute('aria-label'))) return true;
   const doc = el.ownerDocument;
+  const ids = clean(el.getAttribute('aria-labelledby')).split(' ').filter(Boolean);
+  if (ids.some((x) => clean(doc?.getElementById?.(x)?.textContent))) return true;
+  if (clean(el.getAttribute('title'))) return true;
   const id = el.getAttribute('id');
   if (id && doc && [...doc.querySelectorAll('label[for]')].some((l) => l.getAttribute('for') === id && clean(l.textContent))) return true;
   let up = el.parentNode;
@@ -37,8 +39,7 @@ export function hasName(el) {
 }
 
 /**
- * A name for a control with none: placeholder, the text of its wrapper or the element before it, the shown
- * option of a select, then the fallback for its kind. `fallbacks` is `{ search, date, field }`.
+ * A name for a control with none: placeholder, the text of its wrapper or the element before it, then the fallback for its kind. `fallbacks` is `{ search, date, field }`.
  */
 export function nameFor(el, fallbacks = {}) {
   const placeholder = clean(el.getAttribute('placeholder'));
@@ -49,13 +50,7 @@ export function nameFor(el, fallbacks = {}) {
   const before = el.previousElementSibling;
   const beforeText = before && !before.matches?.(CONTROLS) ? clean(before.textContent) : '';
   if (beforeText && beforeText.length <= 48) return beforeText;
-  const tag = el.tagName;
   const type = String(el.getAttribute('type') || '').toLowerCase();
-  if (tag === 'SELECT') {
-    const shown = [...(el.options || [])].find((o) => o.selected) || el.options?.[0];
-    const text = clean(shown?.textContent);
-    if (text) return text;
-  }
   if (type === 'search') return fallbacks.search || 'Search';
   if (type === 'date' || type === 'datetime-local' || type === 'time' || type === 'month') return fallbacks.date || 'Date';
   const name = clean(el.getAttribute('name'));

@@ -3,8 +3,10 @@
  * their own h1 pass ownTitle; the site editor passes bleed. The cms-legacy class shows the panel's
  * old dark utilities on the light canvas (legacy-panel.css) until the panel is rebuilt on client/ui.
  */
+import { useEffect } from 'react';
 import { Page } from '../../ui/Layout.jsx';
 import './legacy-panel.css';
+import { acquireLegacyWatch } from './legacy-watch.js';
 
 /**
  * LegacyPanel: Page around an unchanged panel.
@@ -14,6 +16,7 @@ import './legacy-panel.css';
  * @param {boolean} [props.bleed] full width, no padding
  */
 export function LegacyPanel({ title, ownTitle = false, bleed = false, children }) {
+  useEffect(() => acquireLegacyWatch(), []);
   return (
     <Page title={ownTitle || bleed ? undefined : title} bleed={bleed} className="cms-legacy">
       {children}

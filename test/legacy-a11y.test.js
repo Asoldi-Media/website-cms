@@ -5,7 +5,7 @@ import { focusScrollRegions, nameControls, titleFrames, repairLegacy } from '../
 
 const root = (html) => parseHTML(`<!doctype html><html><body><div id="r">${html}</div></body></html>`).document.getElementById('r');
 
-test('an unnamed control gets a name from its placeholder, its wrapper text or the option it shows', () => {
+test('an unnamed control gets a name from its placeholder, or its wrapper text', () => {
   const r = root(`
     <input id="a" placeholder="Search pages">
     <label>Dato <input id="b" type="date"></label>
@@ -18,11 +18,12 @@ test('an unnamed control gets a name from its placeholder, its wrapper text or t
   assert.equal(label('b'), null);
   assert.equal(label('c'), 'Status');
   assert.equal(label('d'), 'Dato');
-  assert.equal(label('e'), 'Sendt');
+  // a select is not named after the option it shows: that name would go stale when the value changes
+  assert.equal(label('e'), 'Field');
 });
 
 test('a control that already has a name is left alone, and hidden inputs and buttons are skipped', () => {
-  const r = root(`<label for="x">Navn</label><input id="x"><input title="Tittel"><input aria-label="Satt"><input type="hidden"><input type="submit"><textarea aria-labelledby="x"></textarea>`);
+  const r = root(`<label for="x" id="lx">Navn</label><input id="x"><input title="Tittel"><input aria-label="Satt"><input type="hidden"><input type="submit"><textarea aria-labelledby="lx"></textarea>`);
   assert.equal(nameControls(r), 0);
   assert.equal(r.querySelector('input[type=hidden]').getAttribute('aria-label'), null);
 });
@@ -55,4 +56,11 @@ test('repairLegacy runs all three repairs and is stable on a second run', () => 
   const opts = { frameTitle: 'Ramme', scrolls: (el) => el.classList?.contains('wrap') };
   assert.equal(repairLegacy(r, opts), 3);
   assert.equal(repairLegacy(r, opts), 0);
+});
+
+test('aria-labelledby counts as a name only when it points to an element with text', () => {
+  const r = root('<span id="t">Navn</span><input id="a" aria-labelledby="t"><input id="b" aria-labelledby="missing">');
+  assert.equal(nameControls(r), 1);
+  assert.equal(r.querySelector('#a').getAttribute('aria-label'), null);
+  assert.equal(r.querySelector('#b').getAttribute('aria-label'), 'Field');
 });

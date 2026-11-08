@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { importJsx } from './_jsx.js';
 import { GROUPS, ROUTES } from '../client/app/routes.js';
@@ -43,6 +43,15 @@ test('the shell has no static import of a panel, so panels stay out of the first
     const source = readFileSync(new URL(`../client/${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(source, /^import [^;]*from ['"][./]*panels\//m, `${file} imports a panel statically`);
   }
+});
+
+test('the legacy repair is started by LegacyPanel, not by the shell entry, and no file under app/ imports it', () => {
+  const read = (file) => readFileSync(new URL(`../client/${file}`, import.meta.url), 'utf8');
+  assert.ok(read('panels/shared/LegacyPanel.jsx').includes("from './legacy-watch.js'"));
+  for (const file of ['admin-main.jsx', 'ClientCMS.jsx', 'app/Shell.jsx', 'app/AdminApp.jsx', 'app/router.js']) {
+    assert.doesNotMatch(read(file), /legacy-(watch|a11y)/, `${file} pulls the legacy repair into the first load`);
+  }
+  assert.equal(existsSync(new URL('../client/app/legacy-watch.js', import.meta.url)), false);
 });
 
 test('the router is at most 80 lines and depends only on React and the leave guard', () => {
