@@ -8,6 +8,11 @@ import { Page } from '../../ui/Layout.jsx';
 import './legacy-panel.css';
 import { acquireLegacyWatch } from './legacy-watch.js';
 
+/** Call in every component that renders an element with the cms-legacy class: the repair runs while it is mounted. */
+export function useLegacyRepair() {
+  useEffect(() => acquireLegacyWatch(), []);
+}
+
 /**
  * LegacyPanel: Page around an unchanged panel.
  * @param {object} props
@@ -16,7 +21,7 @@ import { acquireLegacyWatch } from './legacy-watch.js';
  * @param {boolean} [props.bleed] full width, no padding
  */
 export function LegacyPanel({ title, ownTitle = false, bleed = false, children }) {
-  useEffect(() => acquireLegacyWatch(), []);
+  useLegacyRepair();
   return (
     <Page title={ownTitle || bleed ? undefined : title} bleed={bleed} className="cms-legacy">
       {children}

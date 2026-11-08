@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { importJsx } from './_jsx.js';
 import { GROUPS, ROUTES } from '../client/app/routes.js';
@@ -50,6 +50,12 @@ test('the legacy repair is started by LegacyPanel, not by the shell entry, and n
   assert.ok(read('panels/shared/LegacyPanel.jsx').includes("from './legacy-watch.js'"));
   for (const file of ['admin-main.jsx', 'ClientCMS.jsx', 'app/Shell.jsx', 'app/AdminApp.jsx', 'app/router.js']) {
     assert.doesNotMatch(read(file), /legacy-(watch|a11y)/, `${file} pulls the legacy repair into the first load`);
+  }
+  // every component that renders the cms-legacy class starts the repair itself
+  for (const file of readdirSync(new URL('../client/panels/', import.meta.url), { recursive: true })) {
+    if (!file.endsWith('.jsx') || file.endsWith('LegacyPanel.jsx')) continue;
+    const source = read(`panels/${file.split(String.fromCharCode(92)).join("/")}`);
+    if (/className=["'`][^"'`]*cms-legacy/.test(source)) assert.ok(source.includes("useLegacyRepair()"), `${file} renders cms-legacy without starting the repair`);
   }
   assert.equal(existsSync(new URL('../client/app/legacy-watch.js', import.meta.url)), false);
 });
