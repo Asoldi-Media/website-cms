@@ -13,6 +13,7 @@ import { parseCookies } from './cart.js';
 import { createRateLimiter, clientIp } from './storefront.js';
 import { esc, layout, messagePage } from './pages.js';
 import { formatMoney } from './money.js';
+import { isPublicProduct } from '../catalog.js';
 import { formatLocal, bookingIcs } from './bookings.js';
 import { balanceOf } from './giftcards.js';
 import { sellerBlock } from './documents.js';
@@ -219,7 +220,8 @@ ${order.fulfillment.shipments.map((sh) => `<p>Sendt ${esc(new Date(sh.at).toLoca
 
   router.post('/reviews', form, async (req, res) => {
     const b = req.body || {};
-    const product = store.getProductById(clean(b.productId || b.product, 80));
+    const found = store.getProductById(clean(b.productId || b.product, 80));
+    const product = found && isPublicProduct(found) ? found : null;
     const back = product ? `/api/cms/shop/product/${encodeURIComponent(product.id)}` : '/';
     const json = clean(req.get('content-type')).includes('application/json');
     const reply = async (status, title, text) => (json ? res.status(status).json({ ok: status < 300, message: text }) : res.status(status).type('html').send(await page({ title, text, ok: status < 300, html: `<p><a href="${esc(back)}">← Tilbake til produktet</a></p>` })));

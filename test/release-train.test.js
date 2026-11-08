@@ -137,7 +137,7 @@ test('2.3.0 needs the migration that keeps new email off on existing sites', () 
 });
 
 test('release notes list migrations, feature changes and canary evidence', () => {
-  assert.deepEqual(trainMigrations('2.3.0').map((m) => m.id), ['2.3.0-remove-stale-temp-files', '2.3.0-features-client-toggles', '2.3.0-settings-owner-edits', '2.3.0-orders-manual-numbers']);
+  assert.deepEqual(trainMigrations('2.3.0').map((m) => m.id), ['2.3.0-remove-stale-temp-files', '2.3.0-features-client-toggles', '2.3.0-settings-owner-edits', '2.3.0-orders-manual-numbers', '2.3.0-products-v2']);
   const notes = releaseNotes({ version: '2.3.0', diff: registryDiff(null, TREE), canary: evaluateCanary([{ site_key: 'canary-site', packageVersion: '2.3.0', receivedAt: '2026-11-10T11:59:00Z', migrations: { failed: [] } }], { version: '2.3.0', now: NOW }) });
   assert.match(notes, /^## Client CMS 2\.3\.0 \(Platform\)/);
   assert.match(notes, /`2\.3\.0-remove-stale-temp-files`: Remove temp files/);
@@ -153,7 +153,7 @@ test('CLI: check reports the train state; canary exits non-zero on a failing sit
   assert.match(check.stdout, /TODO package\.json is 2\.3\.0/);
   assert.match(check.stdout, /ok {3}feature registry is append-only since v2\.2\.0/);
   assert.match(check.stdout, /TODO hub registry sync ships first/);
-  assert.match(check.stdout, /4 migration\(s\) ship in 2\.3\.0 - 2\.3\.0-remove-stale-temp-files, 2\.3\.0-features-client-toggles, 2\.3\.0-settings-owner-edits, 2\.3\.0-orders-manual-numbers/);
+  assert.match(check.stdout, /5 migration\(s\) ship in 2\.3\.0 - 2\.3\.0-remove-stale-temp-files, 2\.3\.0-features-client-toggles, 2\.3\.0-settings-owner-edits, 2\.3\.0-orders-manual-numbers, 2\.3\.0-products-v2/);
   assert.match(check.stdout, /ok {3}required data migrations of 2\.3\.0 are registered/);
   const dir = mkdtempSync(path.join(tmpdir(), 'cms-canary-'));
   try {

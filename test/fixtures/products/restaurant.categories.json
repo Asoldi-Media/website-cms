@@ -1,0 +1,30 @@
+[
+  {
+    "id": "c_forretter",
+    "name": "Forretter",
+    "sortOrder": 0,
+    "createdAt": "2026-03-01T09:00:00.000Z",
+    "updatedAt": "2026-03-01T09:00:00.000Z"
+  },
+  {
+    "id": "c_hovedretter",
+    "name": "Hovedretter",
+    "sortOrder": 1,
+    "createdAt": "2026-03-01T09:00:00.000Z",
+    "updatedAt": "2026-03-01T09:00:00.000Z"
+  },
+  {
+    "id": "c_desserter",
+    "name": "Desserter",
+    "sortOrder": 2,
+    "createdAt": "2026-03-01T09:00:00.000Z",
+    "updatedAt": "2026-03-01T09:00:00.000Z"
+  },
+  {
+    "id": "c_drikke",
+    "name": "Drikke",
+    "sortOrder": 3,
+    "createdAt": "2026-03-01T09:00:00.000Z",
+    "updatedAt": "2026-03-01T09:00:00.000Z"
+  }
+]
