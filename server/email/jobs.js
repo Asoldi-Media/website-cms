@@ -175,8 +175,12 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
                 continue;
             }
             if (rendered?.pause) {
-                pause(held, fresh.id, clean(rendered.pause, 60) || 'paused', at);
-                result.paused += 1;
+                const reason = clean(rendered.pause, 60) || 'paused';
+                // Already paused for this reason: leave the row, so a later tick can age it out.
+                if (fresh.status !== 'paused' || fresh.pausedReason !== reason) {
+                    pause(held, fresh.id, reason, at);
+                    result.paused += 1;
+                }
                 continue;
             }
             if (rendered?.stop) {

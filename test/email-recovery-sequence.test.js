@@ -1,7 +1,7 @@
 // The recovery sequence: two steps, a discount, a retry, and a send for every provider.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { api, browser, createProduct, payStripe, shopSettings } from './_shop-harness.js';
@@ -442,4 +442,77 @@ test('the first tick turns a reminder of the old one-email flow from the last 7 
     await tickAt(cms, now + MIN);
     assert.equal(rows(dataPath).length, 0, 'the copy runs once');
   }, { seedData });
+});
+
+test('checkout onto an address that already has an intent sends that address one step-0 mail', async () => {
+  await withEmailSite(async ({ base, admin, cms, dataPath, email }) => {
+    const product = await prepare(base, admin, { steps: [{ delayMinutes: 60 }] });
+    const other = browser(base);
+    await other.post('/cart/add', { product: product.id });
+    await other.postJson('/cart/options', { email: 'kari@example.com', consent: true });
+    const v = browser(base);
+    await v.post('/cart/add', { product: product.id });
+    await v.postJson('/cart/options', { email: 'ola@example.com', consent: true });
+    const start = await v.post('/checkout', { provider: 'paypal', terms: '1', consent: '1', email: 'kari@example.com' });
+    assert.equal(start.status, 303, start.text.slice(0, 300));
+    const open = rows(dataPath).filter((row) => row.status === 'open');
+    assert.equal(open.length, 1);
+    assert.equal(open[0].email, 'kari@example.com');
+    const hold = Date.parse(cms.shop.readCheckouts()[0].holdExpiresAt);
+    await tickAt(cms, hold + 11 * MIN);
+    await tickAt(cms, hold + 11 * MIN + 61 * MIN);
+    const toKari = sends(email).filter((send) => send.to.email === 'kari@example.com');
+    assert.equal(toKari.length, 1);
+    assert.equal(sends(email).some((send) => send.to.email === 'ola@example.com'), false);
+  });
+});
+
+test('a row paused because recovery is off drops the address after the grace period', async () => {
+  await withEmailSite(async ({ base, hub, admin, cms, dataPath, email }) => {
+    const product = await prepare(base, admin, { enabled: false, steps: [{ delayMinutes: 60 }] });
+    const v = browser(base);
+    await v.post('/cart/add', { product: product.id });
+    await v.postJson('/cart/options', { email: 'av@example.com', consent: true });
+    const start = await v.post('/checkout', { provider: 'stripe', terms: '1', consent: '1', email: 'av@example.com' });
+    assert.equal(start.status, 303, start.text.slice(0, 300));
+    const id = start.location.split('/').pop();
+    hub.sessions.get(id).status = 'expired';
+    const notify = await fetch(`${base}/checkout/notify`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'checkout.expired', id }) }).then((r) => r.json());
+    assert.equal(notify.engine, true, JSON.stringify(notify));
+    const abandoned = Date.parse(rows(dataPath)[0].abandonedAt);
+    await tickAt(cms, abandoned + 61 * MIN);
+    assert.equal(rows(dataPath)[0].status, 'paused');
+    assert.equal(rows(dataPath)[0].pausedReason, 'feature_off');
+    const pausedFile = readFileSync(emailIntentsPath(dataPath), 'utf8');
+    await tickAt(cms, abandoned + 62 * MIN);
+    assert.equal(readFileSync(emailIntentsPath(dataPath), 'utf8'), pausedFile);
+    const updated = Date.parse(rows(dataPath)[0].updatedAt);
+    await tickAt(cms, updated + 7 * DAY + 60 * MIN);
+    assert.equal(readFileSync(emailIntentsPath(dataPath), 'utf8').includes('av@example.com'), true);
+    await tickAt(cms, updated + 7 * DAY + 60 * MIN + 1000);
+    assert.equal(readFileSync(emailIntentsPath(dataPath), 'utf8').includes('av@example.com'), false);
+    assert.equal(rows(dataPath)[0].status, 'stopped');
+    assert.equal(rows(dataPath)[0].closeReason, 'expired');
+    assert.equal(sends(email).length, 0);
+  });
+});
+
+test('an unsubscribed row is listed as not contactable', async () => {
+  await withEmailSite(async ({ base, admin, cms, dataPath, email }) => {
+    const product = await prepare(base, admin, { steps: [{ delayMinutes: 60 }, { delayMinutes: 1440 }] });
+    await capture(base, product, 'nei@example.com');
+    const last = Date.parse(rows(dataPath)[0].lastActivityAt);
+    const T = last + 61 * MIN;
+    await tickAt(cms, T);
+    await tickAt(cms, T + 61 * MIN);
+    assert.equal(sends(email).length, 1);
+    const at = new Date(T).toISOString();
+    email.suppressions.push({ email: 'nei@example.com', scope: 'marketing', source: 'unsubscribe', at, updatedAt: at });
+    await tickAt(cms, T + 1440 * MIN + MIN);
+    assert.equal(rows(dataPath)[0].status, 'stopped');
+    assert.equal(rows(dataPath)[0].closeReason, 'unsubscribed');
+    const listed = await api(base, admin, 'GET', '/email/recovery/intents');
+    assert.equal(listed.data.items[0].contactable, false);
+    assert.equal(listed.data.items[0].email, 'n***@example.com');
+  });
 });

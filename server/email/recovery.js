@@ -166,8 +166,9 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
         });
     }
 
+    /** Closed rows do not count: the cap is how many live rows one site may hold. */
     function atCap(data) {
-        return ofKind(data).length >= RECOVERY_DEFAULTS.maxIntents;
+        return ofKind(data).filter((row) => OPEN_STATUSES.includes(row.status)).length >= RECOVERY_DEFAULTS.maxIntents;
     }
 
     function blank({ email = '', name = '', origin, provider = '', checkoutRef = '', snap, ticked, textHash, now }) {
@@ -222,6 +223,73 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
         });
     }
 
+    /** Drop the plaintext address. A hash stays only when there was an address to hash. */
+    function forgetAddress(intent) {
+        const address = normalizeCustomerEmail(intent.email);
+        if (address)
+            intent.emailHash = hashEmail(address);
+        intent.email = '';
+        intent.name = '';
+        intent.cart = { ...(intent.cart || {}), items: [] };
+        intent.priced = { ...(intent.priced || {}), lines: [] };
+    }
+
+    /** The buyer replaced this still-open intent. No address and no hash remain on it. */
+    function closeReplaced(intent, nowMs) {
+        const at = iso(nowMs);
+        intent.status = 'stopped';
+        intent.closeReason = 'replaced';
+        intent.closedAt = at;
+        intent.updatedAt = at;
+        intent.pausedReason = '';
+        intent.email = '';
+        intent.emailHash = '';
+        intent.name = '';
+    }
+
+    /** Stop a row and drop its address, without an abandonment event. */
+    function stopQuiet(intent, nowMs, reason) {
+        const at = iso(nowMs);
+        intent.status = 'stopped';
+        intent.closeReason = reason;
+        intent.closedAt = at;
+        intent.updatedAt = at;
+        intent.pausedReason = '';
+        forgetAddress(intent);
+    }
+
+    /** An open, empty cart with no checkout, idle for the keep period past the idle time. */
+    function staleEmpty(intent, nowMs) {
+        if (intent.status !== 'open' || intent.checkoutRef)
+            return false;
+        if ((intent.cart?.items || []).length > 0)
+            return false;
+        const last = Date.parse(intent.lastActivityAt || '');
+        if (!Number.isFinite(last))
+            return false;
+        const idle = (Number(emailState.settings().recovery?.idleMinutes) || 60) * 60_000;
+        return nowMs - last >= idle + RECOVERY_DEFAULTS.unconsentedKeepDays * DAY_MS;
+    }
+
+    /**
+     * A row paused because recovery is off, idle longer than the last step may still be sent
+     * (or the keep period, when it has no steps).
+     */
+    function pausedTooLong(intent, nowMs) {
+        if (intent.status !== 'paused' || intent.pausedReason !== 'feature_off')
+            return false;
+        const updated = Date.parse(intent.updatedAt || '');
+        const activity = Date.parse(intent.lastActivityAt || '');
+        const idleAt = Math.max(Number.isFinite(updated) ? updated : 0, Number.isFinite(activity) ? activity : 0);
+        if (!idleAt)
+            return false;
+        const steps = intent.steps || [];
+        const limit = steps.length
+            ? RECOVERY_DEFAULTS.finalStepGraceDays * DAY_MS + Math.max(...steps.map((step) => Number(step.delayMinutes) || 0)) * 60_000
+            : RECOVERY_DEFAULTS.unconsentedKeepDays * DAY_MS;
+        return nowMs - idleAt > limit;
+    }
+
     /** Schedule the steps, or stop and drop the address. Returns the abandonment event. */
     function markAbandoned(intent, nowMs) {
         const at = iso(nowMs);
@@ -246,12 +314,7 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
         intent.status = 'stopped';
         intent.closeReason = address ? 'no_consent' : 'no_email';
         intent.closedAt = at;
-        if (address)
-            intent.emailHash = hashEmail(address);
-        intent.email = '';
-        intent.name = '';
-        intent.cart = { ...(intent.cart || {}), items: [] };
-        intent.priced = { ...(intent.priced || {}), lines: [] };
+        forgetAddress(intent);
         return payload;
     }
 
@@ -440,9 +503,13 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
                 if (order && closeForOrder(intent, order, nowMs))
                     continue;
             }
-            if (intent.status === 'open' && shouldAbandon(intent, nowMs))
+            if (staleEmpty(intent, nowMs))
+                stopQuiet(intent, nowMs, 'empty_cart');
+            else if (intent.status === 'open' && shouldAbandon(intent, nowMs))
                 emitted.push(markAbandoned(intent, nowMs));
-            if (intent.status === 'stopped' && (intent.closeReason === 'no_consent' || intent.closeReason === 'no_email')) {
+            else if (pausedTooLong(intent, nowMs))
+                stopQuiet(intent, nowMs, 'expired');
+            if (intent.status === 'stopped' && ['no_consent', 'no_email', 'empty_cart', 'expired'].includes(intent.closeReason)) {
                 const closed = Date.parse(intent.closedAt || '');
                 if (Number.isFinite(closed) && nowMs - closed > RECOVERY_DEFAULTS.unconsentedKeepDays * DAY_MS)
                     drop.push(intent.id);
@@ -511,10 +578,19 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
         const now = clock();
         return change(null, (data) => {
             let intent = findOpenByEmail(data, address);
-            if (!intent && cart.ri) {
-                const named = data.items.find((row) => row?.id === cart.ri && row.kind === KIND && OPEN_STATUSES.includes(row.status));
-                if (named && !normalizeCustomerEmail(named.email))
-                    intent = named;
+            // A still-open intent named by the cart moves to the corrected address. When that
+            // address already has its own open intent, the named one is closed with no address.
+            const named = cart.ri
+                ? data.items.find((row) => row?.id === cart.ri && row.kind === KIND && row.status === 'open')
+                : null;
+            if (named && intent && named.id !== intent.id)
+                closeReplaced(named, now);
+            else if (named && !intent)
+                intent = named;
+            else if (!intent && cart.ri) {
+                const held = data.items.find((row) => row?.id === cart.ri && row.kind === KIND && OPEN_STATUSES.includes(row.status) && !normalizeCustomerEmail(row.email));
+                if (held)
+                    intent = held;
             }
             if (!intent) {
                 if (cooled(data, address) || atCap(data))
@@ -559,9 +635,14 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
         const snap = checkoutSnapshot(row);
         const now = clock();
         change(null, (data) => {
-            let intent = row.intentId ? data.items.find((item) => item?.id === row.intentId && item.kind === KIND && OPEN_STATUSES.includes(item.status)) : null;
-            if (!intent && address)
-                intent = findOpenByEmail(data, address);
+            const named = row.intentId
+                ? data.items.find((item) => item?.id === row.intentId && item.kind === KIND && OPEN_STATUSES.includes(item.status))
+                : null;
+            const byEmail = address ? findOpenByEmail(data, address) : null;
+            // The checkout address already belongs to another open intent: keep that one.
+            if (named && byEmail && named.id !== byEmail.id)
+                closeReplaced(named, now);
+            let intent = named && byEmail && named.id !== byEmail.id ? byEmail : (named || byEmail);
             if (!intent)
                 intent = ofKind(data).find((item) => item.checkoutRef === row.ref && OPEN_STATUSES.includes(item.status)) || null;
             if (!intent) {
@@ -609,22 +690,38 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
         change(null, (data) => {
             let intent = ofKind(data).find((item) => item.checkoutRef === ref && OPEN_STATUSES.includes(item.status)) || null;
             const address = normalizeCustomerEmail(email) || normalizeCustomerEmail(row?.email);
-            if (!intent && row) {
-                if (cooled(data, address) || atCap(data))
+            if (!intent) {
+                const prior = ofKind(data).find((item) => item.checkoutRef === ref);
+                if (prior && prior.status === 'stopped' && prior.closeReason === 'no_email' && address && row) {
+                    const snap = checkoutSnapshot(row);
+                    prior.status = 'open';
+                    prior.closeReason = '';
+                    prior.closedAt = '';
+                    prior.emailHash = '';
+                    prior.pausedReason = '';
+                    prior.email = address;
+                    prior.cart = snap.cart;
+                    prior.priced = snap.priced;
+                    intent = prior;
+                }
+                else if (prior || !row || cooled(data, address) || atCap(data)) {
                     return;
-                const snap = checkoutSnapshot(row);
-                intent = blank({
-                    email: address,
-                    name: row.name || '',
-                    origin: 'checkout',
-                    provider: row.provider || 'stripe',
-                    checkoutRef: ref,
-                    snap,
-                    ticked: Boolean(consent),
-                    textHash: row.consentEvidence?.reminder?.textHash || '',
-                    now,
-                });
-                data.items.push(intent);
+                }
+                else {
+                    const snap = checkoutSnapshot(row);
+                    intent = blank({
+                        email: address,
+                        name: row.name || '',
+                        origin: 'checkout',
+                        provider: row.provider || 'stripe',
+                        checkoutRef: ref,
+                        snap,
+                        ticked: Boolean(consent),
+                        textHash: row.consentEvidence?.reminder?.textHash || '',
+                        now,
+                    });
+                    data.items.push(intent);
+                }
             }
             if (!intent)
                 return;
@@ -934,6 +1031,21 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
         return true;
     }
 
+    /**
+     * An address is shown in the list only while the row can still be mailed: an open status,
+     * or a finished sequence that still has a step waiting. A stopped, closed or exhausted row
+     * is masked, and so is a row closed because the buyer unsubscribed.
+     */
+    function mayContact(row, address) {
+        if (!address || row.consent?.ticked !== true)
+            return false;
+        if (row.closeReason === 'unsubscribed' || row.closeReason === 'consent_withdrawn')
+            return false;
+        if (row.status === 'done')
+            return (row.steps || []).some((step) => step?.result === 'pending');
+        return OPEN_STATUSES.includes(row.status);
+    }
+
     /** GET /email/recovery/intents. The address is shown only while the row may be contacted. */
     function list({ status = '', page = 1 } = {}) {
         let rows = ofKind(readIntents(dataPath));
@@ -946,7 +1058,7 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
         const pages = total ? Math.ceil(total / size) : 0;
         const items = rows.slice((current - 1) * size, current * size).map((row) => {
             const address = normalizeCustomerEmail(row.email);
-            const contactable = Boolean(address && row.consent?.ticked);
+            const contactable = mayContact(row, address);
             return {
                 id: row.id,
                 status: row.status || '',

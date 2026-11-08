@@ -3,13 +3,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { api, browser, createProduct, docs, payStripe, shopSettings } from './_shop-harness.js';
 import { withEmailSite } from './_email-site.js';
-import { tickAt } from './_email-recovery.js';
+import { quietScheduler, tickAt } from './_email-recovery.js';
 import { emailIntentsPath, readIntents } from '../server/email/jobs.js';
 import { eventsPath, parseEvents } from '../server/events.js';
 import { CART_COOKIE, emptyCart, encodeCart, readCart } from '../server/shop/cart.js';
+import { lineKey } from '../server/shop/pricing.js';
 
 const SELLER = { legalName: 'Nordlys Handel AS', orgNumber: '123 456 780', address: 'Storgata 1', postal: '0001', city: 'Teststed', email: 'post@example.com' };
 const MIN = 60_000;
@@ -217,5 +219,124 @@ test('the intents list shows a contactable address and masks one that is not', a
     assert.equal(byEmail['ola@example.com'].contactable, true);
     assert.equal(byEmail['k***@example.com'].contactable, false);
     assert.equal(listed.data.total, 2);
+  });
+});
+
+test('a corrected address moves the open intent and the first address gets no reminder', async () => {
+  await withEmailSite(async ({ base, hub, admin, cms, dataPath, email }) => {
+    const product = await ready(base, admin);
+    assert.equal((await api(base, admin, 'PUT', '/email/settings', { recovery: { steps: [{ delayMinutes: 60 }] } })).status, 200);
+    const v = browser(base);
+    await v.post('/cart/add', { product: product.id });
+    await v.get('/cart');
+    await v.postJson('/cart/options', { email: 'ola@exmaple.test', consent: true });
+    await v.postJson('/cart/options', { email: 'ola@example.com', consent: true });
+    assert.equal(rows(dataPath).filter((row) => row.status === 'open').length, 1);
+    assert.equal(rows(dataPath).some((row) => row.email === 'ola@exmaple.test'), false);
+    const start = await v.post('/checkout', { provider: 'stripe', terms: '1', consent: '1', email: 'ola@example.com' });
+    assert.equal(start.status, 303, start.text.slice(0, 300));
+    await payStripe(hub, v, start.location.split('/').pop());
+    const last = Math.max(...rows(dataPath).map((row) => Date.parse(row.lastActivityAt)));
+    await tickAt(cms, last + 61 * MIN);
+    await tickAt(cms, last + 125 * MIN);
+    assert.equal(email.sends.filter((send) => send.kind === 'cart-recovery').length, 0);
+    assert.equal(readFileSync(emailIntentsPath(dataPath), 'utf8').includes('ola@exmaple.test'), false);
+  });
+});
+
+test('a corrected address joins the open intent that address already has', async () => {
+  await withEmailSite(async ({ base, admin, dataPath }) => {
+    const product = await ready(base, admin);
+    const first = browser(base);
+    const second = browser(base);
+    await first.post('/cart/add', { product: product.id });
+    await second.post('/cart/add', { product: product.id });
+    await first.postJson('/cart/options', { email: 'ada@example.com', consent: true });
+    await second.postJson('/cart/options', { email: 'ada@exmaple.test', consent: true });
+    await second.postJson('/cart/options', { email: 'ada@example.com', consent: true });
+    const open = rows(dataPath).filter((row) => row.status === 'open');
+    assert.equal(open.length, 1);
+    assert.equal(open[0].email, 'ada@example.com');
+    const replaced = rows(dataPath).find((row) => row.status === 'stopped');
+    assert.equal(replaced.closeReason, 'replaced');
+    assert.equal(replaced.email, '');
+    assert.equal(replaced.emailHash, '');
+    assert.equal(readFileSync(emailIntentsPath(dataPath), 'utf8').includes('ada@exmaple.test'), false);
+  });
+});
+
+test('an emptied cart drops the plaintext address after the idle time and 30 days', async () => {
+  await withEmailSite(async ({ base, admin, cms, dataPath }) => {
+    const product = await ready(base, admin);
+    const v = browser(base);
+    await v.post('/cart/add', { product: product.id });
+    await v.postJson('/cart/options', { email: 'tom@example.com', consent: true });
+    const removed = await v.post('/cart/remove', { key: lineKey({ productId: product.id, variantId: 'default' }) });
+    assert.equal(removed.status, 303);
+    const kept = rows(dataPath)[0];
+    assert.equal(kept.status, 'open');
+    assert.equal(kept.cart.items.length, 0);
+    const last = Date.parse(kept.lastActivityAt);
+    await tickAt(cms, last + 30 * DAY + 59 * MIN);
+    assert.equal(rows(dataPath)[0].status, 'open');
+    assert.equal(readFileSync(emailIntentsPath(dataPath), 'utf8').includes('tom@example.com'), true);
+    await tickAt(cms, last + 30 * DAY + 61 * MIN);
+    assert.equal(readFileSync(emailIntentsPath(dataPath), 'utf8').includes('tom@example.com'), false);
+    assert.equal(rows(dataPath)[0].status, 'stopped');
+    assert.equal(rows(dataPath)[0].closeReason, 'empty_cart');
+    assert.ok(rows(dataPath)[0].emailHash.startsWith('hmac:'));
+  });
+});
+
+test('closed rows do not fill the intent cap', async () => {
+  await withEmailSite(async ({ base, admin, cms, dataPath }) => {
+    await quietScheduler(cms);
+    const product = await ready(base, admin);
+    const closed = Array.from({ length: 5000 }, (_, i) => ({
+      id: `int_${i.toString(16).padStart(12, '0')}`,
+      kind: 'cart-recovery',
+      email: '',
+      emailHash: '',
+      status: 'stopped',
+      closeReason: 'replaced',
+      closedAt: new Date().toISOString(),
+      cart: { items: [] },
+      priced: { lines: [] },
+      steps: [],
+      consent: { ticked: false },
+    }));
+    mkdirSync(path.dirname(emailIntentsPath(dataPath)), { recursive: true });
+    writeFileSync(emailIntentsPath(dataPath), JSON.stringify({ version: 1, items: closed }));
+    const v = browser(base);
+    await v.post('/cart/add', { product: product.id });
+    await v.postJson('/cart/options', { email: 'ny@example.com', consent: true });
+    const open = rows(dataPath).filter((row) => row.status === 'open');
+    assert.equal(open.length, 1);
+    assert.equal(open[0].email, 'ny@example.com');
+  });
+});
+
+test('a late expiry reuses the stopped row of that checkout', async () => {
+  await withEmailSite(async ({ base, hub, admin, cms, dataPath }) => {
+    assert.equal((await api(base, admin, 'PUT', '/email/settings', { consent: { reminderRequiresEmail: false } })).status, 200);
+    const product = await ready(base, admin);
+    const v = browser(base);
+    await v.post('/cart/add', { product: product.id });
+    const start = await v.post('/checkout', { provider: 'stripe', terms: '1', consent: '1' });
+    assert.equal(start.status, 303, start.text.slice(0, 300));
+    const id = start.location.split('/').pop();
+    const hold = Date.parse(cms.shop.readCheckouts()[0].holdExpiresAt);
+    await tickAt(cms, hold + 11 * MIN);
+    assert.equal(rows(dataPath).length, 1);
+    assert.equal(rows(dataPath)[0].closeReason, 'no_email');
+    hub.sessions.get(id).status = 'expired';
+    hub.sessions.get(id).customerEmail = 'sen@example.com';
+    const notify = await fetch(`${base}/checkout/notify`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'checkout.expired', id }) }).then((r) => r.json());
+    assert.equal(notify.engine, true, JSON.stringify(notify));
+    assert.equal(rows(dataPath).length, 1);
+    assert.equal(rows(dataPath)[0].email, 'sen@example.com');
+    assert.equal(rows(dataPath)[0].status, 'abandoned');
+    const report = await api(base, admin, 'GET', `/email/reports?from=${new Date(hold - DAY).toISOString()}&to=${new Date(hold + DAY).toISOString()}`);
+    assert.equal(report.data.recovery.abandoned, 1);
   });
 });
