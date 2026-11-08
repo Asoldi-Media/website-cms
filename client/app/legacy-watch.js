@@ -3,9 +3,9 @@
  * names for controls, titles for frames, keyboard reach for scrolling regions (legacy-a11y.js).
  * One observer for the page; it goes away when the panels are rebuilt and the class is no longer used.
  */
-import { t } from '../../i18n/index.js';
-import { repairLegacy } from './legacy-a11y.js';
-import './texts.js';
+import { t } from '../i18n/index.js';
+import { repairLegacy } from '../panels/shared/legacy-a11y.js';
+import '../panels/shared/texts.js';
 
 /** Start watching `doc`. Returns a function that stops it. */
 export function watchLegacyPanels(doc = globalThis.document) {

@@ -9,7 +9,7 @@ import { AdminApp } from './app/AdminApp.jsx';
 import { api, getToken } from './api.js';
 import './ui/tokens.css';
 import './admin.css';
-import { watchLegacyPanels } from './panels/shared/legacy-watch.js';
+import { watchLegacyPanels } from './app/legacy-watch.js';
 
 const UiGallery = lazy(() => import('./ui/UiGallery.jsx'));
 const GALLERY_HASH = '#/__ui';
