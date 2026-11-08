@@ -81,6 +81,8 @@ node scripts/admin-shell-smoke.mjs --cdp http://<browser container>:9222 --publi
 
 `--public-host auto` uses the container's own private address, so local-open still applies.
 
+`npm run test:admin` runs the same kind of browser pass on eight synthetic sites (a normal shop, one product, a site with no shop, and the other shapes). Presets, the seed command and the options are in [docs/admin-testing.md](docs/admin-testing.md).
+
 ## Dev server presets
 
 `CMS_DEV_HUB_CONFIG=<file.json> node dev-server.mjs` takes the site config (name, legacy feature flags, catalog type, plan) from a JSON file shaped like the hub's `GET /api/hub/site-config` answer, served by a stand-in hub on 127.0.0.1 that answers nothing else (it never confirms a sign-in link or a payment). Without it every module is on, as before. It is refused when `NODE_ENV` is `production`.

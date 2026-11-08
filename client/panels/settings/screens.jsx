@@ -8,6 +8,7 @@ import { useT } from '../../i18n/index.js';
 import { Page } from '../../ui/Layout.jsx';
 import { cx } from '../../ui/cx.js';
 import '../shared/legacy-panel.css';
+import { useLegacyRepair } from '../shared/LegacyPanel.jsx';
 import { PaymentsPanel } from './PaymentsPanel.jsx';
 import { ShopFilesPanel, ShopSettingsPanel } from './ShopSettingsPanel.jsx';
 import { StaffPanel } from './StaffPanel.jsx';
@@ -20,6 +21,7 @@ import { StaffPanel } from './StaffPanel.jsx';
  */
 export function SettingsFrame({ ctx, route, children }) {
   const { t } = useT();
+  useLegacyRepair();
   return (
     <Page title={t('nav.settings')}>
       <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:gap-8">

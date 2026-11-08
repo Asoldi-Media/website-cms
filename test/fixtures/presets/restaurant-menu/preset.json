@@ -1,0 +1,277 @@
+{
+  "about": "A menu catalog with modifiers, allergens, and pickup and delivery.",
+  "anchor": "2026-01-15T12:00:00.000Z",
+  "data": {
+    "categories": [
+      {
+        "id": "c1",
+        "name": "Varme retter",
+        "sortOrder": 1
+      },
+      {
+        "id": "c2",
+        "name": "Drikke",
+        "sortOrder": 2
+      }
+    ],
+    "orderSettings": {
+      "orderPreset": "normal"
+    },
+    "orders": [
+      {
+        "amount": 299,
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "currency": "NOK",
+        "customerEmail": "siri.dal@example.com",
+        "customerName": "Siri Dal",
+        "fulfillment": {
+          "shipments": [],
+          "status": "unfulfilled"
+        },
+        "id": "o1",
+        "lines": [
+          {
+            "fulfilledQty": 0,
+            "key": "line-1",
+            "kind": "physical",
+            "lineTotalMinor": 29900,
+            "name": "Fiskegryte",
+            "productId": "p1",
+            "quantity": 1,
+            "unitGrossMinor": 29900
+          }
+        ],
+        "number": "1001",
+        "paymentStatus": "paid",
+        "productId": "p1",
+        "productName": "Fiskegryte",
+        "purchasedAt": "2026-01-15T12:00:00.000Z",
+        "quantity": 1,
+        "status": "new"
+      },
+      {
+        "amount": 299,
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "currency": "NOK",
+        "customerEmail": "even.haug@example.com",
+        "customerName": "Even Haug",
+        "fulfillment": {
+          "shipments": [],
+          "status": "unfulfilled"
+        },
+        "id": "o2",
+        "lines": [
+          {
+            "fulfilledQty": 0,
+            "key": "line-2",
+            "kind": "physical",
+            "lineTotalMinor": 29900,
+            "name": "Fiskegryte",
+            "productId": "p1",
+            "quantity": 1,
+            "unitGrossMinor": 29900
+          }
+        ],
+        "number": "1002",
+        "paymentStatus": "paid",
+        "productId": "p1",
+        "productName": "Fiskegryte",
+        "purchasedAt": "2026-01-15T12:00:00.000Z",
+        "quantity": 1,
+        "status": "confirmed"
+      },
+      {
+        "amount": 299,
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "currency": "NOK",
+        "customerEmail": "mina.rod@example.com",
+        "customerName": "Mina Rod",
+        "fulfillment": {
+          "shipments": [],
+          "status": "fulfilled"
+        },
+        "id": "o3",
+        "lines": [
+          {
+            "fulfilledQty": 1,
+            "key": "line-3",
+            "kind": "physical",
+            "lineTotalMinor": 29900,
+            "name": "Fiskegryte",
+            "productId": "p1",
+            "quantity": 1,
+            "unitGrossMinor": 29900
+          }
+        ],
+        "number": "1003",
+        "paymentStatus": "paid",
+        "productId": "p1",
+        "productName": "Fiskegryte",
+        "purchasedAt": "2026-01-15T12:00:00.000Z",
+        "quantity": 1,
+        "status": "completed"
+      }
+    ],
+    "posts": [
+      {
+        "blocks": [
+          {
+            "text": "Teksten staar her.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "excerpt": "Et kort notat.",
+        "id": "post-pub",
+        "publishedAt": "2026-01-15T12:00:00.000Z",
+        "status": "published",
+        "title": "Bryggekjøkkenet: notat fra januar"
+      },
+      {
+        "blocks": [
+          {
+            "text": "Publiseres senere.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "post-sch",
+        "scheduledAt": "2027-06-15T09:00:00.000Z",
+        "status": "scheduled",
+        "title": "Bryggekjøkkenet: kommer til sommeren"
+      },
+      {
+        "blocks": [
+          {
+            "text": "Ikke klart ennå.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "post-draft",
+        "status": "draft",
+        "title": "Bryggekjøkkenet: utkast"
+      }
+    ],
+    "products": [
+      {
+        "allergens": "Fisk, melk",
+        "categoryId": "c1",
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "extraOptions": [
+          {
+            "name": "Ekstra brød",
+            "price": "15"
+          },
+          {
+            "name": "Uten løk",
+            "price": "0"
+          }
+        ],
+        "id": "p1",
+        "kind": "service",
+        "name": "Fiskegryte",
+        "price": 189,
+        "productType": "menu"
+      },
+      {
+        "allergens": "Gluten, melk",
+        "categoryId": "c1",
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "extraOptions": [
+          {
+            "name": "Ekstra saus",
+            "price": "10"
+          }
+        ],
+        "id": "p2",
+        "kind": "service",
+        "name": "Kjøttkaker",
+        "price": 175,
+        "productType": "menu"
+      },
+      {
+        "allergens": "Gluten, egg",
+        "categoryId": "c1",
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "p3",
+        "kind": "service",
+        "name": "Eplekake",
+        "price": 79,
+        "productType": "menu"
+      },
+      {
+        "allergens": "",
+        "categoryId": "c2",
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "p4",
+        "kind": "service",
+        "name": "Eplemost",
+        "price": 45,
+        "productType": "menu"
+      }
+    ],
+    "shopSettings": {
+      "country": "NO",
+      "currency": "nok",
+      "seller": {
+        "address": "Brygga 1",
+        "city": "Eksempelby",
+        "email": "post@example.com",
+        "legalName": "Bryggekjøkkenet Eksempel",
+        "orgNumber": "123456789",
+        "postal": "0001",
+        "vatRegistered": true
+      },
+      "shipping": {
+        "zones": [
+          {
+            "countries": [
+              "NO"
+            ],
+            "methods": [
+              {
+                "name": "Henting",
+                "pickupAddress": "Brygga 1, Eksempelby",
+                "type": "pickup"
+              },
+              {
+                "name": "Levering",
+                "price": 49,
+                "type": "flat"
+              }
+            ],
+            "name": "Nærheten"
+          }
+        ]
+      }
+    }
+  },
+  "expect": {
+    "flows": [
+      "publish-post",
+      "ship-order"
+    ],
+    "navGroups": [
+      "home",
+      "orders",
+      "products",
+      "customers",
+      "content",
+      "reviews",
+      "marketing",
+      "site",
+      "analytics"
+    ]
+  },
+  "id": "restaurant-menu",
+  "plan": {
+    "catalogType": "menu",
+    "defaults": {
+      "shop.menuOrdering": true
+    },
+    "services": [],
+    "tierId": "tier-3-ecommerce"
+  },
+  "title": "Bryggekjøkkenet, meny"
+}
