@@ -66,6 +66,7 @@ export const ROUTE_FEATURES = Object.freeze({
     'GET /forms': 'forms',
     'GET /content-pages': 'content',
     'GET /forms-runtime.js': 'forms',
+    'GET /forms/ts': 'forms',
     'GET /site-hydrator.js': 'core',
     'GET /content-runtime.js': 'content',
     'GET /commerce-runtime.js': 'core',
@@ -111,6 +112,13 @@ export const ROUTE_FEATURES = Object.freeze({
     'GET /email/quota': 'email',
     'GET /email/outbox': 'email',
     'POST /email/_tick': 'core',
+    // Templates, test mail and the double opt-in (server/email/routes.js, email-state.js).
+    'POST /email/templates/reset/:key': 'email',
+    'POST /email/templates/:id/preview': 'email',
+    'POST /email/test-send': 'email',
+    'GET /email/confirm': 'email',
+    'POST /email/confirm': 'email',
+    'POST /email/signups/resume': 'email',
     // Personal data: an export or an erase must work whatever is switched on.
     'GET /admin/privacy/stores': 'retained',
     'POST /admin/privacy/export': 'retained',

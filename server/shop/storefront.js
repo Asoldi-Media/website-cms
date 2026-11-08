@@ -11,6 +11,7 @@ import { isPublicProduct } from '../catalog.js';
 import { sellerBlock } from './documents.js';
 import { cartPage, productPage, resultPage } from './pages.js';
 import { clientIp as requestAddress } from '../login-limiter.js';
+import { consentBlock, consentTexts, REMINDER_EMAIL_REQUIRED_MESSAGE } from '../email/consent-block.js';
 
 const RECOVER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -59,8 +60,11 @@ export function summary(priced, cart) {
 }
 
 /** Public storefront routes: product page, cart, checkout, return and hub notifications. */
-export function mountStorefront(router, shop, { siteOrigin }) {
+export function mountStorefront(router, shop, { siteOrigin, emailState = null }) {
   const form = express.urlencoded({ extended: false, limit: '20kb' });
+  // JSON bodies reach /cart/options only while the email engine is on (the e-mail-first capture below).
+  const jsonBody = express.json({ limit: '20kb' });
+  const jsonWhenEngineOn = (req, res, next) => (emailState?.active() ? jsonBody(req, res, next) : next());
   const giftcardLimit = createRateLimiter({ max: 10, windowMs: 15 * 60_000 });
   const secret = shop.adminSecret;
   const { store, db } = shop;
@@ -84,7 +88,9 @@ export function mountStorefront(router, shop, { siteOrigin }) {
     const settings = db.getSettings();
     const priced = shop.priceFor(cart);
     if (isJson(req)) return res.status(status).json({ ...summary(priced, cart), errors: [...errors, ...priced.errors] });
-    const html = cartPage({ priced, cart, settings, providers: await shop.readyProviders(), siteName: await siteName(), cartCount: cartCount(cart), errors: [...errors, ...priced.errors], notice, seller: sellerBlock(settings, await siteName()) });
+    // With the engine on, the consent boxes come from one helper (unticked, e-mail first); otherwise the old markup.
+    const consentHtml = emailState?.active() ? consentBlock({ checkout: settings.checkout, emailSettings: emailState.settings(), privacyUrl: emailState.privacyUrl() }) : undefined;
+    const html = cartPage({ priced, cart, settings, providers: await shop.readyProviders(), siteName: await siteName(), cartCount: cartCount(cart), errors: [...errors, ...priced.errors], notice, seller: sellerBlock(settings, await siteName()), consentHtml });
     return res.status(status).type('html').send(html);
   }
 
@@ -247,20 +253,25 @@ export function mountStorefront(router, shop, { siteOrigin }) {
     return done(req, res, cart);
   });
 
-  router.post('/cart/options', form, (req, res) => {
+  router.post('/cart/options', jsonWhenEngineOn, form, (req, res) => {
     const cart = loadCart(req);
     const body = req.body || {};
+    const engineOn = Boolean(emailState?.active());
+    const was = { email: String(cart.email || '').toLowerCase(), consent: Boolean(cart.consent) };
     if (body.country !== undefined) cart.country = clean(body.country, 2).toUpperCase();
     if (body.method !== undefined) cart.methodId = clean(body.method, 60);
     if (body.email !== undefined) cart.email = clean(body.email, 160);
     if (body.note !== undefined) cart.note = clean(body.note, 500);
     if (body.consent !== undefined) cart.consent = body.consent === '1' || body.consent === true;
     saveCart(req, res, cart);
-    if (body.email !== undefined && isEmail(cart.email)) {
+    // With the engine on, the same address and choice repeated (blur after change) is captured once.
+    const repeated = engineOn && was.email === String(cart.email || '').toLowerCase() && was.consent === Boolean(cart.consent);
+    if (body.email !== undefined && isEmail(cart.email) && !repeated) {
       const priced = shop.priceFor(cart);
       bus.emit('checkout.email_captured', {
         email: cart.email.toLowerCase(),
         consent: { cartReminder: Boolean(db.getSettings().checkout.reminderConsent && cart.consent) },
+        ...(engineOn ? { reminderTextHash: consentTexts({ checkout: db.getSettings().checkout, emailSettings: emailState.settings() }).reminder?.textHash || '' } : {}),
         items: priced.lines.map((l) => ({ productId: l.productId, variantId: l.variantId, name: l.name, quantity: l.quantity })),
         totalMinor: priced.totalMinor,
         currency: priced.currency,
@@ -294,17 +305,33 @@ export function mountStorefront(router, shop, { siteOrigin }) {
     cart.email = clean(body.email, 160) || cart.email;
     cart.note = body.note !== undefined ? clean(body.note, 500) : cart.note;
     cart.consent = body.consent === '1' || body.consent === true;
+    const engineOn = Boolean(emailState?.active());
+    if (engineOn && (body.softOptOut === '1' || body.softOptOut === true)) cart.softOptOut = true;
     saveCart(req, res, cart);
     const settings = db.getSettings();
     const fail = (status, message) => renderCart(req, res, cart, { status, errors: [{ message }] });
     if (!(body.terms === '1' || body.terms === true)) return fail(400, 'Du må godta salgsbetingelsene for å bestille.');
+    const emailSettings = engineOn ? emailState.settings() : null;
+    // E-mail first: a ticked reminder box needs an address, for every provider (the box is a promise to write to it).
+    if (engineOn && settings.checkout.reminderConsent && cart.consent && emailSettings.consent.reminderRequiresEmail !== false && !isEmail(cart.email)) return fail(400, REMINDER_EMAIL_REQUIRED_MESSAGE);
     const priced = shop.priceFor(cart);
     if (!priced.ok || priced.errors.length) return renderCart(req, res, cart, { status: 409 });
     const provider = clean(body.provider, 20);
     const onlyBookings = priced.lines.every((l) => l.booking);
     const email = cart.email;
     const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-    const consent = Boolean(settings.checkout.reminderConsent && cart.consent && validEmail);
+    // With the engine on the box counts as ticked even without an address (the payment page collects one); otherwise as before.
+    const consent = Boolean(settings.checkout.reminderConsent && cart.consent && (engineOn || validEmail));
+    const texts = engineOn ? consentTexts({ checkout: settings.checkout, emailSettings }) : null;
+    const marketingTicked = Boolean(texts?.marketing && (body.marketing === '1' || body.marketing === true));
+    const consentEvidence = engineOn
+      ? {
+          reminder: texts.reminder ? { ticked: consent, textHash: texts.reminder.textHash } : null,
+          marketing: texts.marketing ? { ticked: marketingTicked, text: texts.marketing.text, textHash: texts.marketing.textHash } : null,
+          softOptIn: texts.softOptIn ? { shown: true, optedOut: Boolean(cart.softOptOut), textHash: texts.softOptIn.textHash } : null,
+          ipHash: emailState.hashIp(clientIp(req)),
+        }
+      : null;
     const ship = priced.shipping;
     const collectShipping = ship.required && ship.method?.type !== 'pickup';
     // Card and PayPal collect the delivery address on their own page; nothing else does.
@@ -342,11 +369,12 @@ export function mountStorefront(router, shop, { siteOrigin }) {
       phone: clean(body.phone, 40),
       address,
       consent,
+      ...(consentEvidence ? { consentEvidence } : {}),
       note: cart.note,
       createdAt: new Date().toISOString(),
       holdExpiresAt,
     });
-    bus.emit('checkout.started', { ref, provider, amountMinor: priced.amountDueMinor, currency: priced.currency, email: validEmail ? email.toLowerCase() : '', consent });
+    bus.emit('checkout.started', { ref, provider, amountMinor: priced.amountDueMinor, currency: priced.currency, email: validEmail ? email.toLowerCase() : '', consent, ...(texts?.reminder ? { reminderTextHash: texts.reminder.textHash } : {}) });
     if (provider === 'giftcard' || provider === 'reserve') return res.redirect(303, `/api/cms/checkout/return?ref=${ref}`);
     try {
       const created = await shop.hub.call('POST', provider === 'stripe' ? '/api/hub/shop/stripe/checkout' : '/api/hub/shop/paypal/order', {
@@ -362,6 +390,7 @@ export function mountStorefront(router, shop, { siteOrigin }) {
         allowedCountries: collectShipping ? [priced.country] : [],
         customerEmail: validEmail ? email : undefined,
         reminderConsent: consent,
+        ...(texts?.reminder ? { reminderTextHash: texts.reminder.textHash } : {}),
         expiresInMinutes: settings.checkout.holdMinutes,
         locale: 'nb',
         giftcardRecipients: priced.lines.map((l) => l.giftcard?.recipientEmail).filter(Boolean),
