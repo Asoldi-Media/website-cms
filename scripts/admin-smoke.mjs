@@ -320,8 +320,22 @@ async function runPreset(browser, preset, index, options) {
  * shell (menu, top bar) is checked with that preset's menu; every other route scans only <main>, keyed
  * by main's structure, so the same panel on another preset, whatever its menu, is scanned once.
  */
+/** Wait until the page has had no DOM change for `quietMs` (at most `maxMs`), so late widgets and the repairs that follow them are in place. */
+async function waitQuiet(page, quietMs = 400, maxMs = 4000) {
+  await page.evaluate(({ quietMs, maxMs }) => new Promise((resolve) => {
+    let timer = 0;
+    const done = () => { clearTimeout(timer); clearTimeout(cap); observer.disconnect(); resolve(); };
+    const arm = () => { clearTimeout(timer); timer = setTimeout(done, quietMs); };
+    const observer = new MutationObserver(arm);
+    observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true });
+    const cap = setTimeout(done, maxMs);
+    arm();
+  }), { quietMs, maxMs }).catch(() => {});
+}
+
 async function scanAxe(page, { where, routeId, width, full, AxeBuilder, pending, observed, scanned, fail, note }) {
   try {
+    await waitQuiet(page);
     const mainOnly = !full && (await page.locator('main').count()) === 1;
     const key = `${mainOnly ? 'main' : 'page'}:${await page.evaluate(fingerprint, { width, scope: mainOnly ? 'main' : '' })}`;
     const hit = await axeMemo.scan(key, async () => {
