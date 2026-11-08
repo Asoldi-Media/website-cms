@@ -95,8 +95,11 @@ test('CW-2 a promotion rev archives the 2 test orders, their customers and the s
     assert.ok(erased.results['test-archive'].removed >= 2, 'the order and the customer row');
     const trimmed = JSON.parse(readFileSync(path.join(root, 'cms', 'private', files[0]), 'utf8'));
     assert.deepEqual(trimmed.orders.map((o) => o.number), ['TEST-2']);
-    const retention = await cms.privacy.applyRetention(Date.now() + 31 * 86_400_000);
-    assert.deepEqual(retention['test-archive'], { action: 'delete', removed: 1 });
+    const report = await cms.privacy.applyRetention(Date.now() + 31 * 86_400_000);
+    assert.deepEqual(report.stores['test-archive'], { action: 'delete', candidates: 1, removed: 0 }, 'report mode counts the archive and keeps it');
+    assert.equal(existsSync(path.join(root, 'cms', 'private', files[0])), true);
+    const retention = await cms.privacy.applyRetention(Date.now() + 31 * 86_400_000, { mode: 'delete' });
+    assert.deepEqual(retention.stores['test-archive'], { action: 'delete', candidates: 1, removed: 1 });
     assert.equal(existsSync(path.join(root, 'cms', 'private', files[0])), false);
   });
 });

@@ -29,7 +29,7 @@ import { isLocalCmsOpenEnvOn } from '../local-open.js';
 import { createEmailHub, createLocalOutbox, emailDataDir } from './hub.js';
 import { createEmailKey } from './key.js';
 import { StaleLeaseError, createEmailLease } from './lease.js';
-import { EMAIL_DAILY_SLOTS, createStepExecutor, dueSummary, emailIntentsPath, readIntents, registerEmailJobs } from './jobs.js';
+import { EMAIL_DAILY_SLOTS, createStepExecutor, dueSummary, emailIntentsPath, intentRetentionExpired, readIntents, registerEmailJobs } from './jobs.js';
 import { createEmailSecrets } from './secrets.js';
 
 export const LAST_GOOD_TTL_MS = 24 * 60 * 60_000;
@@ -595,7 +595,20 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
         return { ok: true, report, hubErased: hubNeeded ? report.hub === 'erased' : null };
     }
 
-    /** Retention: closed step rows go 90 days after they closed (under the lease; skipped while it is busy). */
+    /**
+     * Step rows past their keep time: [{ ref, email }] (email '' when the row holds only a hash).
+     * A site without the file gets [] and no lease file.
+     */
+    function retentionCandidates(now = clock()) {
+        if (!existsSync(emailIntentsPath(dataPath)))
+            return [];
+        return readIntents(dataPath).items.filter((row) => intentRetentionExpired(row, now)).map((row) => ({
+            ref: clean(row?.id, 80),
+            email: clean(row?.email, 320).toLowerCase(),
+        }));
+    }
+
+    /** Retention: those rows go (under the lease; skipped while it is busy). A missing file takes no lease. */
     function applyIntentRetention(now) {
         // A site without step rows has nothing to keep or remove (and gets no lease files).
         if (!existsSync(emailIntentsPath(dataPath)))
@@ -604,7 +617,7 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
         if (!held)
             return { action: 'delete', removed: 0, skipped: 'busy' };
         try {
-            const removed = executor.removeClosedBefore(held, now - INTENT_KEEP_DAYS * 24 * 60 * 60_000);
+            const removed = executor.removeExpired(held, now);
             return { action: 'delete', removed };
         }
         finally {
@@ -700,6 +713,7 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
         isSuppressed,
         eraseEmail,
         exportEmail,
+        retentionCandidates,
         applyRetention,
         verifySignature: (args) => key.verify(args),
         /** Register the renderer of a step kind ({ feature, render }). */

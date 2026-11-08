@@ -32,7 +32,7 @@ const WIRED = [
 ];
 
 test('event catalogue: append-only names, each emitted type is listed, reserved types say so', () => {
-  assert.equal(EVENT_TYPES.length, 27);
+  assert.equal(EVENT_TYPES.length, 28);
   assert.equal(new Set(EVENT_TYPE_NAMES).size, EVENT_TYPE_NAMES.length);
   for (const type of WIRED) assert.ok(isEventType(type), type);
   for (const row of EVENT_TYPES) assert.ok(row.emittedBy && (row.since === null || /^\d+\.\d+\.\d+$/.test(row.since)), row.type);

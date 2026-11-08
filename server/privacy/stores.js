@@ -19,16 +19,82 @@
  *                    cleared (cms/private/test-archive-*)   the file goes 30 days after it was made
  *   events           the event outbox                        the address is blanked at once
  *   backups          copies of the stores                    reached when the backup expires (30 days)
+ *
+ * Retention (the daily job; report or delete per server/privacy/settings.js): each store with a rule
+ * has retentionCandidates(now) and an applyRetention(now) that removes exactly those rows.
+ *   leads            730 days after the last activity, unless the address is a live subscriber
+ *   submissions      730 days after they came in
+ *   customers        a sign-up never confirmed: 30 days after its last confirmation mail; a contact
+ *                    without orders, consent or an opt-out: 730 days after its last change
+ *   checkouts        finished checkouts 90 days after they started
+ *   email            step rows 90 days after they closed; rows without an address 30 days
+ *   test-archive     30 days after it was made
  */
 import { createHash } from 'crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'fs';
 import { join } from 'path';
 import { writeJsonAtomic } from '../atomic-write.js';
+import { UNCONFIRMED_KEEP_MS, eligibility } from '../email/email-state.js';
 import { EVENTS_PERSONAL_DATA_STORE } from '../events.js';
 import { addressMatcher } from './match.js';
 
 export const CHECKOUT_KEEP_DAYS = 90;
+/** Leads, form answers and contacts without orders are kept this long after their last activity. */
+export const RECORD_KEEP_DAYS = 730;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+function latest(...values) {
+    let best = NaN;
+    for (const value of values) {
+        const ms = Date.parse(value || '');
+        if (Number.isFinite(ms) && !(ms <= best))
+            best = ms;
+    }
+    return best;
+}
+
+/** True when a lead is past its keep time: 730 days after its last activity, unless `live` (a subscriber still eligible). */
+export function leadExpired(row, now, { live = false } = {}) {
+    if (live)
+        return false;
+    const last = latest(row?.updatedAt, row?.signupAt, row?.marketingAcceptAt, row?.termsAcceptedAt, row?.createdAt);
+    return Number.isFinite(last) && now - last > RECORD_KEEP_DAYS * DAY_MS;
+}
+
+/** True when a checkout row is past its keep time: finished (not pending) and started more than 90 days ago. */
+export function checkoutExpired(row, now) {
+    return row?.status !== 'pending' && now - Date.parse(row?.createdAt || '') > CHECKOUT_KEEP_DAYS * DAY_MS;
+}
+
+/** True when a form answer is past its keep time (730 days after it came in). */
+export function submissionExpired(row, now) {
+    const at = Date.parse(row?.createdAt || '');
+    return Number.isFinite(at) && now - at > RECORD_KEEP_DAYS * DAY_MS;
+}
+
+/**
+ * True when a customer row is past its keep time: a sign-up that never confirmed (no orders, no
+ * opt-out) 30 days after its last confirmation mail, or a contact with no order left, no eligible
+ * consent and no opt-out 730 days after its last change. `orderIds` holds the ids of the orders kept.
+ */
+export function customerExpired(row, now, { orderIds = new Set() } = {}) {
+    const state = row?.emailState && typeof row.emailState === 'object' ? row.emailState : {};
+    if (state.suppression)
+        return false;
+    const ids = Array.isArray(row?.orderIds) ? row.orderIds : [];
+    if (ids.some((id) => orderIds.has(String(id))))
+        return false;
+    const doi = state.doubleOptIn && typeof state.doubleOptIn === 'object' ? state.doubleOptIn : null;
+    if (!ids.length && doi?.required && !doi.confirmedAt && eligibility(row) === 'pending_doi') {
+        const last = latest(doi.sentAt, row.createdAt);
+        if (Number.isFinite(last) && now - last > UNCONFIRMED_KEEP_MS)
+            return true;
+    }
+    if (eligibility(row) === 'eligible')
+        return false;
+    const last = latest(row?.updatedAt, row?.createdAt, row?.lastOrderAt);
+    return Number.isFinite(last) && now - last > RECORD_KEEP_DAYS * DAY_MS;
+}
 const DELETE_COLLECTIONS = Object.freeze(['sessions', 'loginTokens', 'downloads', 'holds']);
 const SCRUB_COLLECTIONS = Object.freeze(['bookings', 'subscriptions', 'giftcards', 'reviews', 'discounts', 'audit']);
 /** Fields that name a person: blanked on a matched row of a kept store. */
@@ -127,14 +193,39 @@ function anonymize(row, address, at) {
  */
 export function registerBuiltInStores(registry, { store, shop, events, emailEngine, clock = () => Date.now() }) {
     const iso = () => new Date(clock()).toISOString();
+    const lower = (value) => String(value ?? '').trim().toLowerCase();
+
+    /** Addresses that are live subscribers now (an eligible contact): their list rows are kept. */
+    function liveSubscribers() {
+        return new Set(shop.customers.all().filter((row) => eligibility(row) === 'eligible').map((row) => row.email));
+    }
+    const expiredLeads = (now) => {
+        const live = liveSubscribers();
+        return store.getAllLeads().filter((row) => leadExpired(row, now, { live: live.has(lower(row.email)) }));
+    };
+    const expiredSubmissions = (now) => store.getAllSubmissions().filter((row) => submissionExpired(row, now));
+    const expiredCustomers = (now) => {
+        const orderIds = new Set(store.getAllOrders().map((order) => String(order.id)));
+        return shop.customers.all().filter((row) => customerExpired(row, now, { orderIds }));
+    };
+    const submissionEmail = (row) => lower(row?.email);
 
     registry.register({
         id: 'leads',
         owner: 'forms',
         path: 'cms/leads.json',
         fields: ['email', 'name', 'phone', 'message', 'consent evidence'],
-        retention: { days: 730, action: 'delete', note: 'two years after the last activity, by the owner' },
+        retention: { days: RECORD_KEEP_DAYS, action: 'delete', note: 'two years after the last activity; a live subscriber is kept' },
         export: (address) => store.getAllLeads().filter((row) => mentions(row, address)),
+        retentionCandidates: (now) => expiredLeads(now).map((row) => ({ ref: String(row.id), email: lower(row.email) })),
+        applyRetention(now) {
+            let removed = 0;
+            for (const row of expiredLeads(now)) {
+                if (store.deleteLead(row.id).ok)
+                    removed += 1;
+            }
+            return { action: 'delete', removed };
+        },
         erase(address) {
             let removed = 0;
             for (const row of store.getAllLeads().filter((r) => mentions(r, address))) {
@@ -150,8 +241,17 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
         owner: 'forms',
         path: 'cms/submissions.json',
         fields: ['form answers: name, e-mail, phone, message'],
-        retention: { days: 730, action: 'delete', note: 'two years after the last activity, by the owner' },
+        retention: { days: RECORD_KEEP_DAYS, action: 'delete', note: 'two years after they came in' },
         export: (address) => store.getAllSubmissions().filter((row) => mentions(row, address)),
+        retentionCandidates: (now) => expiredSubmissions(now).map((row) => ({ ref: String(row.id), email: submissionEmail(row) })),
+        applyRetention(now) {
+            let removed = 0;
+            for (const row of expiredSubmissions(now)) {
+                if (store.deleteSubmission(row.id).ok)
+                    removed += 1;
+            }
+            return { action: 'delete', removed };
+        },
         erase(address) {
             let removed = 0;
             for (const row of store.getAllSubmissions().filter((r) => mentions(r, address))) {
@@ -167,9 +267,16 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
         owner: 'shop',
         path: 'cms/shop/customers.json',
         fields: ['email', 'name', 'phone', 'address', 'order totals', 'tags', 'note', 'marketing consent'],
-        retention: { days: null, action: 'delete', note: 'while the orders are kept' },
+        retention: { days: RECORD_KEEP_DAYS, action: 'delete', note: 'while the orders are kept; a sign-up never confirmed 30 days after the last confirmation mail; a contact without orders, consent or opt-out two years after its last change' },
         export: (address) => shop.customers.get(address),
         erase: (address) => ({ action: 'delete', removed: shop.customers.erase(address) }),
+        retentionCandidates: (now) => expiredCustomers(now).map((row) => ({ ref: String(row.id), email: lower(row.email) })),
+        applyRetention(now) {
+            let removed = 0;
+            for (const row of expiredCustomers(now))
+                removed += Number(shop.customers.erase(row.email)) || 0;
+            return { action: 'delete', removed };
+        },
     });
 
     registry.register({
@@ -198,9 +305,10 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
         fields: ['email', 'name', 'cart', 'reminder consent'],
         retention: { days: CHECKOUT_KEEP_DAYS, action: 'delete', note: 'finished checkouts 90 days after they started' },
         export: (address) => shop.readCheckouts().filter((row) => mentions(row, address)),
+        retentionCandidates: (now) => shop.readCheckouts().filter((row) => checkoutExpired(row, now)).map((row) => ({ ref: String(row.ref || ''), email: lower(row.email) })),
         applyRetention(now) {
             const rows = shop.readCheckouts();
-            const kept = rows.filter((row) => row.status === 'pending' || !(now - Date.parse(row.createdAt || '') > CHECKOUT_KEEP_DAYS * DAY_MS));
+            const kept = rows.filter((row) => !checkoutExpired(row, now));
             if (kept.length !== rows.length)
                 shop.writeCheckouts(kept);
             return { action: 'delete', removed: rows.length - kept.length };
@@ -265,8 +373,9 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
         owner: 'email',
         path: 'cms/email/*',
         fields: ['opt-out rows', 'mail steps (cart reminders and the like)', 'local outbox', 'the hub\'s copy (message log, opt-out record, Brevo)'],
-        retention: { days: 90, action: 'delete', note: 'step rows 90 days after they close; opt-outs while the site exists (as a hash after an erase)' },
+        retention: { days: 90, action: 'delete', note: 'step rows 90 days after they close, rows without an address 30 days; opt-outs while the site exists (as a hash after an erase)' },
         export: (address) => emailEngine.exportEmail(address),
+        retentionCandidates: (now) => emailEngine.retentionCandidates(now),
         applyRetention: (now) => emailEngine.applyRetention(now),
         async erase(address) {
             const result = await emailEngine.eraseEmail(address);
@@ -292,6 +401,10 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
             return null;
         }
     };
+    const expiredArchives = (now) => archiveFiles().filter((name) => {
+        const made = Date.parse(readArchive(name)?.archivedAt || '') || statSync(join(archiveDir, name)).mtimeMs;
+        return now - made > ARCHIVE_DAYS * DAY_MS;
+    });
     registry.register({
         id: 'test-archive',
         owner: 'shop',
@@ -334,14 +447,12 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
             }
             return { action: 'delete', removed };
         },
+        retentionCandidates: (now) => expiredArchives(now).map((name) => ({ ref: name, email: '' })),
         applyRetention(now) {
             let removed = 0;
-            for (const name of archiveFiles()) {
-                const made = Date.parse(readArchive(name)?.archivedAt || '') || statSync(join(archiveDir, name)).mtimeMs;
-                if (now - made > ARCHIVE_DAYS * DAY_MS) {
-                    rmSync(join(archiveDir, name), { force: true });
-                    removed += 1;
-                }
+            for (const name of expiredArchives(now)) {
+                rmSync(join(archiveDir, name), { force: true });
+                removed += 1;
             }
             return { action: 'delete', removed };
         },

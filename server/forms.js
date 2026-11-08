@@ -172,8 +172,51 @@ export function errorMessageFor(language = '') {
     const lang = String(language || 'en').toLowerCase().split(/[-_]/)[0];
     return DEFAULT_ERROR[lang] || DEFAULT_ERROR.en;
 }
-/** Browser runtime at `/api/cms/forms-runtime.js`. Capture-phase submit, then JSON POST. */
-export function formsRuntimeScript({ messages = {}, timeTrap = false } = {}) {
+/**
+ * The privacy line part of the forms runtime: once the page is ready, an empty
+ * `[data-cms-slot="legal.privacyNotice"]` gets the line (a slot that holds text already is left as the
+ * template made it); without a slot, each listed form gets one `<p data-cms-privacy-line>` at its end.
+ * Built with createElement and textContent only; the link only for a site path or an https address.
+ */
+function privacyLineRuntime(privacy) {
+    const forms = (Array.isArray(privacy.forms) ? privacy.forms : []).map((id) => String(id).slice(0, 120));
+    const href = String(privacy.href || '');
+    const cfg = JSON.stringify({
+        forms,
+        text: String(privacy.text || ''),
+        linkText: String(privacy.linkText || ''),
+        href: (href.charAt(0) === '/' && href.charAt(1) !== '/') || href.startsWith('https://') ? href : '',
+    }).replace(/</g, '\\u003c');
+    return `
+try { (function(P){
+  function line(){
+    var p = document.createElement('p'); p.className = 'cms-privacy-line'; p.setAttribute('data-cms-privacy-line', '');
+    p.style.cssText = 'margin:8px 0 0;font-size:.85em;opacity:.85;';
+    p.appendChild(document.createTextNode(P.text));
+    if (P.href && P.linkText){ p.appendChild(document.createTextNode(' ')); var a = document.createElement('a'); a.setAttribute('href', P.href); a.textContent = P.linkText; p.appendChild(a); }
+    return p;
+  }
+  function place(){
+    var slot = document.querySelector('[data-cms-slot="legal.privacyNotice"]');
+    if (slot){
+      if (!slot.hasAttribute('data-cms-privacy-line') && !(slot.textContent || '').trim()){ slot.setAttribute('data-cms-privacy-line', ''); var l = line(); while (l.firstChild) slot.appendChild(l.firstChild); }
+      return;
+    }
+    for (var i = 0; i < P.forms.length; i++){
+      var nodes = document.querySelectorAll('[data-cms-form="' + String(P.forms[i]).replace(/["\\\\]/g, '') + '"]');
+      for (var j = 0; j < nodes.length; j++){ if (!nodes[j].querySelector('[data-cms-privacy-line]')) nodes[j].appendChild(line()); }
+    }
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', place); else place();
+})(${cfg}); } catch(e) {}`;
+}
+
+/**
+ * Browser runtime at `/api/cms/forms-runtime.js`. Capture-phase submit, then JSON POST. `privacy`
+ * ({ forms, text, linkText, href }, server/email/privacy.js formsPrivacyConfig) adds the privacy line
+ * under those forms; without it the script is exactly as before.
+ */
+export function formsRuntimeScript({ messages = {}, timeTrap = false, privacy = null } = {}) {
     const config = JSON.stringify({
         success: messages.success || {},
         error: messages.error || DEFAULT_ERROR.en,
@@ -264,7 +307,7 @@ document.addEventListener('keydown', function(e){
 try {
   var q = new URLSearchParams(location.search); var okId = q.get('cms-form')==='ok' ? q.get('form') : null;
   if (okId){ var el = document.querySelector('[data-cms-form="'+okId.replace(/"/g,'')+'"]'); if (el){ showSuccess(el, el.getAttribute('data-cms-success') || CFG.success[okId] || ''); el.scrollIntoView({block:'center'}); } }
-} catch(err) {}${timeTrap ? "\ntry { fetch('/api/cms/forms/ts', { headers:{ Accept:'application/json' }, credentials:'same-origin' }).then(function(r){ return r.ok ? r.json() : null; }).then(function(d){ if (d && d.ts) window.__cmsTs = d.ts; }).catch(function(){}); } catch(e) {}" : ""}
+} catch(err) {}${timeTrap ? "\ntry { fetch('/api/cms/forms/ts', { headers:{ Accept:'application/json' }, credentials:'same-origin' }).then(function(r){ return r.ok ? r.json() : null; }).then(function(d){ if (d && d.ts) window.__cmsTs = d.ts; }).catch(function(){}); } catch(e) {}" : ""}${privacy && Array.isArray(privacy.forms) && privacy.forms.length ? privacyLineRuntime(privacy) : ""}
 try { var s=document.createElement('script'); s.src='/api/cms/analytics/collect.js'; s.defer=true; document.head.appendChild(s); } catch(e) {}
 })();`;
 }

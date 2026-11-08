@@ -4,22 +4,38 @@
  *
  * Every store that holds personal data registers
  *   { id, owner, path, fields, retention: { days, action }, export(email), erase(email, ctx),
- *     applyRetention?(now) }
+ *     retentionCandidates?(now), applyRetention?(now) }
  * - exportFor(email) returns one JSON object with a section per registered store.
  * - erase(email, { actor, reason }) calls every store's erase, then appends an audit row to
  *   {dataPath}/cms/private/state/privacy-audit.jsonl holding a SHA-256 tombstone of the address,
  *   never the address itself: where the free-text reason names the address, the row holds
  *   [e-post] instead (reasonWithoutAddress; the routes pass the same text to the sign-in audit).
- * - applyRetention(now) runs each store's own retention rule (the daily privacy.retention job).
+ * - applyRetention(now) is the daily privacy.retention job. A store's retentionCandidates(now) lists
+ *   the rows past their keep time ([{ ref, email }]); its applyRetention(now) removes exactly those.
+ *   In `report` mode (the default; server/privacy/settings.js) the job only counts the candidates per
+ *   store and saves the report (cms/private/state/privacy-retention.json, also in the heartbeat). In
+ *   `delete` mode it first makes a backup set before the site's first deletion (none is removed when
+ *   the backup fails), then removes, and writes one audit row per store with the tombstones of the
+ *   removed addresses.
  * The backups and the event outbox are registered from their own modules' descriptors
  * (BACKUP_PERSONAL_DATA_STORE in server/backup.js, EVENTS_PERSONAL_DATA_STORE in server/events.js):
  * an erasure reaches a backup when the backup expires, and blanks the address in the outbox at once.
  */
 import { createHash } from 'crypto';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
-import { BACKUP_PERSONAL_DATA_STORE } from '../backup.js';
+import { writeJsonAtomic } from '../atomic-write.js';
+import { BACKUP_PERSONAL_DATA_STORE, backupDataDir } from '../backup.js';
 import { createJsonlFile } from '../jsonl-file.js';
+import { createCustomerAccessLog, customerAccessStore } from './access-log.js';
+import { createPiiHasher } from './ip-hash.js';
 import { addressMatcher } from './match.js';
+import { readPrivacySettings } from './settings.js';
+
+/** At most this many address tombstones go into one retention audit row. */
+export const RETENTION_AUDIT_EMAILS_MAX = 500;
+/** The label of the backup set made before a site's first retention deletion. */
+export const RETENTION_BACKUP_LABEL = 'before-retention';
 
 /** An address: an apostrophe may stand in the local part (o'neil@), never in the domain. */
 const EMAIL_RE = /^[^\s@<>,;"]+@[^\s@<>,;"']+\.[^\s@<>,;"']+$/;
@@ -58,13 +74,23 @@ export function privacyAuditPath(dataPath) {
     return join(String(dataPath || ''), 'cms', 'private', 'state', 'privacy-audit.jsonl');
 }
 
+/** {dataPath}/cms/private/state/privacy-retention.json: the last retention report. */
+export function privacyRetentionPath(dataPath) {
+    return join(String(dataPath || ''), 'cms', 'private', 'state', 'privacy-retention.json');
+}
+
 /** The backups entry (export reads nothing; erasure waits for the backup to expire). */
 export const BACKUPS_STORE = BACKUP_PERSONAL_DATA_STORE;
 
-/** A registry for one site. Options: dataPath, clock, log. */
-export function createPrivacyRegistry({ dataPath, clock = () => Date.now(), log = console } = {}) {
+/**
+ * A registry for one site. Options: dataPath, clock, log, retentionMode() (default: the site's
+ * privacy settings) and backup(now) (default: a backup set labelled before-retention).
+ */
+export function createPrivacyRegistry({ dataPath, clock = () => Date.now(), log = console, retentionMode = () => readPrivacySettings(dataPath).retention.mode, backup = (now) => backupDataDir(dataPath, RETENTION_BACKUP_LABEL, { now: new Date(now) }) } = {}) {
     const stores = new Map();
     const audit = createJsonlFile(privacyAuditPath(dataPath));
+    /** The API's customer-read log. Registered below; the same object is what the routes record on. */
+    const accessLog = createCustomerAccessLog({ dataPath, clock, hasher: createPiiHasher({ dataPath }) });
 
     /** Add a store. An id can be registered once. */
     function register(store) {
@@ -136,20 +162,129 @@ export function createPrivacyRegistry({ dataPath, clock = () => Date.now(), log 
         return { email: row.email, results, failed };
     }
 
-    /** Run each store's retention rule. Resolves { id: result }. */
-    async function applyRetention(now = clock()) {
-        const out = {};
+    /** The last saved retention report, or null before the first run. */
+    function retentionReport() {
+        try {
+            const file = privacyRetentionPath(dataPath);
+            const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
+            return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+        }
+        catch {
+            return null;
+        }
+    }
+
+    function currentMode() {
+        try {
+            return retentionMode() === 'delete' ? 'delete' : 'report';
+        }
+        catch {
+            return 'report';
+        }
+    }
+
+    /** The unique tombstones of the candidates' addresses (at most RETENTION_AUDIT_EMAILS_MAX). */
+    function tombstones(list) {
+        const out = new Set();
+        for (const row of list || []) {
+            const address = normalizePrivacyEmail(row?.email);
+            if (address)
+                out.add(emailTombstone(address));
+            if (out.size >= RETENTION_AUDIT_EMAILS_MAX)
+                break;
+        }
+        return [...out];
+    }
+
+    /**
+     * The daily retention job. `mode` defaults to the site's setting: `report` counts each store's
+     * candidates and removes nothing; `delete` backs up before the site's first deletion and then
+     * removes them, with one audit row per store. Saves and resolves the report: { version, mode, at,
+     * stores: { id: { action, candidates, removed } }, totals: { candidates, removed }, firstDeletion,
+     * error? }.
+     */
+    async function applyRetention(now = clock(), { mode: wanted = '' } = {}) {
+        const mode = wanted === 'delete' || wanted === 'report' ? wanted : currentMode();
+        const at = new Date(now).toISOString();
+        const report = { version: 1, mode, at, stores: {}, totals: { candidates: 0, removed: 0 }, firstDeletion: retentionReport()?.firstDeletion || null };
+        const found = new Map();
         for (const store of stores.values()) {
-            if (typeof store.applyRetention !== 'function')
-                continue;
-            try {
-                out[store.id] = (await store.applyRetention(now)) ?? null;
+            const action = clean(store.retention?.action, 20) || 'delete';
+            if (typeof store.retentionCandidates === 'function') {
+                try {
+                    const list = await store.retentionCandidates(now);
+                    const rows = Array.isArray(list) ? list : [];
+                    found.set(store.id, rows);
+                    report.stores[store.id] = { action, candidates: rows.length, removed: 0 };
+                    report.totals.candidates += rows.length;
+                }
+                catch (error) {
+                    report.stores[store.id] = { action, candidates: null, removed: 0, error: clean(error?.message || error, 120) };
+                }
             }
-            catch (error) {
-                out[store.id] = { error: clean(error?.message || error, 120) };
+            else if (typeof store.applyRetention === 'function') {
+                report.stores[store.id] = { action, candidates: null, removed: 0 };
             }
         }
-        return out;
+        if (mode === 'delete') {
+            const unknown = [...stores.values()].some((store) => typeof store.applyRetention === 'function' && !found.has(store.id));
+            if (!report.firstDeletion && (report.totals.candidates > 0 || unknown)) {
+                try {
+                    const set = await backup(now);
+                    report.firstDeletion = { backupId: clean(set?.id, 200), at };
+                }
+                catch (error) {
+                    log.warn?.(`[cms] The backup before the first retention deletion failed (${error?.code || error?.message || 'error'}); nothing was removed.`);
+                    report.error = 'backup_failed';
+                }
+            }
+            for (const store of report.error ? [] : stores.values()) {
+                if (typeof store.applyRetention !== 'function')
+                    continue;
+                const list = found.get(store.id);
+                // A store that listed nothing has nothing to remove (and is not touched).
+                if (list && !list.length)
+                    continue;
+                try {
+                    const result = (await store.applyRetention(now)) ?? null;
+                    const removed = Number(result?.removed ?? result?.changed) || 0;
+                    report.stores[store.id] = { ...report.stores[store.id], removed, ...(result?.skipped ? { skipped: clean(result.skipped, 40) } : {}) };
+                    report.totals.removed += removed;
+                    if (removed) {
+                        try {
+                            audit.append(JSON.stringify({ at, action: 'retention', store: store.id, removed, emails: tombstones(list), backupId: report.firstDeletion?.backupId || '' }));
+                        }
+                        catch (error) {
+                            log.warn?.(`[cms] The retention audit row could not be written (${error?.code || 'error'}).`);
+                        }
+                    }
+                }
+                catch (error) {
+                    report.stores[store.id] = { ...report.stores[store.id], error: clean(error?.message || error, 120) };
+                }
+            }
+        }
+        try {
+            writeJsonAtomic(privacyRetentionPath(dataPath), report);
+        }
+        catch (error) {
+            log.warn?.(`[cms] The retention report could not be saved (${error?.code || 'error'}).`);
+        }
+        return report;
+    }
+
+    /** The heartbeat's retention block (counts per store, no address), or null before the first run. */
+    function retentionHeartbeat() {
+        const report = retentionReport();
+        if (!report)
+            return null;
+        const candidates = {};
+        const removed = {};
+        for (const [id, row] of Object.entries(report.stores || {})) {
+            candidates[id] = row?.candidates ?? null;
+            removed[id] = Number(row?.removed) || 0;
+        }
+        return { mode: report.mode === 'delete' ? 'delete' : 'report', at: clean(report.at, 40), candidates, removed, firstDeletion: report.firstDeletion || null, ...(report.error ? { error: clean(report.error, 40) } : {}) };
     }
 
     /** Audit rows of exports and erasures, newest first (tombstones only). */
@@ -173,5 +308,6 @@ export function createPrivacyRegistry({ dataPath, clock = () => Date.now(), log 
     }
 
     register({ ...BACKUPS_STORE, owner: 'platform' });
-    return { register, list, exportFor, erase, applyRetention, auditRows, noteExport, has: (id) => stores.has(id) };
+    register(customerAccessStore(accessLog));
+    return { register, list, exportFor, erase, applyRetention, retentionReport, retentionHeartbeat, retentionMode: currentMode, auditRows, noteExport, accessLog, has: (id) => stores.has(id) };
 }

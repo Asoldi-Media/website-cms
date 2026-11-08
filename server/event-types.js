@@ -31,6 +31,7 @@ export const EVENT_TYPES = Object.freeze([
     { type: 'features.changed', emittedBy: 'features', since: '2.3.0', note: '{rev, set, by}' },
     { type: 'settings.applied', emittedBy: 'settings spec', since: '2.3.0', note: '{rev, source, applied, conflicts, forced}' },
     { type: 'experiment.finished', emittedBy: 'experiments', since: null, note: 'split tests' },
+    { type: 'review.request_due', emittedBy: 'reviews', since: null, note: '{orderId, productIds}: a review request is due for an order (the email automations send it)' },
 ]);
 
 /** Every catalogued type name. */
