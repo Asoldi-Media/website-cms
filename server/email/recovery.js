@@ -237,13 +237,16 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
     /** The buyer replaced this still-open intent. No address and no hash remain on it. */
     function closeReplaced(intent, nowMs) {
         const at = iso(nowMs);
+        // A row that already mailed a step keeps a hash, so the cooldown and frequency guards still see it.
+        const mailed = (intent.steps || []).some((step) => step?.result === 'sent');
+        const hash = mailed ? intent.emailHash || hashEmail(normalizeCustomerEmail(intent.email)) : '';
         intent.status = 'stopped';
         intent.closeReason = 'replaced';
         intent.closedAt = at;
         intent.updatedAt = at;
         intent.pausedReason = '';
         intent.email = '';
-        intent.emailHash = '';
+        intent.emailHash = mailed ? hash : '';
         intent.name = '';
     }
 
@@ -581,12 +584,15 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
             // A still-open intent named by the cart moves to the corrected address. When that
             // address already has its own open intent, the named one is closed with no address.
             const named = cart.ri
-                ? data.items.find((row) => row?.id === cart.ri && row.kind === KIND && row.status === 'open')
+                ? data.items.find((row) => row?.id === cart.ri && row.kind === KIND && OPEN_STATUSES.includes(row.status))
                 : null;
-            if (named && intent && named.id !== intent.id)
+            if (named && intent && named.id !== intent.id && (named.status === 'open' || normalizeCustomerEmail(named.email)))
                 closeReplaced(named, now);
-            else if (named && !intent)
+            else if (named && !intent && named.status === 'open')
                 intent = named;
+            else if (named && !intent && normalizeCustomerEmail(named.email))
+                // Past 'open' the old address may have mail queued or sent: stop it and start fresh.
+                closeReplaced(named, now);
             else if (!intent && cart.ri) {
                 const held = data.items.find((row) => row?.id === cart.ri && row.kind === KIND && OPEN_STATUSES.includes(row.status) && !normalizeCustomerEmail(row.email));
                 if (held)

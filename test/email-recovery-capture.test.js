@@ -340,3 +340,31 @@ test('a late expiry reuses the stopped row of that checkout', async () => {
     assert.equal(report.data.recovery.abandoned, 1);
   });
 });
+
+test('a corrected address after step 0 went out stops the old intent and sends no step 1 to it', async () => {
+  await withEmailSite(async ({ base, hub, admin, cms, dataPath, email }) => {
+    await shopSettings(base, admin, { checkout: { reminderConsent: true }, seller: SELLER });
+    assert.equal((await api(base, admin, 'PUT', '/email/settings', { recovery: { steps: [{ delayMinutes: 60 }, { delayMinutes: 20160 }] } })).status, 200);
+    const product = await createProduct(base, admin, { name: 'Lue', price: 300, stockQty: 50 });
+    const v = browser(base);
+    await v.post('/cart/add', { product: product.id });
+    await v.get('/cart');
+    await v.postJson('/cart/options', { email: 'ola@exmaple.test', consent: true });
+    const t0 = Date.parse(rows(dataPath)[0].lastActivityAt);
+    await tickAt(cms, t0 + 61 * MIN);
+    await tickAt(cms, t0 + 122 * MIN);
+    const sent = () => email.sends.filter((send) => send.kind === 'cart-recovery');
+    assert.equal(sent().length, 1);
+    await v.postJson('/cart/options', { email: 'ola@example.com', consent: true });
+    const old = rows(dataPath).find((row) => row.closeReason === 'replaced');
+    assert.ok(old, 'the old intent is stopped as replaced');
+    assert.equal(old.email, '');
+    assert.ok(old.emailHash.startsWith('hmac:'), 'a mailed row keeps its hash');
+    const start = await v.post('/checkout', { provider: 'stripe', terms: '1', consent: '1', email: 'ola@example.com' });
+    assert.equal(start.status, 303);
+    await payStripe(hub, v, start.location.split('/').pop());
+    await tickAt(cms, t0 + 14 * DAY + 70 * MIN);
+    await tickAt(cms, t0 + 14 * DAY + 130 * MIN);
+    assert.equal(sent().length, 1, 'only step 0 goes out');
+  });
+});

@@ -55,7 +55,7 @@ For each processing that does not rest on consent or the contract:
 - Necessity: counts and cart values need no address; a row without reminder consent keeps only a
   salted hash of the address once the cart is left.
 - Balancing: no contact is made; the hash cannot be read back.
-- Safeguards: such rows are deleted after 30 days; they never become customer records.
+- Safeguards: such rows are deleted after 30 days (an emptied cart keeps the address up to 30 days first, so such a row is gone after about 60); they never become customer records.
 
 **The opt-out record.**
 - Purpose: honour an unsubscribe for good, also after the person's data is erased.
