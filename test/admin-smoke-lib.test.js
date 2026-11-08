@@ -7,7 +7,7 @@ import { fingerprint, createAxeCache } from '../scripts/admin-smoke/axe-cache.mj
 import { classifyFlow } from '../scripts/admin-smoke/flows.mjs';
 import { writePng, diffPng, overRatio } from '../scripts/admin-smoke/png-diff.mjs';
 import { KEYBOARD_COVERAGE, NON_INTERACTIVE, uncoveredExports } from '../scripts/admin-smoke/gallery.mjs';
-import { parseArgs, smokeOptions } from '../scripts/admin-smoke/args.mjs';
+import { parseArgs, shrinkRefusal, smokeOptions } from '../scripts/admin-smoke/args.mjs';
 import { routePaths } from '../scripts/admin-smoke/routes.mjs';
 
 function solid(width, height, rgba) {
@@ -151,14 +151,14 @@ test('smoke options and the route list', () => {
   assert.equal(defaults.presets, 'all');
   assert.equal(defaults.jobs, 4);
   assert.deepEqual(defaults.widths, [1440, 390]);
+  assert.deepEqual(defaults.axeWidths, [1440, 390]);
   const routes = routePaths();
   assert.ok(routes.some((r) => r.path === '/products/new'));
   assert.ok(routes.some((r) => r.id === 'blog.item' && r.path === '/blog/1'));
   assert.ok(routes.every((r) => !r.path.includes(':')));
   assert.equal(routes.some((r) => r.route.redirect), false);
   const pending = JSON.parse(readFileSync(new URL('../scripts/admin-smoke/axe-pending.json', import.meta.url), 'utf8'));
-  assert.ok(pending.home.label > 0);
-  assert.equal(pending.home['color-contrast'], undefined);
+  assert.deepEqual(pending, {});
 });
 
 test('the pending file names known routes, axe rule ids and positive counts only', () => {
@@ -169,4 +169,13 @@ test('the pending file names known routes, axe rule ids and positive counts only
   assert.ok(pendingFileProblems({ ...pending, home: { label: 0 } }, ids).some((p) => p.includes('count 0')));
   assert.ok(pendingFileProblems({ ...pending, home: { 'color-contrast': 2 } }, ids).some((p) => p.includes('color-contrast')));
   assert.ok(pendingFileProblems({ ...pending, home: {} }, ids).some((p) => p.includes('no rules')));
+});
+
+test('--shrink-pending is refused unless every preset runs at both widths', () => {
+  const run = (argv) => shrinkRefusal(smokeOptions(argv, { cpus: 8 }));
+  assert.equal(run([]), '');
+  assert.equal(run(['--preset', 'all', '--shrink-pending']), '');
+  assert.match(run(['--preset', 'it-services', '--shrink-pending']), /--preset all/);
+  assert.match(run(['--shrink-pending', '--widths', '1440']), /1440 and 390/);
+  assert.match(run(['--shrink-pending', '--axe-widths', '1440']), /1440 and 390/);
 });

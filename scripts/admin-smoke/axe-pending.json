@@ -1,16 +1,1 @@
-{
-  "home": { "label": 1 },
-  "orders": { "select-name": 1 },
-  "orders.abandoned": { "select-name": 1 },
-  "orders.item": { "select-name": 1 },
-  "products": { "label": 1 },
-  "products.new": { "label": 1 },
-  "products.item": { "label": 1 },
-  "collections.item": { "label": 1 },
-  "bookings": { "label": 1, "select-name": 1 },
-  "marketing.email": { "select-name": 1 },
-  "marketing.email.templates": { "frame-title": 1, "scrollable-region-focusable": 1 },
-  "site": { "select-name": 1 },
-  "settings.tax": { "label": 1, "select-name": 1 },
-  "settings.files": { "label": 1 }
-}
+{}

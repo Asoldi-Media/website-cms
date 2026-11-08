@@ -4,7 +4,7 @@
  * every route at the given widths, axe once per page structure, and the flows the preset names.
  *
  *   node scripts/admin-smoke.mjs [--preset all|<id>[,<id>...]] [--widths 1440,390] [--jobs N]
- *        [--axe-widths 1440] [--no-flows] [--no-gallery] [--baseline <dir>] [--shrink-pending]
+ *        [--axe-widths 1440,390] [--no-flows] [--no-gallery] [--baseline <dir>] [--shrink-pending]
  *        [--out test-results/admin] [--port 4700] [--modules <dir>] [--cdp <url>]
  *        [--public-host <name|ip|auto>]
  *
@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { smokeOptions } from './admin-smoke/args.mjs';
+import { shrinkRefusal, smokeOptions } from './admin-smoke/args.mjs';
 import { AXE_TAGS, judgeAxe, observeLegacy, shrinkCandidates, shrinkPending } from './admin-smoke/axe-pending.mjs';
 import { axeMemo, fingerprint } from './admin-smoke/axe-cache.mjs';
 import { runFlows } from './admin-smoke/flows.mjs';
@@ -277,7 +277,7 @@ async function runPreset(browser, preset, index, options) {
               if (overRatio(diff, 0.005)) fail(`${where}: screenshot differs ${(diff.ratio * 100).toFixed(2)}%`);
             }
           }
-          const axeHere = options.axeWidths.includes(width) || (width === 390 && routeIndex === 0);
+          const axeHere = options.axeWidths.includes(width);
           if (axeHere && AxeBuilder) await timed('axe', () => scanAxe(p, { where, routeId: route.id, width, full: routeIndex === 0, AxeBuilder, pending, observed, scanned, ok, fail, note }));
           else if (axeHere) note(`${where}: axe skipped (@axe-core/playwright is not installed)`);
         }
@@ -445,6 +445,11 @@ async function runGalleryJob(browser, options, port) {
 async function main() {
   const started = Date.now();
   const options = smokeOptions(process.argv.slice(2), { cpus: os.cpus().length });
+  const refusal = shrinkRefusal(options);
+  if (refusal) {
+    console.error(refusal);
+    process.exit(2);
+  }
   options.out = path.resolve(options.out || path.join(ROOT, 'test-results', 'admin'));
   if (options.baseline) options.baseline = path.resolve(options.baseline);
   if (!existsSync(path.join(ROOT, 'admin-dist', 'index.html'))) {

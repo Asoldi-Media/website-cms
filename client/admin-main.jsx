@@ -9,6 +9,7 @@ import { AdminApp } from './app/AdminApp.jsx';
 import { api, getToken } from './api.js';
 import './ui/tokens.css';
 import './admin.css';
+import { watchLegacyPanels } from './panels/shared/legacy-watch.js';
 
 const UiGallery = lazy(() => import('./ui/UiGallery.jsx'));
 const GALLERY_HASH = '#/__ui';
@@ -50,4 +51,5 @@ function Root() {
 const root = document.getElementById('root');
 if (!root)
     throw new Error('Admin root #root is missing');
+watchLegacyPanels();
 createRoot(root).render(<Root />);
