@@ -8,6 +8,7 @@ import { useT } from '../../i18n/index.js';
 import { Card, Page } from '../../ui/Layout.jsx';
 import { ShopOverviewPanel } from '../shop/ShopOpsPanels.jsx';
 import '../shared/legacy-panel.css';
+import { useLegacyRepair } from '../shared/LegacyPanel.jsx';
 
 /** Where the shop overview's tiles lead. */
 const OVERVIEW_LINKS = { orders: '/orders', products: '/products', bookings: '/bookings', reviews: '/reviews', subscriptions: '/marketing/subscriptions', abandoned: '/orders/abandoned' };
@@ -15,6 +16,7 @@ const OVERVIEW_LINKS = { orders: '/orders', products: '/products', bookings: '/b
 /** The landing page after sign-in. */
 export function HomeScreen({ ctx, title }) {
   const { t } = useT();
+  useLegacyRepair();
   const shortcuts = ctx.groups.filter((group) => group.id !== 'home');
   const name = ctx.actor?.name || ctx.actor?.username || '';
   return (

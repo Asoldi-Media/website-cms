@@ -53,7 +53,7 @@ It adds the session token, sends and parses JSON, and handles errors in one way:
 Checks:
 
 - `npm test` renders every primitive to HTML and checks names, labels, ids, ARIA references, token contrast and the source rules above (`test/ui-primitives.test.js`, `test/ui-models.test.js`, `test/admin-api.test.js`).
-- `npm run build:admin && npm run test:ui-gallery` opens the gallery in Chromium: keyboard operation of tabs, menus, combobox, switch, table and pagination; Escape, focus trap and focus return for every overlay; the focus ring; a contrast and labelling scan (and axe-core when installed); no horizontal scroll at 390 px; two screenshots within 0.1 % of each other (saved to `test-results/ui/`, a `baseline-ui-gallery-1440.png` there is compared too).
+- `npm run build:admin && npm run test:ui-gallery` opens the gallery in Chromium. The keyboard, axe and screenshot checks are shared with `npm run test:admin` (`scripts/admin-smoke/gallery.mjs`): every interactive primitive is operated from the keyboard and the result is checked, overlays trap focus, the focus ring is visible, axe reports no serious or critical violations at 1440 and 390 px (including with an overlay open), and two screenshots stay within 0.1 % of each other (saved to `test-results/ui/`, a `baseline-ui-gallery-1440.png` there is compared too). See [docs/admin-testing.md](docs/admin-testing.md).
 
 On the operator PC the browser check runs in a throwaway container next to the Maker's browser:
 

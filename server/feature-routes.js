@@ -152,6 +152,8 @@ export const ROUTE_FEATURES = Object.freeze({
     'PUT /categories/:id': 'shop',
     'DELETE /categories/:id': 'shop',
     'GET /products': 'shop',
+    'GET /products/:id/handle-check': 'shop',
+    'GET /products/:handleOrId': 'shop',
     'POST /products': 'shop',
     'PUT /products/:id': 'shop',
     'DELETE /products/:id': 'shop',

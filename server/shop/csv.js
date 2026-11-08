@@ -2,6 +2,8 @@
  * Product CSV import (WooCommerce or Shopify export headers, variants included)
  * and export (WooCommerce-compatible, so our own export re-imports).
  */
+import { sanitizeDescription } from '../catalog.js';
+import { htmlToText } from '../sanitize.js';
 import { parseMajor } from './money.js';
 import { productVariants } from './product.js';
 
@@ -49,10 +51,6 @@ function csvCell(value) {
 /** Rows to CSV text with quoting. */
 export function toCsv(header, rows) {
   return `\uFEFF${[header, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n')}\r\n`;
-}
-
-function stripHtml(html) {
-  return String(html || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function price(value) {
@@ -111,9 +109,11 @@ function fromWoo(rows) {
       salePrice: regular !== '' && sale !== '' && sale < regular ? sale : '',
       saleFrom: r['Date sale price starts'] || '',
       saleTo: r['Date sale price ends'] || '',
-      description: stripHtml(r.Description || r['Short description']),
-      subtitle: stripHtml(r['Short description']).slice(0, 200),
-      imageUrl: String(r.Images || '').split(',')[0].trim(),
+      description: sanitizeDescription(r.Description || r['Short description']),
+      subtitle: htmlToText(r['Short description']).slice(0, 200),
+      tags: r.Tags || '',
+      imageUrl: String(r.Images || '').split(',').map((url) => url.trim()).filter(Boolean)[0] || '',
+      images: String(r.Images || '').split(',').map((url) => url.trim()).filter(Boolean).slice(0, 20).map((url) => ({ url, alt: '' })),
       category: wooCategory(r.Categories),
       stockQty: int(r.Stock),
       soldOut: r['In stock?'] !== undefined && r['In stock?'] !== '' && !truthy(r['In stock?']) && int(r.Stock) === '',
@@ -151,6 +151,13 @@ function fromWoo(rows) {
   return { products, errors };
 }
 
+function addShopifyImage(product, row) {
+  const url = String(row['Image Src'] || '').trim();
+  if (!url || product.images.length >= 20 || product.images.some((image) => image.url === url)) return;
+  product.images.push({ url, alt: product.images.length ? '' : (row['Image Alt Text'] || '') });
+  if (!product.imageUrl) product.imageUrl = url;
+}
+
 function fromShopify(rows) {
   const errors = [];
   const byHandle = new Map();
@@ -166,13 +173,29 @@ function fromShopify(rows) {
         errors.push({ row: i + 2, message: 'Første rad for produktet mangler Title.' });
         return;
       }
-      product = { importId: handle, name: r.Title, description: stripHtml(r['Body (HTML)']), brand: r.Vendor || '', category: String(r['Product Category'] || '').split('>').pop().trim() || r.Type || '', imageUrl: r['Image Src'] || '', options: [], variants: [], kind: 'physical', _rows: [] };
+      product = {
+        importId: handle,
+        name: r.Title,
+        description: sanitizeDescription(r['Body (HTML)']),
+        brand: r.Vendor || '',
+        category: String(r['Product Category'] || '').split('>').pop().trim() || r.Type || '',
+        tags: r.Tags || '',
+        status: ['draft', 'archived'].includes(String(r.Status || '').trim().toLowerCase()) ? 'draft' : 'active',
+        seo: { title: r['SEO Title'] || '', description: r['SEO Description'] || '' },
+        imageUrl: '',
+        images: [],
+        options: [],
+        variants: [],
+        kind: 'physical',
+        _rows: [],
+      };
       for (let n = 1; n <= 3; n += 1) {
         const name = r[`Option${n} Name`];
         if (name && name !== 'Title') product.options.push({ name, values: [] });
       }
       byHandle.set(handle, product);
     }
+    addShopifyImage(product, r);
     if (!r['Variant Price'] && !r['Variant SKU'] && !r['Option1 Value']) return;
     product._rows.push(r);
   });

@@ -1,0 +1,289 @@
+{
+  "about": "Booking services, appointments across two weeks, reviews and a team.",
+  "anchor": "2026-01-15T12:00:00.000Z",
+  "data": {
+    "bookings": [
+      {
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "customerEmail": "siri.dal@example.com",
+        "customerName": "Siri Dal",
+        "end": "2026-01-16T09:45:00.000Z",
+        "id": "bk1",
+        "productId": "p1",
+        "productName": "Klipp",
+        "quantity": 1,
+        "staffId": "jonas",
+        "staffName": "Jonas Mo",
+        "start": "2026-01-16T09:00:00.000Z",
+        "status": "confirmed"
+      },
+      {
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "customerEmail": "even.haug@example.com",
+        "customerName": "Even Haug",
+        "end": "2026-01-17T10:30:00.000Z",
+        "id": "bk2",
+        "productId": "p2",
+        "productName": "Farge",
+        "quantity": 1,
+        "staffId": "sara",
+        "staffName": "Sara Holm",
+        "start": "2026-01-17T09:00:00.000Z",
+        "status": "confirmed"
+      },
+      {
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "customerEmail": "mina.rod@example.com",
+        "customerName": "Mina Rod",
+        "end": "2026-01-18T09:45:00.000Z",
+        "id": "bk3",
+        "productId": "p1",
+        "productName": "Klipp",
+        "quantity": 1,
+        "staffId": "jonas",
+        "staffName": "Jonas Mo",
+        "start": "2026-01-18T09:00:00.000Z",
+        "status": "confirmed"
+      },
+      {
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "customerEmail": "torleif.aas@example.com",
+        "customerName": "Torleif Aas",
+        "end": "2026-01-20T10:30:00.000Z",
+        "id": "bk4",
+        "productId": "p2",
+        "productName": "Farge",
+        "quantity": 1,
+        "staffId": "sara",
+        "staffName": "Sara Holm",
+        "start": "2026-01-20T09:00:00.000Z",
+        "status": "confirmed"
+      },
+      {
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "customerEmail": "bente.sol@example.com",
+        "customerName": "Bente Sol",
+        "end": "2026-01-24T09:45:00.000Z",
+        "id": "bk5",
+        "productId": "p1",
+        "productName": "Klipp",
+        "quantity": 1,
+        "staffId": "jonas",
+        "staffName": "Jonas Mo",
+        "start": "2026-01-24T09:00:00.000Z",
+        "status": "confirmed"
+      },
+      {
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "customerEmail": "oddvar.nes@example.com",
+        "customerName": "Oddvar Nes",
+        "end": "2026-01-28T10:30:00.000Z",
+        "id": "bk6",
+        "productId": "p2",
+        "productName": "Farge",
+        "quantity": 1,
+        "staffId": "sara",
+        "staffName": "Sara Holm",
+        "start": "2026-01-28T09:00:00.000Z",
+        "status": "confirmed"
+      }
+    ],
+    "categories": [
+      {
+        "id": "c1",
+        "name": "Klipp",
+        "sortOrder": 1
+      }
+    ],
+    "contentEntries": {
+      "team": [
+        {
+          "featured": true,
+          "fields": {
+            "email": "sara.holm@example.com",
+            "name": "Sara Holm",
+            "role": "Frisør"
+          },
+          "handle": "sara-holm",
+          "id": "tm1",
+          "sortOrder": 1,
+          "status": "published"
+        },
+        {
+          "featured": false,
+          "fields": {
+            "email": "jonas.mo@example.com",
+            "name": "Jonas Mo",
+            "role": "Frisør"
+          },
+          "handle": "jonas-mo",
+          "id": "tm2",
+          "sortOrder": 2,
+          "status": "published"
+        }
+      ]
+    },
+    "contentTypes": {
+      "faq": false,
+      "partners": false,
+      "projects": false,
+      "services": false,
+      "team": true,
+      "testimonials": false
+    },
+    "posts": [
+      {
+        "blocks": [
+          {
+            "text": "Teksten staar her.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "excerpt": "Et kort notat.",
+        "id": "post-pub",
+        "publishedAt": "2026-01-15T12:00:00.000Z",
+        "status": "published",
+        "title": "Lokkstua: notat fra januar"
+      },
+      {
+        "blocks": [
+          {
+            "text": "Publiseres senere.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "post-sch",
+        "scheduledAt": "2027-06-15T09:00:00.000Z",
+        "status": "scheduled",
+        "title": "Lokkstua: kommer til sommeren"
+      },
+      {
+        "blocks": [
+          {
+            "text": "Ikke klart ennå.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "post-draft",
+        "status": "draft",
+        "title": "Lokkstua: utkast"
+      }
+    ],
+    "products": [
+      {
+        "booking": {
+          "durationMinutes": 45,
+          "staffIds": [
+            "sara",
+            "jonas"
+          ]
+        },
+        "categoryId": "c1",
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "p1",
+        "kind": "booking",
+        "name": "Klipp",
+        "price": 590
+      },
+      {
+        "booking": {
+          "durationMinutes": 90,
+          "staffIds": [
+            "sara"
+          ]
+        },
+        "categoryId": "c1",
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "p2",
+        "kind": "booking",
+        "name": "Farge",
+        "price": 990
+      }
+    ],
+    "reviews": [
+      {
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "email": "siri.dal@example.com",
+        "id": "rv1",
+        "name": "Siri Dal",
+        "productId": "p1",
+        "productName": "Klipp",
+        "rating": 5,
+        "reply": "",
+        "status": "approved",
+        "text": "Fornøyd med arbeidet.",
+        "verified": true
+      },
+      {
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "email": "even.haug@example.com",
+        "id": "rv2",
+        "name": "Even Haug",
+        "productId": "p1",
+        "productName": "Klipp",
+        "rating": 4,
+        "reply": "",
+        "status": "approved",
+        "text": "Fornøyd med arbeidet.",
+        "verified": true
+      }
+    ],
+    "shopSettings": {
+      "bookings": {
+        "staff": [
+          {
+            "id": "sara",
+            "name": "Sara Holm"
+          },
+          {
+            "id": "jonas",
+            "name": "Jonas Mo"
+          }
+        ],
+        "timezone": "Europe/Oslo"
+      },
+      "country": "NO",
+      "currency": "nok",
+      "seller": {
+        "address": "Brygga 1",
+        "city": "Eksempelby",
+        "email": "post@example.com",
+        "legalName": "Lokkstua Eksempel",
+        "orgNumber": "123456789",
+        "postal": "0001",
+        "vatRegistered": true
+      }
+    }
+  },
+  "expect": {
+    "flows": [
+      "publish-post",
+      "toggle-feature",
+      "toggle-feature-ui"
+    ],
+    "navGroups": [
+      "home",
+      "orders",
+      "products",
+      "customers",
+      "bookings",
+      "content",
+      "reviews",
+      "marketing",
+      "site",
+      "analytics"
+    ]
+  },
+  "id": "salon-bookings",
+  "plan": {
+    "catalogType": "normal",
+    "services": [
+      "booking"
+    ],
+    "tierId": "tier-2-seo"
+  },
+  "title": "Lokkstua, timebestilling"
+}

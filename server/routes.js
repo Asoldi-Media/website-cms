@@ -9,7 +9,7 @@ import { runLocalBlogOnce } from './local-blog-job.js';
 import { SIX_HOURS_MS, localBlogEnabled } from './local-blog.js';
 import { seedTestBlogPosts } from './test-posts.js';
 import { resolveCmsDataPath } from './data-path.js';
-import { DEFAULT_FEATURES, normalizeFeatures, publicCategory, publicProduct, resolveCatalogType, } from './catalog.js';
+import { DEFAULT_FEATURES, findPublicProduct, isPublicProduct, normalizeFeatures, publicCategory, publicProduct, queryCatalog, resolveCatalogType, slugifyHandle, validateProductInput, } from './catalog.js';
 import { filterOrders, isReadOnlyOrder, rangeFromPreset, unifiedOrders } from './orders.js';
 import { salesReport } from './shop/reports.js';
 import { createShopMode, modeSells } from './shop-mode.js';
@@ -784,23 +784,52 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             res.json({ now: new Date(clock()).toISOString(), ...result });
         });
     }
-    router.get('/catalog', async (req, res) => {
+    // A nested query or a bad product body must answer, never reject: Express 4 does not catch an async throw.
+    function answerOr500(handler) {
+        return async (req, res) => {
+            try {
+                await handler(req, res);
+            }
+            catch {
+                if (!res.headersSent)
+                    res.status(500).json({ message: 'Server error' });
+            }
+        };
+    }
+    router.get('/catalog', answerOr500(async (req, res) => {
         const config = await hubConfig.get();
-        const products = store.getAllProducts();
+        const products = store.getAllProducts().filter(isPublicProduct);
         if (!config.features.ecommerce && !products.length) {
             res.status(404).json({ message: 'Ecommerce is not enabled' });
             return;
         }
         const catalogType = resolveCatalogType(config.ecommerceCatalogType || siteSeed.catalog?.catalogType);
         const checkout = (await shop.readyProviders()).length > 0;
-        res.json({
+        const publicIds = new Set(products.map((product) => product.id));
+        const categories = store.getAllCategories();
+        const card = (product) => ({ ...publicProduct(product, { publicIds }), buyable: checkout && isBuyable(product) });
+        const body = {
             catalogType,
             name: config.name,
             checkout,
-            categories: store.getAllCategories().map(publicCategory),
-            products: products.map((product) => ({ ...publicProduct(product), buyable: checkout && isBuyable(product) })),
+            categories: categories.map(publicCategory),
+        };
+        const queried = ['category', 'collection', 'tag', 'q', 'sort', 'page', 'limit'].some((key) => req.query[key] !== undefined);
+        if (!queried) {
+            res.json({ ...body, products: products.map(card) });
+            return;
+        }
+        const result = queryCatalog(products, categories, req.query);
+        res.json({
+            ...body,
+            products: result.items.map(card),
+            page: result.page,
+            limit: result.limit,
+            total: result.total,
+            pages: result.pages,
+            facets: result.facets,
         });
-    });
+    }));
     // The hub confirms an enrollment by asking this site's own domain for the proof of a nonce the
     // CMS sent it in the last two minutes (server/hub-credential.js). Anything else is 404.
     router.get('/hub-enroll-proof', (req, res) => {
@@ -1151,10 +1180,32 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         }
         res.json({ ok: true });
     });
+    function emitProductUpdated(before, product) {
+        const keys = new Set([...Object.keys(before || {}), ...Object.keys(product || {})]);
+        const changed = [...keys].filter((key) => JSON.stringify(before?.[key]) !== JSON.stringify(product?.[key]));
+        events.emit('product.updated', { productId: product.id, handle: product.handle, status: product.status, changed });
+    }
     router.get('/products', adminAuth, attachCmsConfig, (_req, res) => {
         res.json(store.getAllProducts());
     });
-    router.post('/products', adminAuth, attachCmsConfig, async (req, res) => {
+    router.get('/products/:id/handle-check', adminAuth, (req, res) => {
+        const handle = slugifyHandle(req.query.handle);
+        if (!handle) {
+            res.status(400).json({ message: 'Invalid handle' });
+            return;
+        }
+        res.json({
+            handle,
+            available: store.isHandleAvailable(handle, req.params.id),
+            suggestion: store.suggestHandle(handle, req.params.id),
+        });
+    });
+    router.post('/products', adminAuth, attachCmsConfig, answerOr500(async (req, res) => {
+        const problem = validateProductInput(req.body || {});
+        if (problem) {
+            res.status(400).json({ message: problem.message, field: problem.field });
+            return;
+        }
         const config = req.cmsConfig || (await hubConfig.get());
         const result = store.createProduct({
             ...(req.body || {}),
@@ -1162,20 +1213,27 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             productType: req.body?.productType || resolveCatalogType(config.ecommerceCatalogType),
         });
         if (!result.ok) {
-            res.status(400).json({ message: result.error });
+            res.status(result.code === 'handle-taken' ? 409 : 400).json({ message: result.error, ...(result.code ? { code: result.code, suggestion: result.suggestion } : {}) });
             return;
         }
         emitStockChanges(events, null, result.product, shop.db.getSettings().checkout.lowStockAt);
         res.status(201).json(result.product);
-    });
+    }));
     router.put('/products/:id', adminAuth, attachCmsConfig, (req, res) => {
+        const problem = validateProductInput(req.body || {});
+        if (problem) {
+            res.status(400).json({ message: problem.message, field: problem.field });
+            return;
+        }
         const before = store.getProductById(req.params.id);
         const result = store.updateProduct(req.params.id, req.body || {});
         if (!result.ok) {
-            res.status(result.error === 'Product not found' ? 404 : 400).json({ message: result.error });
+            const status = result.code === 'handle-taken' ? 409 : (result.error === 'Product not found' ? 404 : 400);
+            res.status(status).json({ message: result.error, ...(result.code ? { code: result.code, suggestion: result.suggestion } : {}) });
             return;
         }
         emitStockChanges(events, before, result.product, shop.db.getSettings().checkout.lowStockAt);
+        emitProductUpdated(before, result.product);
         res.json(result.product);
     });
     router.delete('/products/:id', adminAuth, attachCmsConfig, (req, res) => {
@@ -1186,6 +1244,25 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         }
         res.json({ ok: true });
     });
+    router.get('/products/:handleOrId', answerOr500(async (req, res) => {
+        const config = await hubConfig.get();
+        const products = store.getAllProducts();
+        const active = products.filter(isPublicProduct);
+        if (!config.features.ecommerce && !active.length) {
+            res.status(404).json({ message: 'Ecommerce is not enabled' });
+            return;
+        }
+        const product = findPublicProduct(products, req.params.handleOrId);
+        if (!product) {
+            res.status(404).json({ message: 'Not found' });
+            return;
+        }
+        const reviews = shop.db.list('reviews').filter((row) => row.productId === product.id && row.status === 'approved').slice(-50).reverse();
+        const rating = reviews.length ? { average: reviews.reduce((sum, row) => sum + row.rating, 0) / reviews.length, count: reviews.length } : null;
+        const checkout = (await shop.readyProviders()).length > 0;
+        const publicIds = new Set(active.map((row) => row.id));
+        res.json({ ...publicProduct(product, { publicIds }), buyable: checkout && isBuyable(product), rating });
+    }));
     router.get('/settings', adminAuth, attachCmsConfig, async (req, res) => {
         const catalogType = resolveCatalogType(req.cmsConfig?.ecommerceCatalogType);
         const fallbackPreset = catalogType === 'tiers' ? 'service' : 'normal';
@@ -1590,7 +1667,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         if (!emailState.active())
             return null;
         const ctx = await emailState.renderContext();
-        return checkEmail(template.html, { kind: template.kind || 'campaign', identity: ctx.identity, subject: template.system ? template.subject : null, imageHosts: emailEngine.status().emailConfig?.imageHosts || null });
+        return checkEmail(template.html, { kind: template.kind || 'campaign', identity: ctx.identity, design: ctx.design, subject: template.system ? template.subject : null, imageHosts: emailEngine.status().emailConfig?.imageHosts || null });
     }
     router.post('/email-templates', adminAuth, async (req, res) => {
         const body = clientTemplateBody(req.body);

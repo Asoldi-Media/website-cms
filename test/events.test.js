@@ -37,7 +37,7 @@ test('event catalogue: append-only names, each emitted type is listed, reserved 
   for (const type of WIRED) assert.ok(isEventType(type), type);
   for (const row of EVENT_TYPES) assert.ok(row.emittedBy && (row.since === null || /^\d+\.\d+\.\d+$/.test(row.since)), row.type);
   const emittedNow = EVENT_TYPES.filter((row) => row.since).map((row) => row.type).sort();
-  assert.deepEqual(emittedNow, [...WIRED, 'customer.consent_changed', 'features.changed', 'settings.applied'].sort());
+  assert.deepEqual(emittedNow, [...WIRED, 'customer.consent_changed', 'features.changed', 'settings.applied', 'product.updated'].sort());
   assert.equal(isEventType('order.exploded'), false);
 });
 
