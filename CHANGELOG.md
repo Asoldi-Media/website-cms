@@ -41,6 +41,10 @@
 - Cart recovery: with the email engine on, an abandoned cart is followed up for every payment provider, and for a cart that never reached checkout, in one to three emails. With the engine off, checkout, the cart cookie and orders stay as they were, and the old one-email reminder still goes out.
 - The link in a recovery email rebuilds the cart (and can add a single-use code). A later order records whether it came from that link or from the same address within 7 days. Staff can read `GET /api/cms/email/recovery/intents` and `GET /api/cms/email/reports`.
 - A cart left without reminder consent keeps only a hash of the address, and that row is deleted after 30 days.
+- Products can be a draft or active, and store a handle, extra images, tags, SEO and a price label. The public catalog, the public product page and the shop's own product page, checkout and time slots list only active products. A handle another product already uses, including another product's id, is rejected on create and on update. See [docs/products.md](docs/products.md).
+- A product description is cleaned every time it is saved and again when it is read. Text is stored as typed unless it contains a known HTML tag, a comment, or a tag with an attribute. Markup is reduced to the same safe HTML the rest of the CMS allows, and an image in a description is kept only for an http(s) or root-relative address.
+- A tier price that was display text, such as `1499,-/mnd`, is stored as a number plus that text as the label, so the page still shows the same price. The number is the amount, not a count written in front of it (`12 mnd` before `399,-`). This runs once at startup, after a backup, and the heartbeat reports it.
+- `GET /api/cms/catalog` can search, sort and page. A nested query value is ignored, a repeated one uses its first string, and a page number that is not finite is page 1. A review for a draft product gets 404. A plan with `ctaMode` `buy` and a month or year interval is a subscription product. `GET /api/cms/products/:handle` returns one active product, including by an old handle.
 
 ## 2.2.2 (2026-10-23)
 

@@ -1,0 +1,30 @@
+[
+  {
+    "id": "c_boxer",
+    "name": "Boxere",
+    "sortOrder": 0,
+    "createdAt": "2026-03-01T09:00:00.000Z",
+    "updatedAt": "2026-03-01T09:00:00.000Z"
+  },
+  {
+    "id": "c_sokker",
+    "name": "Sokker",
+    "sortOrder": 1,
+    "createdAt": "2026-03-01T09:00:00.000Z",
+    "updatedAt": "2026-03-01T09:00:00.000Z"
+  },
+  {
+    "id": "c_tskjorter",
+    "name": "T-skjorter",
+    "sortOrder": 2,
+    "createdAt": "2026-03-01T09:00:00.000Z",
+    "updatedAt": "2026-03-01T09:00:00.000Z"
+  },
+  {
+    "id": "c_pakker",
+    "name": "Pakker",
+    "sortOrder": 3,
+    "createdAt": "2026-03-01T09:00:00.000Z",
+    "updatedAt": "2026-03-01T09:00:00.000Z"
+  }
+]

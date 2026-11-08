@@ -18,7 +18,9 @@
  */
 import { compileHtml, HtmlIndex, indexHtml, Splicer } from './html-splice.js';
 import { formatDate, formatMoney, parseAmount } from './format.js';
-import { esc, htmlToText, richText, renderBlocks, safeUrl } from './sanitize.js';
+import { descriptionHtml } from './catalog.js';
+import { holdsOnlyPhrasing, inlineParagraphs } from './description.js';
+import { esc, htmlToText, renderBlocks, safeUrl } from './sanitize.js';
 import { productVariants, variantPricing } from './shop/product.js';
 
 const SLOT = 'data-cms-slot';
@@ -169,7 +171,7 @@ function applyAction(sp, el, index, action) {
     }
   }
   if ('text' in action) sp.setInner(el, esc(action.text));
-  if ('html' in action) sp.setInner(el, action.html);
+  if ('html' in action) sp.setInner(el, action.flow && holdsOnlyPhrasing(el.tag) ? inlineParagraphs(action.html) : action.html);
   if ('list' in action) {
     // A list slot that is itself a ul/ol gets the items; any other element gets a list.
     const items = action.list.map((line) => `<li>${line}</li>`).join('');
@@ -208,6 +210,8 @@ export function productPricing(product, ctx) {
 }
 
 function priceOf(product, ctx) {
+  const label = compact(product?.priceLabel);
+  if (label) return label;
   const { price } = productPricing(product, ctx);
   const raw = price ?? product?.price;
   if (raw == null || raw === '') return '';
@@ -243,7 +247,7 @@ function productActions(product, ctx, categories) {
   const soldOut = !!product?.soldOut;
   const priceText = contact ? '' : priceOf(product, ctx);
   const compare = comparePriceText(product, ctx);
-  const description = richText(product?.description);
+  const description = descriptionHtml(product?.description);
   const included = (product?.included || []).map(compact).filter(Boolean);
   const extras = (product?.extraTexts || []).map(compact).filter(Boolean);
   const options = product?.extraOptions || [];
@@ -260,7 +264,7 @@ function productActions(product, ctx, categories) {
     'product.price': priceText ? { text: priceText } : hideAction,
     'product.comparePrice': compare ? { text: compare } : hideAction,
     'product.contactInsteadOfPrice': contact ? { text: compact(product?.cta) || t(ctx, 'contact') } : hideAction,
-    'product.description': description ? { html: description } : hideAction,
+    'product.description': description ? { html: description, flow: true } : hideAction,
     'product.included': included.length ? { list: escLines(included) } : hideAction,
     'product.allergens': allergens ? { text: allergens } : hideAction,
     'product.extraTexts': extras.length ? { html: extras.map((line) => `<p>${esc(line)}</p>`).join('') } : hideAction,
