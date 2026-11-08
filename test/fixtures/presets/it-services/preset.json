@@ -1,0 +1,63 @@
+{
+  "about": "A site without a shop: a blog and change requests, and no product catalog.",
+  "anchor": "2026-01-15T12:00:00.000Z",
+  "data": {
+    "posts": [
+      {
+        "blocks": [
+          {
+            "text": "Teksten staar her.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "excerpt": "Et kort notat.",
+        "id": "post-pub",
+        "publishedAt": "2026-01-15T12:00:00.000Z",
+        "status": "published",
+        "title": "Nordbyte: notat fra januar"
+      },
+      {
+        "blocks": [
+          {
+            "text": "Publiseres senere.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "post-sch",
+        "scheduledAt": "2027-06-15T09:00:00.000Z",
+        "status": "scheduled",
+        "title": "Nordbyte: kommer til sommeren"
+      },
+      {
+        "blocks": [
+          {
+            "text": "Ikke klart ennå.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "post-draft",
+        "status": "draft",
+        "title": "Nordbyte: utkast"
+      }
+    ]
+  },
+  "expect": {
+    "flows": [
+      "publish-post"
+    ],
+    "navGroups": [
+      "home",
+      "content",
+      "site"
+    ]
+  },
+  "id": "it-services",
+  "plan": {
+    "services": [],
+    "tierId": "tier-1-standard"
+  },
+  "title": "Nordbyte, konsulenter"
+}

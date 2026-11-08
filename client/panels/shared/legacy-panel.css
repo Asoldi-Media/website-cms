@@ -8,16 +8,39 @@
 }
 .cms-legacy .text-white { color: #1a1c1e; }
 .cms-legacy .text-gray-200 { color: #303030; }
-.cms-legacy .text-gray-300 { color: #4a4a4a; }
+.cms-legacy .text-gray-300,
 .cms-legacy .text-gray-400,
-.cms-legacy .text-gray-500 { color: #6d7175; }
+.cms-legacy .text-gray-500,
+.cms-legacy .text-\[\#6d7175\] { color: var(--cms-muted); }
 .cms-legacy .text-yellow-200,
-.cms-legacy .text-yellow-200\/80 { color: #8a6116; }
+.cms-legacy .text-yellow-200\/80,
+.cms-legacy .text-yellow-300 { color: var(--cms-warning-text); }
 .cms-legacy .text-green-300,
-.cms-legacy .text-emerald-400 { color: #0b7a43; }
+.cms-legacy .text-emerald-400 { color: #0a7340; }
 .cms-legacy .text-red-300,
-.cms-legacy .text-rose-400 { color: #b42318; }
+.cms-legacy .text-red-400,
+.cms-legacy .text-rose-400 { color: var(--cms-danger-text); }
+.cms-legacy .hover\:text-red-400:hover { color: var(--cms-danger-text); }
 .cms-legacy .text-blue-200 { color: #1f5196; }
+.cms-legacy .text-\[\#FF5B00\],
+.cms-legacy .hover\:text-\[\#FF5B00\]:hover,
+.cms-legacy .text-\[\#ffb27a\] { color: var(--cms-accent-text); }
+.cms-legacy .text-neutral-500,
+.cms-legacy .text-neutral-600 { color: var(--cms-neutral-text); }
+.cms-legacy .bg-neutral-100.text-neutral-500 {
+  background-color: var(--cms-neutral-soft);
+  color: var(--cms-neutral-text);
+}
+.cms-legacy .opacity-70 { opacity: 1; }
+.cms-legacy .bg-\[\#1a1a1a\]\/50,
+.cms-legacy .bg-\[\#0a0a0a\]\/50,
+.cms-legacy .bg-\[\#1e1e1e\]\/50,
+.cms-legacy .bg-\[\#2a2a2a\]\/50,
+.cms-legacy .bg-\[\#242424\]\/50,
+.cms-legacy .bg-\[\#232323\]\/50,
+.cms-legacy .bg-\[\#222\]\/50,
+.cms-legacy .bg-\[\#050505\]\/50,
+.cms-legacy .bg-\[\#23282d\]\/50 { background-color: var(--cms-surface-2); }
 .cms-legacy .bg-\[\#1e1e1e\],
 .cms-legacy .bg-\[\#2a2a2a\],
 .cms-legacy .bg-\[\#242424\],
@@ -44,12 +67,25 @@
 }
 .cms-legacy .rounded-xl.border,
 .cms-legacy .rounded-2xl.border { box-shadow: 0 1px 2px rgba(26, 28, 30, 0.04); }
+.cms-legacy .bg-\[\#FF5B00\],
 .cms-legacy .bg-\[\#FF5B00\].text-white,
-.cms-legacy .bg-\[\#e55200\].text-white,
-.cms-legacy .bg-neutral-900.text-white,
+.cms-legacy .bg-\[\#e55200\].text-white {
+  background-color: var(--cms-accent-strong);
+  color: var(--cms-accent-contrast);
+}
+.cms-legacy .hover\:bg-\[\#e55200\]:hover {
+  background-color: var(--cms-accent-strong);
+  color: var(--cms-accent-contrast);
+}
+.cms-legacy .bg-neutral-900.text-white {
+  background-color: #1a1a1a;
+  color: #fff;
+}
 .cms-legacy .bg-red-600.text-white,
-.cms-legacy .bg-red-600\/80.text-white { color: #fff; }
-.cms-legacy .hover\:bg-\[\#e55200\]:hover { color: #fff; }
+.cms-legacy .bg-red-600\/80.text-white {
+  background-color: var(--cms-danger);
+  color: #fff;
+}
 
 /* Narrow screens: grid columns may shrink below their content, and a wide table scrolls sideways
  * inside its own box instead of widening the page. */

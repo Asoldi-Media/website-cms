@@ -1,0 +1,2 @@
+Handle,Title,Body (HTML),Vendor,Type,Tags,Status,SEO Title,SEO Description,Image Src,Image Alt Text,Option1 Name,Option1 Value,Variant SKU,Variant Price
+trygg-t,Trygg t-skjorte,"<img src=x onerror=alert(1)><script>alert(1)</script><p>Tekst</p>",Eksempel,Klar,Nyhet,active,Trygg tittel,En kort tekst,https://example.com/tee.jpg,Forfra,Title,Default Title,TEE-1,199

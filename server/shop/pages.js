@@ -8,6 +8,8 @@
 import { formatMinor, fmt, localizeSetting, storefrontStrings } from '../i18n/index.js';
 import { productVariants, variantLabel, variantPricing, variantStockQty } from './product.js';
 import { WITHDRAWAL_FORM_PATH, legalCard, lineName, sellerLine, totalsTable as totalsHtml } from './fragments.js';
+import { descriptionHtml } from '../catalog.js';
+import { isDescriptionMarkup } from '../description.js';
 
 /** HTML-escape a value. */
 export function esc(value) {
@@ -84,7 +86,7 @@ export function productPage({ product, settings, providers, siteName, cartCount,
   const chosen = variants.find((v) => v.id === variantId) || variants[0];
   const head = jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : '';
   let buy;
-  if (product.contactInsteadOfPrice || typeof product.price === 'string') {
+  if (product.contactInsteadOfPrice || typeof product.price === 'string' || (product.plan && product.plan.ctaMode !== 'buy')) {
     buy = `<p class="muted">${esc(copy.product.contactToOrder)}</p>`;
   } else if (!providers.length && !(product.kind === 'booking' && settings.bookings.payMode !== 'prepay')) {
     buy = `<p class="muted">${esc(copy.product.orderingNotSetUp)}</p>`;
@@ -147,7 +149,7 @@ ${reviews.map((r) => `<div class="review"><span class="stars">${copy.product.sta
 ${product.kind === 'giftcard' ? '' : priceBlock(product, chosen, currency, now, copy)}
 ${subscription}
 ${buy}
-${product.description ? `<p>${esc(product.description)}</p>` : ''}
+${product.description ? (isDescriptionMarkup(product.description) ? descriptionHtml(product.description) : `<p>${esc(product.description)}</p>`) : ''}
 ${product.included?.length ? `<ul>${product.included.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}
 ${product.allergens ? `<p class="muted small">${esc(fmt(copy.product.allergens, { text: product.allergens }))}</p>` : ''}
 <p class="muted small">${esc(copy.product.vatIncluded)}</p></div></div></div>${reviewHtml}`;

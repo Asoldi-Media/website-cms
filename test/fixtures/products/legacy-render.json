@@ -1,0 +1,764 @@
+{
+  "shop": {
+    "1757300007919-7wdrqp": {
+      "ssr": {
+        "text": "kr 249,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "249 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "249,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300015838-grnhia": {
+      "ssr": {
+        "text": "kr 259,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "259 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "259,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300023757-oo198z": {
+      "ssr": {
+        "text": "kr 269,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "269 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "269,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300031676-xjaz0k": {
+      "ssr": {
+        "text": "kr 249,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "249 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "249,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300039595-6ekos5": {
+      "ssr": {
+        "text": "kr 309,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "309 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "309,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300047514-eaygiu": {
+      "ssr": {
+        "text": "kr 319,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "319 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "319,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300055433-n686af": {
+      "ssr": {
+        "text": "kr 449,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "449 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "449,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300063352-v2ly14": {
+      "ssr": {
+        "text": "kr 459,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "459 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "459,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300071271-3xvnsp": {
+      "ssr": {
+        "text": "kr 469,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "469 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "469,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300079190-ct5dka": {
+      "ssr": {
+        "text": "kr 349,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "349 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "349,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300087109-kpj5az": {
+      "ssr": {
+        "text": "kr 359,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "359 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "359,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300095028-tksv2k": {
+      "ssr": {
+        "text": "kr 369,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "369 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "369,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300102947-2g2ku5": {
+      "ssr": {
+        "text": "kr 279,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "279 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "279,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300110866-acgcku": {
+      "ssr": {
+        "text": "kr 289,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "289 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "289,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300118785-j7q2cf": {
+      "ssr": {
+        "text": "kr 299,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "299 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "299,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300126704-r43u34": {
+      "ssr": {
+        "text": "kr 649,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "649 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "649,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300134623-zzdjup": {
+      "ssr": {
+        "text": "kr 399,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "399 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "399,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300142542-8un9ma": {
+      "ssr": {
+        "text": "",
+        "hidden": true
+      },
+      "runtimeV1": {
+        "text": "x",
+        "hidden": true
+      },
+      "runtimeV2": {
+        "text": "x",
+        "hidden": true
+      }
+    },
+    "1757300150461-gr11cz": {
+      "ssr": {
+        "text": "kr 99,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "99 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "99,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300158380-pmar4k": {
+      "ssr": {
+        "text": "kr 99,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "99 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "99,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300166299-xioiv9": {
+      "ssr": {
+        "text": "kr 179,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "179 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "179,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300174218-6dy8mu": {
+      "ssr": {
+        "text": "kr 249,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "249 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "249,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300182137-f97yef": {
+      "ssr": {
+        "text": "kr 129,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "129 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "129,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300190056-n5lq54": {
+      "ssr": {
+        "text": "kr 159,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "159 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "159,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300197975-w0vfwp": {
+      "ssr": {
+        "text": "kr 199,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "199 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "199,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300205894-4w55oa": {
+      "ssr": {
+        "text": "kr 199,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "199 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "199,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300213813-csixez": {
+      "ssr": {
+        "text": "kr 599,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "599 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "599,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300221732-lnsn6k": {
+      "ssr": {
+        "text": "kr 229,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "229 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "229,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300229651-tk6ex9": {
+      "ssr": {
+        "text": "kr 279,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "279 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "279,00 kr",
+        "hidden": false
+      }
+    }
+  },
+  "salon": {
+    "1757300237570-2fg4ou": {
+      "ssr": {
+        "text": "499,-/mnd",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "499,-/mnd",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "499,-/mnd",
+        "hidden": false
+      }
+    },
+    "1757300245489-bapugf": {
+      "ssr": {
+        "text": "899,-/mnd",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "899,-/mnd",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "899,-/mnd",
+        "hidden": false
+      }
+    },
+    "1757300253408-j73m74": {
+      "ssr": {
+        "text": "1499,-/mnd",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "1499,-/mnd",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "1499,-/mnd",
+        "hidden": false
+      }
+    },
+    "1757300261327-s2dbyp": {
+      "ssr": {
+        "text": "12 000,-/år",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "12 000,-/år",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "12 000,-/år",
+        "hidden": false
+      }
+    },
+    "1757300269246-kxn1qa": {
+      "ssr": {
+        "text": "349 kr/mnd",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "349 kr/mnd",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "349 kr/mnd",
+        "hidden": false
+      }
+    },
+    "1757300277165-8u0tgz": {
+      "ssr": {
+        "text": "fra 3 500,-",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "fra 3 500,-",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "fra 3 500,-",
+        "hidden": false
+      }
+    },
+    "1757300285084-hpaj8k": {
+      "ssr": {
+        "text": "Pris på forespørsel",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "Pris på forespørsel",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "Pris på forespørsel",
+        "hidden": false
+      }
+    },
+    "1757300293003-ploaz9": {
+      "ssr": {
+        "text": "kr 299,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "299 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "299,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300300922-ygy0qu": {
+      "ssr": {
+        "text": "kr 790,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "790 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "790,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300308841-7c7qif": {
+      "ssr": {
+        "text": "kr 590,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "590 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "590,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300316760-f8li94": {
+      "ssr": {
+        "text": "kr 390,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "390 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "390,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300324679-o3v80p": {
+      "ssr": {
+        "text": "fra 1 290,-",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "fra 1 290,-",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "fra 1 290,-",
+        "hidden": false
+      }
+    },
+    "1757300332598-w08zre": {
+      "ssr": {
+        "text": "kr 250,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "250 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "250,00 kr",
+        "hidden": false
+      }
+    }
+  },
+  "restaurant": {
+    "1757300340517-4vipiz": {
+      "ssr": {
+        "text": "kr 189,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "189 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "189,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300348436-dqsfak": {
+      "ssr": {
+        "text": "kr 159,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "159 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "159,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300356355-ln6719": {
+      "ssr": {
+        "text": "kr 179,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "179 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "179,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300364274-uifwsu": {
+      "ssr": {
+        "text": "kr 245,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "245 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "245,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300372193-3dpmkf": {
+      "ssr": {
+        "text": "Dagens pris",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "Dagens pris",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "Dagens pris",
+        "hidden": false
+      }
+    },
+    "1757300380112-ba3eb4": {
+      "ssr": {
+        "text": "kr 495,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "495,-",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "495,-",
+        "hidden": false
+      }
+    },
+    "1757300388031-k5d42p": {
+      "ssr": {
+        "text": "kr 99,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "99 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "99,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300395950-s1qvte": {
+      "ssr": {
+        "text": "kr 349,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "349 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "349,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300403869-0x0lkz": {
+      "ssr": {
+        "text": "kr 119,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "119 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "119,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300411788-9sabck": {
+      "ssr": {
+        "text": "kr 89,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "89 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "89,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300419707-hoo339": {
+      "ssr": {
+        "text": "kr 45,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "45 kr",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "45,00 kr",
+        "hidden": false
+      }
+    },
+    "1757300427626-qjxsuu": {
+      "ssr": {
+        "text": "kr 35,00",
+        "hidden": false
+      },
+      "runtimeV1": {
+        "text": "35,-",
+        "hidden": false
+      },
+      "runtimeV2": {
+        "text": "35,-",
+        "hidden": false
+      }
+    }
+  }
+}

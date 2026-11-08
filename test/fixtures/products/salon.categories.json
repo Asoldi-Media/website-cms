@@ -1,0 +1,23 @@
+[
+  {
+    "id": "c_medlemskap",
+    "name": "Medlemskap",
+    "sortOrder": 0,
+    "createdAt": "2026-03-01T09:00:00.000Z",
+    "updatedAt": "2026-03-01T09:00:00.000Z"
+  },
+  {
+    "id": "c_klipp",
+    "name": "Klipp",
+    "sortOrder": 1,
+    "createdAt": "2026-03-01T09:00:00.000Z",
+    "updatedAt": "2026-03-01T09:00:00.000Z"
+  },
+  {
+    "id": "c_farge",
+    "name": "Farge",
+    "sortOrder": 2,
+    "createdAt": "2026-03-01T09:00:00.000Z",
+    "updatedAt": "2026-03-01T09:00:00.000Z"
+  }
+]

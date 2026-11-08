@@ -6,7 +6,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { t } from '../i18n/index.js';
 import { cx, toneClasses } from './cx.js';
 import { Button, IconButton } from './Button.jsx';
-import { agenda, calendarColumns, daysInView, isoDay, layoutDay, shiftDate, timeSlots } from './calendar-model.js';
+import { agenda, calendarColumns, coveredSlots, daysInView, isoDay, layoutDay, shiftDate, timeSlots } from './calendar-model.js';
 
 const DAY_FMT = { weekday: 'short', day: 'numeric', month: 'short' };
 const LONG_FMT = { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' };
@@ -73,9 +73,13 @@ export function Calendar({ view = 'week', date, events = [], resources = [], sta
               <div key={s} className="h-10 border-b border-subtle pr-2 text-right text-[11px] text-muted">{s.endsWith(':00') ? s : ''}</div>
             ))}
           </div>
-          {columns.map((c) => (
+          {columns.map((c) => {
+            const covered = coveredSlots(c.events, c.day, { startHour, endHour, slotMinutes });
+            return (
             <div key={c.id} className="relative border-l border-subtle" data-day={isoDay(c.day)}>
-              {slots.map((s, i) => (
+              {slots.map((s, i) => (covered.has(i) ? (
+                <div key={s} className="h-10 border-b border-subtle" />
+              ) : (
                 <button
                   key={s}
                   type="button"
@@ -85,7 +89,7 @@ export function Calendar({ view = 'week', date, events = [], resources = [], sta
                   className={cx('cms-focus block h-10 w-full border-b border-subtle', onSlotClick ? 'hover:bg-surface-2' : 'cursor-default')}
                   disabled={!onSlotClick}
                 />
-              ))}
+              )))}
               {layoutDay(c.events, c.day, { startHour, endHour }).map((e) => (
                 <button
                   key={e.id}
@@ -100,7 +104,8 @@ export function Calendar({ view = 'week', date, events = [], resources = [], sta
                 </button>
               ))}
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 

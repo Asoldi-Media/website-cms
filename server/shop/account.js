@@ -16,6 +16,7 @@ import { createRateLimiter, clientIp } from './storefront.js';
 import { esc, layout, messagePage } from './pages.js';
 import { formatMinor, fmt, storefrontStrings } from '../i18n/index.js';
 import { bookingIcs } from './bookings.js';
+import { isPublicProduct } from '../catalog.js';
 import { balanceOf } from './giftcards.js';
 import { sellerBlock } from './documents.js';
 import { WITHDRAWAL_FORM_PATH } from './fragments.js';
@@ -263,7 +264,8 @@ ${order.fulfillment.shipments.map((sh) => `<p>${esc(fmt(t.account.shippedOn, { d
   router.post('/reviews', form, async (req, res) => {
     const t = copy();
     const b = req.body || {};
-    const product = store.getProductById(clean(b.productId || b.product, 80));
+    const found = store.getProductById(clean(b.productId || b.product, 80));
+    const product = found && isPublicProduct(found) ? found : null;
     const back = product ? `/api/cms/shop/product/${encodeURIComponent(product.id)}` : '/';
     const json = clean(req.get('content-type')).includes('application/json');
     const reply = async (status, title, text) => (json ? res.status(status).json({ ok: status < 300, message: text }) : send(req, res, await page({ title, text, ok: status < 300, html: `<p><a href="${esc(back)}">${esc(t.account.backToProduct)}</a></p>` }), status));

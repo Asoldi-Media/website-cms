@@ -196,7 +196,7 @@ export function productBuyFragment({ product, settings, providers = [], strings,
   if (shopMode === 'closed') return `<p>${esc(s.product.comingSoon)}</p>${link}`;
   if (shopMode === 'display') return link;
   if (!product) return '';
-  if (product.contactInsteadOfPrice || typeof product.price === 'string') return `<p>${esc(s.product.contactToOrder)}</p>${link}`;
+  if (product.contactInsteadOfPrice || typeof product.price === 'string' || (product.plan && product.plan.ctaMode !== 'buy')) return `<p>${esc(s.product.contactToOrder)}</p>${link}`;
   const variants = productVariants(product);
   const chosen = variants.find((variant) => variant.id === variantId) || variants[0];
   const fields = [priceHtml(product, chosen, currency, s, now)];

@@ -58,6 +58,33 @@ export function isoDay(value) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+/**
+ * Slot indexes that an event on this day overlaps, fully or partly.
+ * Index 0 is startHour. A covered slot is not a free-slot button.
+ */
+export function coveredSlots(events, day, { startHour = 8, endHour = 18, slotMinutes = 30 } = {}) {
+  const dayStart = startOfDay(day);
+  const step = Math.max(5, slotMinutes);
+  const covered = new Set();
+  if (!dayStart) return covered;
+  const list = eventsOnDay(events, day);
+  const count = Math.ceil(((endHour - startHour) * 60) / step);
+  for (let index = 0; index < count; index += 1) {
+    // Local clock time (setHours), so a daylight-saving day still starts the grid at startHour.
+    const from = new Date(dayStart);
+    from.setHours(startHour, index * step, 0, 0);
+    const start = from.getTime();
+    const end = start + step * 60000;
+    const hit = list.some((event) => {
+      const s = toDate(event.start);
+      const f = toDate(event.end) || s;
+      return s && s.getTime() < end && f.getTime() > start;
+    });
+    if (hit) covered.add(index);
+  }
+  return covered;
+}
+
 /** Time labels for the grid rows, e.g. ['08:00', '08:30', ...]. */
 export function timeSlots(startHour = 8, endHour = 18, slotMinutes = 30) {
   const out = [];

@@ -1,0 +1,118 @@
+{
+  "about": "Projects and reviews, including a one-star review, on a site without a shop.",
+  "anchor": "2026-01-15T12:00:00.000Z",
+  "data": {
+    "contentEntries": {
+      "projects": [
+        {
+          "featured": true,
+          "fields": {
+            "summary": "En benk i eik.",
+            "title": "Kjøkkenbenk",
+            "year": "2025"
+          },
+          "handle": "kjøkkenbenk",
+          "id": "pr1",
+          "sortOrder": 1,
+          "status": "published"
+        }
+      ]
+    },
+    "contentTypes": {
+      "faq": false,
+      "partners": false,
+      "projects": true,
+      "services": false,
+      "team": false,
+      "testimonials": false
+    },
+    "posts": [
+      {
+        "blocks": [
+          {
+            "text": "Teksten staar her.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "excerpt": "Et kort notat.",
+        "id": "post-pub",
+        "publishedAt": "2026-01-15T12:00:00.000Z",
+        "status": "published",
+        "title": "Tresmia: notat fra januar"
+      },
+      {
+        "blocks": [
+          {
+            "text": "Publiseres senere.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "post-sch",
+        "scheduledAt": "2027-06-15T09:00:00.000Z",
+        "status": "scheduled",
+        "title": "Tresmia: kommer til sommeren"
+      },
+      {
+        "blocks": [
+          {
+            "text": "Ikke klart ennå.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "post-draft",
+        "status": "draft",
+        "title": "Tresmia: utkast"
+      }
+    ],
+    "reviews": [
+      {
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "email": "siri.dal@example.com",
+        "id": "rv1",
+        "name": "Siri Dal",
+        "productId": "",
+        "productName": "Benk",
+        "rating": 5,
+        "reply": "",
+        "status": "approved",
+        "text": "Fornøyd med arbeidet.",
+        "verified": true
+      },
+      {
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "email": "even.haug@example.com",
+        "id": "rv2",
+        "name": "Even Haug",
+        "productId": "",
+        "productName": "Hylle",
+        "rating": 1,
+        "reply": "",
+        "status": "approved",
+        "text": "Ventetiden var for lang.",
+        "verified": true
+      }
+    ]
+  },
+  "expect": {
+    "flows": [
+      "publish-post"
+    ],
+    "navGroups": [
+      "home",
+      "content",
+      "reviews",
+      "marketing",
+      "site",
+      "analytics"
+    ]
+  },
+  "id": "craftsman-local",
+  "plan": {
+    "services": [],
+    "tierId": "tier-2-seo"
+  },
+  "title": "Tresmia, snekker"
+}
