@@ -85,7 +85,23 @@ test('shiftDates moves a whole ISO date and leaves a date inside a sentence', ()
 test('refresh --check matches the committed hub configs', () => {
   assert.deepEqual(refreshHubConfigs({ check: true }), { ok: true, changed: [] });
   const preset = loadPreset('shop-normal');
-  assert.equal(readFileSync(preset.hubFile, 'utf8'), stableJson(buildHubConfig(preset)));
+  assert.equal(readFileSync(preset.hubFile, 'utf8').replace(/\r\n/g, '\n'), stableJson(buildHubConfig(preset)));
+});
+
+test('refresh --check reads CRLF hub configs (a Windows autocrlf checkout) as unchanged, and still sees a changed value', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cms-presets-crlf-'));
+  for (const id of PRESET_IDS) {
+    const preset = loadPreset(id);
+    mkdirSync(path.join(dir, id));
+    writeFileSync(path.join(dir, id, 'preset.json'), readFileSync(path.join(preset.dir, 'preset.json')));
+    writeFileSync(path.join(dir, id, 'hub-config.json'), stableJson(buildHubConfig(preset)).replace(/\n/g, '\r\n'));
+  }
+  assert.deepEqual(refreshHubConfigs({ check: true, presetsDir: dir }), { ok: true, changed: [] });
+  const file = path.join(dir, 'architect', 'hub-config.json');
+  const edited = JSON.parse(readFileSync(file, 'utf8'));
+  edited.name = `${edited.name} (edited)`;
+  writeFileSync(file, stableJson(edited).replace(/\n/g, '\r\n'));
+  assert.deepEqual(refreshHubConfigs({ check: true, presetsDir: dir }), { ok: false, changed: ['architect'] });
 });
 
 test('seed refuses production, an unknown id, an unknown section, and a second write', async () => {

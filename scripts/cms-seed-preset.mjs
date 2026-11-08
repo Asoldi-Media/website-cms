@@ -270,14 +270,17 @@ export function hubConfigProblems(preset) {
   return problems;
 }
 
-/** Rewrite every hub-config.json from the registry. With check, change nothing and report drift. */
+/**
+ * Rewrite every hub-config.json from the registry. With check, change nothing and report drift.
+ * Line endings are not drift: a Windows checkout with core.autocrlf has the committed files with CRLF.
+ */
 export function refreshHubConfigs({ check = false, presetsDir = PRESETS_DIR } = {}) {
   assertNotProduction();
   const changed = [];
   for (const id of PRESET_IDS) {
     const preset = loadPreset(id, presetsDir);
     const next = stableJson(buildHubConfig(preset));
-    const current = existsSync(preset.hubFile) ? readFileSync(preset.hubFile, 'utf8') : '';
+    const current = existsSync(preset.hubFile) ? readFileSync(preset.hubFile, 'utf8').replace(/\r\n/g, '\n') : '';
     if (current !== next || hubConfigProblems(preset).length) {
       changed.push(id);
       if (!check) writeFileSync(preset.hubFile, next);
