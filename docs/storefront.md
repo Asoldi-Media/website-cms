@@ -26,17 +26,17 @@ Every storefront sentence lives in `server/i18n/storefront.nb.json` and `server/
 
 To add a language, add `server/i18n/storefront.<lang>.json` with every key, then add that language to the route table's active columns. Until then the column stays English.
 
-`localizeSetting` leaves Norwegian text as the owner saved it. On an English site, a value that is still the Norwegian default (terms, withdrawal, the pay button, the reminder sentence) is replaced by the English default. Text the owner wrote is kept.
+`localizeSetting` leaves Norwegian text as the owner saved it. On an English site, a value that is still the Norwegian default (terms, withdrawal, the pay button, the reminder sentence, the default delivery method name) is replaced by the English default. Text the owner wrote is kept.
 
 Shop errors are written in Norwegian by the pricing code. On an English site, a message that matches a fixed string or a `{placeholder}` pattern in the string file is shown in English.
 
 ### Checkout consent
 
-While the email engine is on, the checkout page uses the shared consent block: the reminder box, the optional marketing box and the soft opt-in notice, every box unticked. While the engine is off and the shop asks for a reminder, the reminder box is shown unticked. A privacy link is added when the site has a privacy address and the consent block does not already link to it.
+While the email engine is on, the checkout page uses the shared consent block: the reminder box, the optional marketing box and the soft opt-in notice, every box unticked. On an English site the block uses the English consent strings. While the engine is off and the shop asks for a reminder, the reminder box is shown unticked. A privacy link is added when the site has a privacy address and the consent block does not already link to it.
 
 ### No JavaScript
 
-The product form posts to `/api/cms/cart/add`. Quantity, codes and gift cards post their own forms. Choosing a delivery method submits the checkout form to `/api/cms/cart/options` without a script. The date picker on a booking is its own GET form. Payment is a submit button on the checkout form.
+The product form posts to `/api/cms/cart/add`. Quantity, codes and gift cards post their own forms. Choosing a delivery method posts the checkout form. With JavaScript that post goes to `/api/cms/cart/options`. Without JavaScript the order post carries the country and method: when they differ from the cart, they are saved and the checkout page is shown again with the new total. The date picker on a booking is its own GET form. Payment is a submit button on the checkout form.
 
 ## For the page router
 

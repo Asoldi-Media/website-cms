@@ -123,15 +123,25 @@ export function writeCart(res, cart, secret, { secure = false } = {}) {
   return true;
 }
 
+/** Cookie Path, percent-encoded once. A stored %XX route is not encoded again. */
+function cookiePath(path) {
+  try {
+    return new URL(path || '/', 'http://x').pathname || '/';
+  } catch {
+    return '/';
+  }
+}
+
 /**
  * Remember an order reference for the confirmation page.
  * `path` is the confirmation route. The cookie lasts one hour.
+ * The path is percent-encoded so a non-ASCII route still matches the request the browser sends.
  * @param {import('express').Response} res
  * @param {string} value
  * @param {{secure?: boolean, path?: string}} [options]
  */
 export function writeOrderRef(res, value, { secure = false, path = '/' } = {}) {
-  const attrs = `HttpOnly; SameSite=Lax; Path=${path}; Max-Age=3600${secure ? '; Secure' : ''}`;
+  const attrs = `HttpOnly; SameSite=Lax; Path=${cookiePath(path)}; Max-Age=3600${secure ? '; Secure' : ''}`;
   res.append('Set-Cookie', `${ORDER_REF_COOKIE}=${encodeURIComponent(value)}; ${attrs}`);
 }
 

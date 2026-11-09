@@ -97,6 +97,9 @@
     "summary": "Oppsummering",
     "lineKey": "Linje"
   },
+  "shipping": {
+    "defaultMethod": "Frakt inkludert"
+  },
   "checkout": {
     "title": "Kasse",
     "emailLegend": "E-post",
@@ -117,6 +120,14 @@
     "reserve": "Reserver time (betal ved oppmøte)",
     "fixErrors": "Rett opp feilene over før du bestiller.",
     "paymentNotSetUp": "Nettbetaling er ikke satt opp ennå. Ta kontakt for å bestille."
+  },
+  "consent": {
+    "marketingDefault": "Ja takk, send meg nyheter og tilbud på e-post. Jeg kan melde meg av når som helst.",
+    "softOptInNotice": "Vi kan sende deg e-post om lignende produkter. Du kan reservere deg her eller i hver e-post.",
+    "softOptOut": "Nei takk",
+    "privacyLine": "Vi bruker e-postadressen din til bestillingen og, hvis du har sagt ja, til påminnelser og e-post fra butikken.",
+    "privacyLink": "Les mer i personvernerklæringen.",
+    "emailRequiredLabel": "E-post \u2013 p\u00e5krevd for p\u00e5minnelse"
   },
   "result": {
     "pendingTitle": "Venter på betaling",

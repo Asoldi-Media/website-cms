@@ -18,7 +18,7 @@ import { cartPage, layout, messagePage, productPage, resultPage } from './pages.
 import { cartFragment, checkoutFragment, messageFragment, productFragment, resultFragment } from './fragments.js';
 import { clientIp as requestAddress } from '../login-limiter.js';
 import { consentBlock, consentTexts, REMINDER_EMAIL_REQUIRED_MESSAGE } from '../email/consent-block.js';
-import { localizeMessage, storefrontLanguage, storefrontStrings } from '../i18n/index.js';
+import { localizeMessage, localizeSetting, storefrontLanguage, storefrontStrings } from '../i18n/index.js';
 import { isPublicAnalyticsEnabled } from '../analytics-flag.js';
 import { preparePublicHtml } from '../html-tracker.js';
 import { defaultRobotsForKind, renderInShell } from '../page-shell.js';
@@ -88,9 +88,26 @@ function productUsesTemplate(seed) {
 export function createStorefront(shop, { siteOrigin, emailState = null, seed = null, publicPath = '', siteEdits = null, shopMode = null } = {}) {
   const routes = resolveRoutes(seed);
   const v2 = routes != null;
-  const lang = storefrontLanguage(seed);
+  const lang = v2 ? storefrontLanguage(seed) : 'nb';
   const strings = () => storefrontStrings(lang);
   const href = (key, params) => buildPath(key, params || {}, routes) || '';
+  function shownCheckout(checkout) {
+    if (!v2) return checkout;
+    return { ...checkout, reminderText: localizeSetting(checkout.reminderText, 'reminderText', strings()) };
+  }
+  function consentCopy() {
+    if (!v2) return undefined;
+    const block = strings().consent;
+    if (!block) return undefined;
+    return {
+      marketingDefault: block.marketingDefault,
+      softOptInNotice: block.softOptInNotice,
+      softOptOut: block.softOptOut,
+      privacyLine: block.privacyLine,
+      privacyLink: block.privacyLink,
+      emailRequiredLabel: block.emailRequiredLabel,
+    };
+  }
   const pages = new Map();
   const cartUrl = () => (v2 ? routes.cart : '/api/cms/cart');
   const say = (text) => localizeMessage(text, strings());
@@ -181,6 +198,27 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       return writeCart(res, cart, secret, { secure: secure(req) });
     }
 
+    /** Country and method, saved the same way as POST /cart/options. True when a posted value differs. */
+    function shownShipping(cart) {
+      const was = shop.priceFor(cart);
+      return { country: was.country, methodId: was.shipping?.method?.id || '' };
+    }
+
+    function postedShipping(cart, body, shown = null) {
+      let changed = false;
+      if (body.country !== undefined) {
+        const country = clean(body.country, 2).toUpperCase();
+        if (country !== (shown ? shown.country : cart.country)) changed = true;
+        cart.country = country;
+      }
+      if (body.method !== undefined) {
+        const method = clean(body.method, 60);
+        if (method !== (shown ? shown.methodId : cart.methodId)) changed = true;
+        cart.methodId = method;
+      }
+      return changed;
+    }
+
     function showErrors(errors) {
       return (errors || []).map((error) => {
         if (error && typeof error === 'object') return { ...error, message: say(error.message) };
@@ -213,7 +251,7 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       const priced = shop.priceFor(cart);
       const name = await siteName();
       const shown = showErrors([...errors, ...priced.errors]);
-      const consentHtml = emailState?.active() ? consentBlock({ checkout: settings.checkout, emailSettings: emailState.settings(), privacyUrl: emailState.privacyUrl() }) : '';
+      const consentHtml = emailState?.active() ? consentBlock({ checkout: shownCheckout(settings.checkout), emailSettings: emailState.settings(), privacyUrl: emailState.privacyUrl(), strings: consentCopy() }) : '';
       const body = checkoutFragment({
         priced, cart, settings, providers: await shop.readyProviders(), strings: copy(), routes,
         seller: sellerBlock(settings, name), consentHtml, privacyUrl: emailState?.privacyUrl?.() || '',
@@ -426,8 +464,7 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       if (email && emailLimit(clientIp(req))) return rejectForm(req, res, cart, 429, copy().messages.tooManyAttempts, { checkout: fromCheckout });
       const engineOn = Boolean(emailState?.active());
       const was = { email: String(cart.email || '').toLowerCase(), consent: Boolean(cart.consent) };
-      if (body.country !== undefined) cart.country = clean(body.country, 2).toUpperCase();
-      if (body.method !== undefined) cart.methodId = clean(body.method, 60);
+      postedShipping(cart, body);
       if (body.email !== undefined) cart.email = clean(body.email, 160);
       if (body.note !== undefined) cart.note = clean(body.note, 500);
       if (body.consent !== undefined) cart.consent = body.consent === '1' || body.consent === true;
@@ -438,7 +475,7 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
         bus.emit('checkout.email_captured', {
           email: cart.email.toLowerCase(),
           consent: { cartReminder: Boolean(db.getSettings().checkout.reminderConsent && cart.consent) },
-          ...(engineOn ? { reminderTextHash: consentTexts({ checkout: db.getSettings().checkout, emailSettings: emailState.settings() }).reminder?.textHash || '' } : {}),
+          ...(engineOn ? { reminderTextHash: consentTexts({ checkout: shownCheckout(db.getSettings().checkout), emailSettings: emailState.settings(), strings: consentCopy() }).reminder?.textHash || '' } : {}),
           items: priced.lines.map((l) => ({ productId: l.productId, variantId: l.variantId, name: l.name, quantity: l.quantity })),
           totalMinor: priced.totalMinor,
           currency: priced.currency,
@@ -473,6 +510,11 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       cart.consent = body.consent === '1' || body.consent === true;
       const engineOn = Boolean(emailState?.active());
       if (engineOn && (body.softOptOut === '1' || body.softOptOut === true)) cart.softOptOut = true;
+      // No script: the payment form carries the country and method. Apply a change and show the new total before any order.
+      if (v2 && postedShipping(cart, body, shownShipping(cart))) {
+        saveCart(req, res, cart);
+        return renderCheckout(req, res, cart);
+      }
       saveCart(req, res, cart);
       const settings = db.getSettings();
       const fail = (status, message) => (v2 ? renderCheckout(req, res, cart, { status, errors: [{ message }] }) : renderCart(req, res, cart, { status, errors: [{ message }] }));
@@ -486,7 +528,7 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       const email = cart.email;
       const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
       const consent = Boolean(settings.checkout.reminderConsent && cart.consent && (engineOn || validEmail));
-      const texts = engineOn ? consentTexts({ checkout: settings.checkout, emailSettings }) : null;
+      const texts = engineOn ? consentTexts({ checkout: shownCheckout(settings.checkout), emailSettings, strings: consentCopy() }) : null;
       const marketingTicked = Boolean(texts?.marketing && (body.marketing === '1' || body.marketing === true));
       const consentEvidence = engineOn
         ? {

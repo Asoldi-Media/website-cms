@@ -97,6 +97,9 @@
     "summary": "Summary",
     "lineKey": "Line"
   },
+  "shipping": {
+    "defaultMethod": "Delivery included"
+  },
   "checkout": {
     "title": "Checkout",
     "emailLegend": "Email",
@@ -117,6 +120,14 @@
     "reserve": "Reserve a time (pay on arrival)",
     "fixErrors": "Correct the errors above before you order.",
     "paymentNotSetUp": "Online payment is not set up yet. Contact us to order."
+  },
+  "consent": {
+    "marketingDefault": "Yes please, send me news and offers by email. I can unsubscribe at any time.",
+    "softOptInNotice": "We may email you about similar products. You can opt out here or in each email.",
+    "softOptOut": "No thanks",
+    "privacyLine": "We use your email address for the order and, if you have agreed, for reminders and email from the shop.",
+    "privacyLink": "Read more in the privacy notice.",
+    "emailRequiredLabel": "Email \u2013 required for the reminder"
   },
   "result": {
     "pendingTitle": "Waiting for payment",

@@ -67,16 +67,19 @@ export function fmt(template, vars = {}) {
 /**
  * The owner's checkout text. For Norwegian the value is returned unchanged. For another language,
  * a value equal to the Norwegian default is replaced by that language's default, so an English
- * site shows the English terms until the owner writes their own.
+ * site shows the English terms until the owner writes their own. `key` is a `legal` key
+ * (`terms`, `withdrawal`, `buttonText`, `reminderText`) or a `shipping` key (`defaultMethod`).
  * @param {unknown} value
- * @param {string} key a key of `legal` (`terms`, `withdrawal`, `buttonText`, `reminderText`)
+ * @param {string} key
  * @param {object} strings
  */
 export function localizeSetting(value, key, strings) {
   if (!strings || strings.locale?.html === 'nb') return value;
-  const nbDefault = storefrontStrings('nb').legal?.[key];
-  if (value === nbDefault) return strings.legal?.[key];
-  return value;
+  const nb = storefrontStrings('nb');
+  const nbDefault = nb.legal?.[key] ?? nb.shipping?.[key];
+  if (nbDefault === undefined || value !== nbDefault) return value;
+  const translated = strings.legal?.[key] ?? strings.shipping?.[key];
+  return translated === undefined ? value : translated;
 }
 
 /** Flat list of `[key path, text]` for every string under an object. */

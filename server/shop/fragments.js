@@ -20,6 +20,11 @@ function table(strings) {
   return strings || storefrontStrings('nb');
 }
 
+/** A stored default delivery name in the site language. A name the owner wrote is kept. */
+function shippingName(name, strings) {
+  return localizeSetting(name, 'defaultMethod', strings);
+}
+
 /** Escaped currency text. `money`, when given, is used instead of the table's formatter. */
 function showMoney(strings, money) {
   return money || ((minor, currency) => esc(formatMinor(minor, currency, strings)));
@@ -96,7 +101,7 @@ export function totalsTable(priced, strings, { money = null } = {}) {
     if (discount.amountMinor) rows.push(`<tr><td>${esc(fmt(s.cart.discount, { title: discount.title || discount.code }))}</td><td class="r">\u2212${show(discount.amountMinor, c)}</td></tr>`);
   }
   if (priced.shipping.required) {
-    const label = priced.shipping.method ? fmt(s.cart.shippingNamed, { name: priced.shipping.method.name }) : s.cart.shipping;
+    const label = priced.shipping.method ? fmt(s.cart.shippingNamed, { name: shippingName(priced.shipping.method.name, s) }) : s.cart.shipping;
     rows.push(`<tr><td>${esc(label)}</td><td class="r">${priced.shipping.amountMinor ? show(priced.shipping.amountMinor, c) : esc(s.common.free)}</td></tr>`);
   }
   rows.push(`<tr class="big"><td>${esc(s.cart.total)}</td><td class="r">${show(priced.totalMinor, c)}</td></tr>`);
@@ -347,7 +352,7 @@ function shippingFields(priced, settings, strings, seed) {
   const rest = ship.countries.includes('*') ? `<option value="${esc(priced.country)}" selected>${esc(names.of(priced.country) || priced.country)}</option>` : '';
   const change = "this.form.requestSubmit(this.form.querySelector('[name=next]'))";
   const methods = ship.methods.length
-    ? `<fieldset><legend>${esc(s.cart.method)}</legend>${ship.methods.map((method) => `<label class="check"><input type="radio" name="method" value="${esc(method.id)}"${ship.method?.id === method.id ? ' checked' : ''} onchange="${change}"> <span>${esc(method.name)} \u2013 ${method.amountMinor ? show(method.amountMinor, currency) : esc(s.common.free)}${method.estimateMaxDays ? ` ${esc(fmt(s.cart.businessDays, { min: method.estimateMinDays || 1, max: method.estimateMaxDays }))}` : ''}${method.pickupAddress ? `<br>${esc(method.pickupAddress)}` : ''}</span></label>`).join('')}</fieldset>`
+    ? `<fieldset><legend>${esc(s.cart.method)}</legend>${ship.methods.map((method) => `<label class="check"><input type="radio" name="method" value="${esc(method.id)}"${ship.method?.id === method.id ? ' checked' : ''} onchange="${change}"> <span>${esc(shippingName(method.name, s))} \u2013 ${method.amountMinor ? show(method.amountMinor, currency) : esc(s.common.free)}${method.estimateMaxDays ? ` ${esc(fmt(s.cart.businessDays, { min: method.estimateMinDays || 1, max: method.estimateMaxDays }))}` : ''}${method.pickupAddress ? `<br>${esc(method.pickupAddress)}` : ''}</span></label>`).join('')}</fieldset>`
     : noticeFragment(s.cart.noShipping, { tone: 'error' });
   return `<fieldset><legend>${esc(s.checkout.deliveryLegend)}</legend><label for="country">${esc(s.cart.country)}</label><select id="country" name="country" autocomplete="country" onchange="${change}">${countries}${rest}</select>${methods}<button class="${btnClass(seed, true)}" type="submit" formaction="/api/cms/cart/options" formnovalidate name="next" value="checkout">${esc(s.cart.updateShipping)}</button></fieldset>`;
 }
@@ -421,7 +426,7 @@ export function resultFragment({ ok, pending = false, order = null, message = ''
   const show = showMoney(s);
   const lines = (order?.lines || []).map((line) => `<tr><td>${line.quantity} \u00d7 ${lineName(line, s)}</td><td>${show(line.lineTotalMinor, currency)}</td></tr>`).join('');
   const shipping = order?.shippingMinor
-    ? `<tr><td>${esc(order.shippingMethod?.name ? fmt(s.cart.shippingNamed, { name: order.shippingMethod.name }) : s.cart.shipping)}</td><td>${show(order.shippingMinor, currency)}</td></tr>`
+    ? `<tr><td>${esc(order.shippingMethod?.name ? fmt(s.cart.shippingNamed, { name: shippingName(order.shippingMethod.name, s) }) : s.cart.shipping)}</td><td>${show(order.shippingMinor, currency)}</td></tr>`
     : '';
   const text = message || (order?.paymentProvider === 'reserve' ? s.result.reserved : s.result.paid);
   const address = order?.shippingAddress;
