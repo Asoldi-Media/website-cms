@@ -177,6 +177,7 @@ export function mountStorefront(router, shop, { siteOrigin, emailState = null })
       const message = 'Handlekurven er full. Fullfør bestillingen eller fjern noe først.';
       return isJson(req) ? res.status(413).json({ message }) : renderProduct(req, res, productId, { status: 413, error: message });
     }
+    shop.emailHooks.cartChanged(cart);
     return done(req, res, cart);
   });
 
@@ -194,6 +195,7 @@ export function mountStorefront(router, shop, { siteOrigin, emailState = null })
       }
     }
     saveCart(req, res, cart);
+    shop.emailHooks.cartChanged(cart);
     return done(req, res, cart);
   });
 
@@ -202,6 +204,7 @@ export function mountStorefront(router, shop, { siteOrigin, emailState = null })
     const key = clean(req.body?.key, 400);
     cart.items = cart.items.filter((it) => lineKey(it) !== key);
     saveCart(req, res, cart);
+    shop.emailHooks.cartChanged(cart);
     return done(req, res, cart);
   });
 
@@ -263,6 +266,7 @@ export function mountStorefront(router, shop, { siteOrigin, emailState = null })
     if (body.email !== undefined) cart.email = clean(body.email, 160);
     if (body.note !== undefined) cart.note = clean(body.note, 500);
     if (body.consent !== undefined) cart.consent = body.consent === '1' || body.consent === true;
+    shop.emailHooks.cartOptions(cart, body);
     saveCart(req, res, cart);
     // With the engine on, the same address and choice repeated (blur after change) is captured once.
     const repeated = engineOn && was.email === String(cart.email || '').toLowerCase() && was.consent === Boolean(cart.consent);
@@ -283,6 +287,7 @@ export function mountStorefront(router, shop, { siteOrigin, emailState = null })
   router.get('/cart', (req, res) => renderCart(req, res, loadCart(req)));
   // Link in the one abandoned-cart reminder: rebuild the cart so prices, stock and the legal checkout run again.
   router.get('/cart/recover', (req, res) => {
+    if (shop.emailHooks.recover(req, res, { save: (c) => saveCart(req, res, c), secure: secure(req) })) return;
     const hash = hashToken(clean(req.query.token, 100));
     const row = shop.readCheckouts().find((r) => r.recoverTokenHash === hash);
     if (row?.status === 'expired' && Date.now() - Date.parse(row.createdAt) < RECOVER_TTL_MS) {
@@ -369,6 +374,7 @@ export function mountStorefront(router, shop, { siteOrigin, emailState = null })
       phone: clean(body.phone, 40),
       address,
       consent,
+      ...shop.emailHooks.checkoutFields(req, cart),
       ...(consentEvidence ? { consentEvidence } : {}),
       note: cart.note,
       createdAt: new Date().toISOString(),
