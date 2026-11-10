@@ -331,7 +331,8 @@ in mail already sent working. When that secret file does not exist the route ans
 nothing. A bad mac answers 400. `u` must be a relative path (`/handlekurv`, not `//` or a backslash)
 or an http(s) URL of this site's own origin, otherwise 400 `bad_target`. `add` puts one of that
 product in the cart when it can be bought. The answer is 303 to `u` and sets the cookie `asoldi_em`
-(30 days, HttpOnly, SameSite=Lax, Secure on https).
+(30 days, HttpOnly, SameSite=Lax, Secure on https) only when the visitor has granted the marketing choice
+in `cms_consent`; otherwise the redirect carries no cookie and the order falls back to the address match.
 
 Checkout copies that cookie onto the checkout row. The order copies it to `attribution.email` with
 `method: "click"`. With no cookie, the newest intent of that address with a step sent in the last 7
