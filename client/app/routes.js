@@ -99,7 +99,7 @@ export const ROUTES = Object.freeze([
 
   route('/settings', { id: 'settings', group: 'settings', label: 'nav.settings', tab: 'settings', redirect: 'group' }),
   route('/settings/general', { id: 'settings.general', group: 'settings', label: 'settings.general', tab: 'settings', nav: true, load: load.settings, screen: 'GeneralScreen' }),
-  route('/settings/features', { id: 'settings.features', group: 'settings', label: 'settings.features', tab: 'settings', nav: true, load: load.settings, screen: 'FeaturesScreen' }),
+  route('/settings/features', { id: 'settings.features', group: 'settings', label: 'settings.features', feature: 'shop', tab: 'settings', nav: true, load: load.settings, screen: 'FeaturesScreen' }),
   route('/settings/store', { id: 'settings.store', group: 'settings', label: 'settings.store', feature: 'shop', tab: 'settings', nav: true, load: load.settings, screen: 'ShopSettingsScreen', section: 'store' }),
   route('/settings/payments', { id: 'settings.payments', group: 'settings', label: 'settings.payments', feature: 'shop.payments', tab: 'settings', nav: true, load: load.settings, screen: 'PaymentsScreen' }),
   route('/settings/shipping', { id: 'settings.shipping', group: 'settings', label: 'settings.shipping', feature: 'shop.shipping', tab: 'settings', nav: true, load: load.settings, screen: 'ShopSettingsScreen', section: 'shipping' }),

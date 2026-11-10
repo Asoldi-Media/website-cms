@@ -84,7 +84,7 @@ test('the deep links of the admin resolve, with query strings kept for the panel
   assert.deepEqual(findRoute('/orders/7').params, { id: '7' });
   assert.deepEqual(resolvePath('/', ctx), { kind: 'redirect', to: '/home' });
   assert.deepEqual(resolvePath('/no/such/page', ctx), { kind: 'redirect', to: '/home' });
-  assert.deepEqual(resolvePath('/settings', ctx), { kind: 'redirect', to: '/settings/features' });
+  assert.deepEqual(resolvePath('/settings', ctx), { kind: 'redirect', to: '/settings/general' });
   assert.deepEqual(resolvePath('/marketing', ctx), { kind: 'redirect', to: '/marketing/discounts' });
 });
 
@@ -180,13 +180,13 @@ test('with the features endpoint absent, the legacy hub flags give the tabs the 
   const groups = navGroups(legacy('admin')).map((g) => g.id);
   assert.deepEqual(groups, ['home', 'orders', 'products', 'customers', 'bookings', 'content', 'reviews', 'marketing', 'site', 'analytics']);
   assert.deepEqual(navGroups(legacy('admin')).find((g) => g.id === 'site').items.map((r) => r.id), ['site', 'site.pages', 'site.media', 'site.forms']);
-  assert.deepEqual(settingsSections(legacy('admin')).map((r) => r.id), ['settings.features', 'settings.store', 'settings.payments', 'settings.shipping', 'settings.tax', 'settings.checkout', 'settings.bookings', 'settings.files', 'settings.test', 'settings.staff']);
+  assert.deepEqual(settingsSections(legacy('admin')).map((r) => r.id), ['settings.general', 'settings.features', 'settings.store', 'settings.payments', 'settings.shipping', 'settings.tax', 'settings.checkout', 'settings.bookings', 'settings.files', 'settings.test', 'settings.staff']);
   // A site without the shop, blog, email or analytics flags keeps the website tools only.
   const plain = legacy('admin', { users: true });
   assert.deepEqual(navGroups(plain).map((g) => g.id), ['home', 'site']);
   assert.deepEqual(navGroups(plain).find((g) => g.id === 'site').items.map((r) => r.id), ['site', 'site.pages', 'site.media']);
-  assert.deepEqual(settingsSections(plain).map((r) => r.id), ['settings.staff']);
-  assert.deepEqual(settingsSections(legacy('admin', { users: false })).map((r) => r.id), []);
+  assert.deepEqual(settingsSections(plain).map((r) => r.id), ['settings.general', 'settings.staff']);
+  assert.deepEqual(settingsSections(legacy('admin', { users: false })).map((r) => r.id), ['settings.general']);
   // The social sync placeholder is gone even when the old flag is on.
   assert.ok(!ROUTES.some((r) => /social/i.test(r.id) || /social/i.test(r.path)));
   assert.ok(!effectiveFromLegacy({ socialSync: true }).has('social'));

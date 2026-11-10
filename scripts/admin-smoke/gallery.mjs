@@ -51,7 +51,7 @@ export const KEYBOARD_COVERAGE = Object.freeze({
 export const NON_INTERACTIVE = Object.freeze([
   'Page', 'Card', 'Section', 'Stack', 'TabPanel', 'Badge', 'StatusBadge', 'LockBadge', 'Field',
   'useFieldIds', 'useToast', 'useDirty', 'EmptyState', 'Skeleton', 'Banner', 'Sparkline', 'Thumbnail',
-  'notify', 'cx',
+  'notify', 'cx', 'SupportDisclosure', 'SupportProvider', 'useSupport',
 ]);
 
 /** Export names in client/ui/index.js that are in neither list. */
