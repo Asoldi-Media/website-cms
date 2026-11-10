@@ -22,6 +22,7 @@ attributes changes. New names inside version 2 ride ordinary minor releases, so 
 | Funnel modes | `FUNNEL_MODES` | `funnelModes` |
 | Shop modes | `SHOP_MODES` | `shopModes` |
 | SEO feelers | `SEO_FEELERS` | `seoFeelers` |
+| SEO block | `SEO_SEED_FEELERS`, `SEO_SEED_VERSION` | `seo` (`{ seedVersion, feelers }`) |
 | Form purposes, destinations, schema keys | `FORM_PURPOSES`, `DESTINATION_TYPES`, `LEAD_SCHEMA`, `INBOX_SCHEMA`, `SCHEMA_KEYS` | `formPurposes`, `destinationTypes`, `leadSchema`, `inboxSchema`, `schemaKeys` |
 | Public and admin endpoints | `PUBLIC_SITE_ENDPOINTS`, `ADMIN_CONTENT_ENDPOINTS` | `publicEndpoints`, `adminEndpoints` |
 
