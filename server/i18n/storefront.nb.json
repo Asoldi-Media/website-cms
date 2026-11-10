@@ -324,5 +324,21 @@
   },
   "owner": {
     "subscriptionCancelled": "Abonnement sagt opp av kunden: {names} ({email})"
+  },
+  "content": {
+    "productsTitle": "Produkter",
+    "categoryTitle": "Kategori: {name}",
+    "postsTitle": "Blogg",
+    "noProducts": "Ingen produkter ennå.",
+    "noPosts": "Ingen innlegg ennå.",
+    "readMore": "Les mer",
+    "postNotFoundTitle": "Innlegget ble ikke funnet",
+    "postNotFoundBody": "Innlegget finnes ikke eller er ikke publisert.",
+    "categoryNotFoundTitle": "Kategorien ble ikke funnet",
+    "categoryNotFoundBody": "Kategorien finnes ikke.",
+    "notFoundTitle": "Siden ble ikke funnet",
+    "notFoundBody": "Adressen finnes ikke på denne nettsiden.",
+    "unavailableTitle": "Siden er midlertidig utilgjengelig",
+    "unavailableBody": "Noe gikk galt hos oss. Prøv igjen om litt."
   }
 }

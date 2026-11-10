@@ -2052,6 +2052,6 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     }
     scheduler.start({ bootDelayMs });
     // For tests and diagnostics; not part of the HTTP API.
-    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, shop, privacy, shopMode, storefront }) });
+    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, shop, privacy, shopMode, storefront, store, siteEdits, dataPath: resolvedDataPath }) });
     return router;
 }
