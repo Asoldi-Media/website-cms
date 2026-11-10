@@ -2,7 +2,7 @@
 
 From release 2.3.0 the CMS can send a page that is already filled: the product, post or listing is in the first
 response, not put in by a script afterwards. These modules are the building blocks. They are pure (text in, text out) and
-nothing mounts them yet; the request handler that calls them is a separate piece.
+the request flow below calls them.
 
 | Module | What it does |
 |---|---|
@@ -138,3 +138,20 @@ passed to `injectSiteRuntimes` as `cmsConfig`) before the content runtime, which
   product or blog index that holds a `data-cms-listing`.
 - On a version 2 page the text fields of a product are escaped and post html is cleaned (scripts, frames, event handlers,
   `javascript:` links removed) before it is written, also on pages the server did not fill.
+
+## Request flow of a version 2 site (`html-tracker-v2.js`)
+
+A seed with a route table (`routes`) is served by `createV2Tracker`, mounted by `mountCmsAdmin` after the SEO
+redirects, robots.txt, sitemap.xml and the host guard. A seed without a route table keeps the version 1 tracker, byte for byte.
+
+1. Alias redirects first (`/products/x` to `/produkter/x`, `routes.aliases`, old product handles): 301 with the query kept. An alias wins over a template file at the same address.
+2. Product, category, post and the two listings are filled on the server: in the page bound to the kind when the seed has one, otherwise in the site shell with the fragments of `content-fragments.js`. An unknown slug is a 404 in the shell.
+3. Cart, checkout and confirmation pages go to the storefront (`keep` leaves a template page alone, `bind` fills it).
+4. Any other page in the public folder is served as it is, filled only when it has `data-cms-*` slots. Extensionless files, `.well-known` and directories with an index page are served by static or as pages; a path that is nothing falls through.
+5. `startSite` mounts the 404 after the static folder (`createNotFoundHandler`): the template's 404 page, or the shell. A custom server.js and a version 1 site keep Express's default 404. `mountCmsAdmin` never sends a 404.
+
+HEAD answers like GET without a body. HTML answers carry a weak ETag and `Cache-Control: private, no-cache`; a matching `If-None-Match` gets 304. 404 and 503 answers are `no-store`.
+
+**Fail open.** If filling a template page fails, the original HTML is sent (200) and the error is counted. If a product, post, listing or storefront page cannot be built, the answer is 503 with `Retry-After: 30` and `X-Robots-Tag: noindex`, never a 200 with template text. `GET /api/cms/health` reports both as `ssr.errors24h` (and `ssr.lastErrorAt`).
+
+**Indexing.** Without an active `seo` block every version 2 answer carries `X-Robots-Tag: noindex`. With one, the host guard decides (staging, `hostingersite.com`, localhost and unlisted hosts are noindex); product and post pages get the SEO head on both the template and the shell path; cart, checkout, account and the 404 are `noindex, follow`.

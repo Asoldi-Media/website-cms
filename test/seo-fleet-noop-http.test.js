@@ -156,8 +156,10 @@ test('an active seo block changes robots.txt and marks a staging host noindex', 
     pages: pages(),
     seo: { version: 1, canonicalOrigin: 'https://lilac.example', indexableHosts: ['lilac.example'] },
   };
-  const plain = await boot(seed, (settings) => createSiteApp(settings));
-  const withSeo = await boot(seed, wrapped);
+  // The site mounts the seo parts itself: the same files without the seo block are the site as it was.
+  const { seo: _seo, ...withoutSeo } = seed;
+  const plain = await boot(withoutSeo, (settings) => createSiteApp(settings));
+  const withSeo = await boot(seed, (settings) => createSiteApp(settings));
   try {
     const left = await request(plain.port, '/robots.txt', { host: 'lilac.example' });
     const right = await request(withSeo.port, '/robots.txt', { host: 'lilac.example' });

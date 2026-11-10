@@ -15,13 +15,18 @@ import { productJsonLd } from './product.js';
 import { isPublicProduct } from '../catalog.js';
 import { sellerBlock } from './documents.js';
 import { cartPage, layout, messagePage, productPage, resultPage } from './pages.js';
-import { cartFragment, checkoutFragment, messageFragment, productFragment, resultFragment } from './fragments.js';
+import { cartFragment, checkoutFragment, messageFragment, productBuyFragment, productFragment, resultFragment } from './fragments.js';
+import { minorFactor } from './money.js';
 import { clientIp as requestAddress } from '../login-limiter.js';
 import { consentBlock, consentTexts, REMINDER_EMAIL_REQUIRED_MESSAGE } from '../email/consent-block.js';
 import { localizeMessage, localizeSetting, storefrontLanguage, storefrontStrings } from '../i18n/index.js';
 import { isPublicAnalyticsEnabled } from '../analytics-flag.js';
 import { preparePublicHtml } from '../html-tracker.js';
 import { defaultRobotsForKind, renderInShell } from '../page-shell.js';
+import { applyHead as applySeoHead, buildContentHead } from '../seo-head.js';
+import { isIndexableHost, seoActive } from '../seo-host-guard.js';
+import { unavailableFragment } from '../content-fragments.js';
+import { sendUnavailable } from '../ssr-errors.js';
 import { buildPath, matchRoute, resolveRoutes } from '../routes-map.js';
 
 const RECOVER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -79,6 +84,17 @@ function productUsesTemplate(seed) {
   return (seed?.pages || []).some((page) => page?.kind === 'product-page' && page?.binding?.mode === 'template');
 }
 
+/** A cart total in major units, or null when the cart is empty or cannot be priced. */
+function cartTotal(shop, cart) {
+  if (!cart.items.length) return null;
+  try {
+    const priced = shop.priceFor(cart);
+    return priced.totalMinor / minorFactor(priced.currency);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The storefront for one site. `v2` is true only when the seed has a route table.
  * Version 1 (no table) keeps today's pages, status codes, redirects and headers.
@@ -112,7 +128,21 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
   const cartUrl = () => (v2 ? routes.cart : '/api/cms/cart');
   const say = (text) => localizeMessage(text, strings());
 
-  function renderShell({ title, body, kind, siteName }) {
+  /** The SEO head of a product page (null without an active seo block), for a request on this site. */
+  function productHead(req, product) {
+    if (!req || !product || !seoActive(seed)) return null;
+    const category = (shop.store.getAllCategories?.() || []).find((row) => String(row.id) === String(product.categoryId || ''));
+    return buildContentHead({
+      kind: 'product-page',
+      entity: { ...product, ...(category ? { categoryName: category.name } : {}) },
+      seed,
+      origin: siteOrigin(req),
+      shop: shop.db.getSettings(),
+      hostIndexable: isIndexableHost(req, seed),
+    });
+  }
+
+  function renderShell({ title, body, kind, siteName, product = null, notFound = false }) {
     const copy = strings();
     const ctx = shellContext.getStore() || {};
     const name = siteName || ctx.siteName || copy.common.siteFallback;
@@ -121,12 +151,14 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       ...(seed || {}),
       shell: { ...(seed?.shell || {}), ...(file ? { file } : {}) },
     };
+    const seoHead = notFound ? null : productHead(ctx.req, product);
     const rendered = renderInShell({
       seed: shellSeed,
       body,
       kind,
       pageTitle: title,
-      head: { title: `${title} \u2013 ${name}`, robots: defaultRobotsForKind(kind) },
+      head: seoHead || { title: `${title} \u2013 ${name}`, robots: notFound ? 'noindex' : defaultRobotsForKind(kind) },
+      ...(seoHead ? { applyHead: applySeoHead } : {}),
       patches: siteEdits?.readPublished?.()?.patches || [],
       publicPath,
     });
@@ -137,7 +169,7 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
     return { render: (inner) => renderShell({ ...inner, kind: inner.kind || kind }) };
   }
 
-  function deliver(req, res, html, { status = 200, kind = '' } = {}) {
+  function deliver(req, res, html, { status = 200, kind = '', noindex = false } = {}) {
     const prepared = preparePublicHtml(String(html ?? ''), { editor: false, analytics: isPublicAnalyticsEnabled() });
     res.status(status);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -149,6 +181,9 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
     } else if (kind === 'product-page') {
       res.setHeader('Cache-Control', 'private, no-cache');
     }
+    // Until an seo block lets the host guard decide, a version 2 response is not for indexing.
+    // The storefront pages are mounted ahead of the host guard, so the host is checked here as well.
+    if (!res.getHeader('X-Robots-Tag') && (noindex || status === 404 || !seoActive(seed) || !isIndexableHost(req, seed))) res.setHeader('X-Robots-Tag', 'noindex');
     if (req.method === 'HEAD') res.end();
     else res.end(prepared);
   }
@@ -301,7 +336,7 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
         error: say(error),
       });
       const title = product ? product.name : copy().product.notFoundTitle;
-      return deliver(req, res, renderShell({ title, body, kind: 'product-page', siteName: name }), { status: code, kind: 'product-page' });
+      return deliver(req, res, renderShell({ title, body, kind: 'product-page', siteName: name, product, notFound: !product }), { status: code, kind: 'product-page', noindex: !product });
     }
 
     async function renderResult(req, res, { ok, pending = false, order = null, message = '', status = 200 }) {
@@ -642,7 +677,7 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
     async function renderPage(req, res, key, { params = {}, shellFile = '' } = {}) {
       if (!SITE_KEYS.has(key)) throw new TypeError(`renderPage: no storefront page for "${key}"`);
       const name = await shop.getSiteName();
-      return shellContext.run({ siteName: name, shellFile: shellFile || null }, async () => {
+      return shellContext.run({ siteName: name, shellFile: shellFile || null, req }, async () => {
         if (key === 'cart') return renderCart(req, res, loadCart(req));
         if (key === 'checkout') return renderCheckout(req, res, loadCart(req));
         if (key === 'product') return renderProduct(req, res, params.slug);
@@ -666,7 +701,24 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       });
     }
 
-    return { renderPage };
+    /**
+     * What a template page needs to be filled on the server: the shop mode, the cart badge and, for a product, the
+     * buy block (variants, quantity, add button) ready to put in `product.buy`.
+     */
+    async function contentContext(req, { product = null } = {}) {
+      const settings = db.getSettings();
+      const cart = loadCart(req);
+      const out = { shopMode: modeName(), cart: { count: cartCount(cart), total: cartTotal(shop, cart) }, fragments: {} };
+      if (product) {
+        out.fragments.buy = productBuyFragment({
+          product, settings, providers: await shop.readyProviders(), strings: copy(), routes, shopMode: out.shopMode,
+          variantId: clean(req.query.variant, 60), seed,
+        });
+      }
+      return out;
+    }
+
+    return { renderPage, contentContext };
   }
 
   function sitePages() {
@@ -677,8 +729,13 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       if (!hit || !SITE_KEYS.has(hit.key)) return next();
       if (seed?.funnel?.[hit.key]?.mode === 'bind') return next();
       if (hit.key === 'product' && productUsesTemplate(seed)) return next();
-      return pageApi.renderPage(req, res, hit.key, { params: hit.params }).catch(next);
+      return pageApi.renderPage(req, res, hit.key, { params: hit.params }).catch((error) => sendUnavailable(req, res, error, { render: unavailablePage }));
     };
+  }
+
+  /** The 503 page: the unavailable text in the site shell (the caller falls back to plain HTML when the shell fails too). */
+  function unavailablePage() {
+    return renderShell({ title: strings().content.unavailableTitle, body: unavailableFragment({ strings: strings() }), kind: '404', notFound: true });
   }
 
   let pageApi = { renderPage: async () => { throw new Error('The storefront is not mounted on the CMS router.'); } };
@@ -696,6 +753,8 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
     shell,
     send: deliver,
     renderPage: (req, res, key, options) => pageApi.renderPage(req, res, key, options),
+    contentContext: (req, options) => pageApi.contentContext(req, options),
+    unavailablePage,
     setPage: (key, handler) => pages.set(key, handler),
     sitePages,
     view,

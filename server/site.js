@@ -13,6 +13,7 @@ import express from 'express';
 import { join, resolve } from 'path';
 import createCmsRoutes, { mountCmsAdmin } from './routes.js';
 import { mountStorefrontPages } from './shop/storefront.js';
+import { createNotFoundHandler } from './html-tracker.js';
 import { DEFAULT_HUB_URL, readSiteConfig } from './hub-source.js';
 
 export { DEFAULT_HUB_URL, readSiteConfig };
@@ -73,8 +74,10 @@ export function createSiteApp(settings) {
     });
     app.use('/api/cms', cms);
     mountStorefrontPages(app, cms);
-    mountCmsAdmin(app, { publicPath: settings.publicPath, siteSeedPath: settings.siteSeedPath });
+    mountCmsAdmin(app, { publicPath: settings.publicPath, siteSeedPath: settings.siteSeedPath, cms: cms.cms });
     app.use(express.static(settings.publicPath, { index: 'index.html' }));
+    // A version 2 site answers an unknown address in its own shell; a version 1 site keeps Express's default 404.
+    app.use(createNotFoundHandler(app, settings.publicPath, { siteSeedPath: settings.siteSeedPath, cms: cms.cms }));
     return app;
 }
 
