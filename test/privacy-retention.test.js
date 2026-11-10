@@ -44,8 +44,8 @@ const ORDERS = [{ id: 'w1', number: '1001', lines: [], totalMinor: 10000, custom
 const INTENTS = [
   { id: 'int_a91', kind: 'cart-recovery', email: 'steg-gammel@example.test', status: 'done', closeReason: 'sent', createdAt: at(95), closedAt: at(91), steps: [] },
   { id: 'int_a89', kind: 'cart-recovery', email: 'steg-ny@example.test', status: 'done', closeReason: 'sent', createdAt: at(95), closedAt: at(89), steps: [] },
-  { id: 'int_h31', kind: 'cart-recovery', email: '', emailHash: 'hmac:0123456789abcdef0123456789abcdef', status: 'stopped', closeReason: 'no_consent', createdAt: at(31), closedAt: at(31), steps: [] },
-  { id: 'int_h29', kind: 'cart-recovery', email: '', emailHash: 'hmac:fedcba9876543210fedcba9876543210', status: 'stopped', closeReason: 'no_consent', createdAt: at(29), closedAt: at(29), steps: [] },
+  { id: 'int_h31', kind: 'follow-up', email: '', emailHash: 'hmac:0123456789abcdef0123456789abcdef', status: 'stopped', closeReason: 'no_consent', createdAt: at(31), closedAt: at(31), steps: [] },
+  { id: 'int_h29', kind: 'follow-up', email: '', emailHash: 'hmac:fedcba9876543210fedcba9876543210', status: 'stopped', closeReason: 'no_consent', createdAt: at(29), closedAt: at(29), steps: [] },
 ];
 const CHECKOUTS = [
   { ref: 'chk_old', status: 'paid', createdAt: at(91), email: 'kasse-gammel@example.test' },

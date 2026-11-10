@@ -109,6 +109,19 @@ function normalizeOrderLine(raw) {
         recurring: raw.recurring && typeof raw.recurring === 'object' ? { interval: text(raw.recurring.interval, 10), intervalCount: minor(raw.recurring.intervalCount) || 1, trialDays: minor(raw.recurring.trialDays) } : null,
     };
 }
+/** The email-attribution block, or null when the order has none. Short text, like the other fields. */
+function attributionEmail(raw) {
+    const email = raw?.email;
+    if (!email || typeof email !== 'object' || Array.isArray(email))
+        return null;
+    return {
+        src: text(email.src, 40),
+        ref: text(email.ref, 80),
+        step: Number.isInteger(email.step) ? email.step : null,
+        method: email.method === 'click' || email.method === 'email-match' ? email.method : '',
+        at: text(email.at, 40),
+    };
+}
 /** One stored order. Incomplete rows are rejected by the caller. */
 export function normalizeOrder(raw) {
     if (!raw || typeof raw !== 'object')
@@ -177,6 +190,7 @@ export function normalizeOrder(raw) {
         ...(ORDER_SOURCES.includes(raw.source) ? { source: raw.source } : {}),
         ...(ORDER_TYPES.includes(raw.orderType) ? { orderType: raw.orderType } : {}),
         ...(raw.touch && typeof raw.touch === 'object' && !Array.isArray(raw.touch) ? { touch: normalizeTouch(raw.touch) } : {}),
+        ...(attributionEmail(raw.attribution) ? { attribution: { email: attributionEmail(raw.attribution) } } : {}),
         ...(raw.importKey ? { importKey: text(raw.importKey, 80) } : {}),
         ...(raw.externalId ? { externalId: text(raw.externalId, 80) } : {}),
     };

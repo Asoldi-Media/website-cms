@@ -110,6 +110,10 @@ export const ROUTE_FEATURES = Object.freeze({
     'POST /email/test': 'email',
     'GET /email/status': 'email',
     'GET /email/quota': 'email',
+    'GET /email/recovery/intents': 'email.automations.abandonedCart',
+    'GET /email/reports': 'email',
+    // A link in mail already sent keeps working.
+    'GET /email/c/:token': 'retained',
     'GET /email/outbox': 'email',
     'POST /email/_tick': 'core',
     // Templates, test mail and the double opt-in (server/email/routes.js, email-state.js).

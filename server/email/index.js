@@ -19,7 +19,8 @@
  * State files ({dataPath}/cms/email/): meta.json (mode inputs, lastTickAt, lastWakeRunAt, the
  * opt-out sync point, the last error), suppressions.json (this site's opt-out rows from the hub),
  * intents.json (server/email/jobs.js) and outbox/ (local mode). Writes during a tick carry the
- * lease's fence (server/email/lease.js); other writes take the same short write lock.
+ * lease's fence (server/email/lease.js). Listeners of the tick receive that lease. Other writes
+ * take the same short write lock.
  */
 import { createHash } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
@@ -428,7 +429,7 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
             const at = new Date(now).toISOString();
             if (source === 'wake')
                 fencedMeta(held, () => ({ lastWakeRunAt: at }));
-            notify(tickListeners, { now, source });
+            notify(tickListeners, { now, source, held });
             if (linked && !localOpen() && hubConfig?.get) {
                 let config = null;
                 try {
@@ -441,6 +442,11 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
                     fencedMeta(held, () => ({ lastError: { at, code: 'hub_unavailable' } }));
                     return { ran: false, reason: 'hub_unavailable', ...dueSummary(dataPath, now) };
                 }
+                // The answer that just came in counts at the tick's time, so a tick on the test clock days ahead of the
+                // wall clock is not paused as if the hub had been silent since.
+                const good = readMeta().lastGoodEmailConfig;
+                if (good && Date.parse(good.at || '') < now)
+                    fencedMeta(held, (m) => (m.lastGoodEmailConfig ? { lastGoodEmailConfig: { ...m.lastGoodEmailConfig, at } } : {}));
             }
             if (linked && !localOpen() && key.hasPending())
                 await key.provision();
@@ -717,7 +723,7 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
         applyRetention,
         verifySignature: (args) => key.verify(args),
         /** Register the renderer of a step kind ({ feature, render }). */
-        /** Call fn(rows) after opt-out rows reach the mirror, and fn({ now, source }) at the start of a tick. */
+        /** Call fn(rows) after opt-out rows reach the mirror, and fn({ now, source, held }) at the start of a tick. */
         onSuppression: (fn) => { if (typeof fn === 'function') suppressionListeners.push(fn); },
         onTick: (fn) => { if (typeof fn === 'function') tickListeners.push(fn); },
         /** Call fn(now) in the daily retention job; it returns how many rows it removed. */

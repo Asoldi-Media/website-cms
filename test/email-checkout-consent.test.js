@@ -96,8 +96,12 @@ test('a ticked box with no CMS e-mail sends reminderConsent to the hub; the sess
     session.status = 'expired';
     session.customerEmail = 'betaler@example.com';
     const notify = await fetch(`${base}/checkout/notify`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'checkout.expired', id }) }).then((r) => r.json());
-    assert.equal(notify.reminded, true, JSON.stringify(notify));
-    assert.equal(docs(hub, 'cart-reminder').length, 1);
+    assert.equal(notify.engine, true, JSON.stringify(notify));
+    assert.equal(docs(hub, 'cart-reminder').length, 0);
+    const listed = await api(base, admin, 'GET', '/email/recovery/intents');
+    assert.equal(listed.data.items.length, 1);
+    assert.equal(listed.data.items[0].email, 'betaler@example.com');
+    assert.equal(listed.data.items[0].contactable, true);
     const after = (await api(base, admin, 'GET', '/shop/admin/checkouts')).data[0];
     assert.equal(after.email, 'betaler@example.com');
     await cms.emailState.settled();
@@ -115,7 +119,11 @@ test('a hub that returns no customerEmail or reminderConsent leaves the CMS own 
     const real = hub.sessions.get;
     hub.sessions.get = (key) => { const s = real.call(hub.sessions, key); return s ? { ...s, customerEmail: undefined, reminderConsent: undefined } : s; };
     const notify = await fetch(`${base}/checkout/notify`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'checkout.expired', id }) }).then((r) => r.json());
-    assert.equal(notify.reminded, true);
+    assert.equal(notify.engine, true, JSON.stringify(notify));
+    assert.equal(docs(hub, 'cart-reminder').length, 0);
+    const listed = await api(base, admin, 'GET', '/email/recovery/intents');
+    assert.equal(listed.data.items[0].email, 'egen@example.com');
+    assert.equal(listed.data.items[0].contactable, true);
   }, { mode: 'local' });
 });
 

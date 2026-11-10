@@ -69,6 +69,9 @@ import { checkEmail } from './email/render.js';
 import { mountEmailRoutes } from './email/routes.js';
 import { createEmailAutomations } from './email/automations.js';
 import { formsPrivacyConfig } from './email/privacy.js';
+import { createRecovery } from './email/recovery.js';
+import { createAttribution } from './email/attribution.js';
+import { createEmailHooks } from './email/hooks.js';
 import { createPrivacyRegistry } from './privacy/registry.js';
 import { registerBuiltInStores } from './privacy/stores.js';
 import { mountPrivacyRoutes } from './privacy/routes.js';
@@ -519,6 +522,9 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain) ? `https://${domain}` : '';
         },
     });
+    const emailRecovery = createRecovery({ dataPath: resolvedDataPath, clock, engine: emailEngine, emailState, shop, store, events, getSeed: () => siteSeed });
+    const emailAttribution = createAttribution({ dataPath: resolvedDataPath, clock, engine: emailEngine, emailState, shop, store, recovery: emailRecovery, siteOrigin });
+    shop.setEmailHooks(createEmailHooks({ emailState, recovery: emailRecovery, attribution: emailAttribution }));
     /** Public list signups (bound list forms and POST /leads): 10 per address in 15 minutes. */
     const signupLimit = createRateLimiter({ max: 10, windowMs: 15 * 60_000 });
     // A good hub answer applies its one-shot fields: the client admin password and the settings spec.
@@ -1911,8 +1917,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             return next();
         });
     }
-    mountStorefront(router, shop, { siteOrigin, emailState });
-    mountAccount(router, shop, shopOps, { siteOrigin, privateDir });
+    const storefront = mountStorefront(router, shop, { siteOrigin, emailState, seed: siteSeed, publicPath: resolvedPublicPath, siteEdits, shopMode });
+    mountAccount(router, shop, shopOps, { siteOrigin, privateDir, storefront });
     mountShopAdmin(router, shop, shopOps, {
         adminAuth,
         ownerAuth: allow(),
@@ -1923,7 +1929,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         shopMode,
         onModeSaved: () => settingsSpec.stampEdited('shop.mode'),
     });
-    mountEmailRoutes(router, { engine: emailEngine, dataPath: resolvedDataPath, adminAuth, ownerAuth: allow(), settingsSpec, clock, emailState, templates: emailTemplates, store, shop, siteOrigin, testClock: testMode || String(process.env.CMS_EMAIL_TEST_CLOCK || '').trim() === '1', automations: emailAutomations, featureCheck: (key) => featureGuard.check(key, { record: false }) });
+    mountEmailRoutes(router, { engine: emailEngine, dataPath: resolvedDataPath, adminAuth, ownerAuth: allow(), settingsSpec, clock, emailState, templates: emailTemplates, store, shop, siteOrigin, testClock: testMode || String(process.env.CMS_EMAIL_TEST_CLOCK || '').trim() === '1', recovery: emailRecovery, attribution: emailAttribution, automations: emailAutomations, featureCheck: (key) => featureGuard.check(key, { record: false }) });
     /** The personal-data registry (server/privacy/registry.js): one export and one erase over every store. */
     const privacy = createPrivacyRegistry({ dataPath: resolvedDataPath, clock });
     privacyHeartbeat = () => privacy.retentionHeartbeat();
@@ -1993,6 +1999,6 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     }
     scheduler.start({ bootDelayMs });
     // For tests and diagnostics; not part of the HTTP API.
-    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailAutomations, shop, privacy, customerAccess: privacy.accessLog, shopMode }) });
+    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, emailAutomations, shop, privacy, customerAccess: privacy.accessLog, shopMode, storefront, store, siteEdits, dataPath: resolvedDataPath }) });
     return router;
 }

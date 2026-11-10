@@ -12,7 +12,7 @@ export const EVENT_TYPES = Object.freeze([
     { type: 'checkout.started', emittedBy: 'shop checkout', since: '2.3.0', note: '{ref, provider, amountMinor, currency, email, consent}' },
     { type: 'checkout.email_captured', emittedBy: 'shop cart', since: '2.3.0', note: '{email, consent:{cartReminder}, items, totalMinor, currency}' },
     { type: 'checkout.status_changed', emittedBy: 'shop checkout', since: '2.3.0', note: '{ref, provider, status, from}' },
-    { type: 'checkout.abandoned', emittedBy: 'email engine', since: null, note: 'provider-agnostic abandonment detector' },
+    { type: 'checkout.abandoned', emittedBy: 'email engine', since: '2.3.0', note: '{intentId, ref, provider, origin, consent, totalMinor, currency}' },
     { type: 'customer.created', emittedBy: 'shop customers', since: '2.3.0', note: '{customerId, email}' },
     { type: 'customer.consent_changed', emittedBy: 'email state', since: '2.3.0', note: '{email, from, to, source}: a contact email eligibility changed' },
     { type: 'form.submitted', emittedBy: 'forms', since: '2.3.0', note: '{formId, purpose, destination, kind, id}' },

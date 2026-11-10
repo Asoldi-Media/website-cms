@@ -6,8 +6,11 @@
  *   steps: [{ i, dueAt, result: 'pending'|'sent'|'skipped_late'|'failed', attempts, retryAt,
  *             sentAt, messageId, lastError }] }] }.
  * A kind's module registers a renderer: { feature, render(intent, step, ctx) } returning
- * { payload } (subject, html, text, to, consent, sender, brand ...), { stop: reason } (close the row)
- * or { skip: 'late' } (skip this step). The executor owns everything else:
+ * { payload } (subject, html, text, to, consent, sender, brand ...), { stop: reason, status? }
+ * (close the row; status is converted, recovered, stopped or exhausted, and stopped when omitted),
+ * { pause: reason } (pause the row, do not close it) or { skip: 'late' } (skip this step).
+ * ctx.update(mutate) writes this row under the lease. The row is read again before render, so a row
+ * closed since the run started is not sent. The executor owns everything else:
  *  - it runs under the email lease, and every write of intents.json carries the lease's fence, so a
  *    process that lost its lease cannot overwrite newer state;
  *  - a step goes out with ref = intent id and step = its index, so the hub's dedupe makes a repeat
@@ -26,7 +29,8 @@ import { StaleLeaseError } from './lease.js';
 import { emailDataDir } from './hub.js';
 
 export const MAX_STEPS_PER_TICK = 100;
-export const OPEN_STATUSES = Object.freeze(['open', 'in_sequence', 'paused']);
+export const OPEN_STATUSES = Object.freeze(['open', 'abandoned', 'in_sequence', 'paused']);
+const STOP_STATUSES = new Set(['converted', 'recovered', 'stopped', 'exhausted']);
 /** A closed step row that names an address is kept this long after it closed. */
 export const INTENT_CONSENT_KEEP_MS = 90 * 24 * 60 * 60_000;
 /** A closed step row with only a hash of an address is kept this long. */
@@ -152,22 +156,27 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
             .slice(0, MAX_STEPS_PER_TICK);
         for (const { intent, step } of due) {
             held.refresh?.();
-            const renderer = renderers.get(intent.kind);
+            // A row closed after this run listed it is not sent.
+            const fresh = readIntents(dataPath).items.find((row) => row?.id === intent.id);
+            const freshStep = fresh ? dueStep(fresh, now) : null;
+            if (!fresh || !freshStep || freshStep.i !== step.i)
+                continue;
+            const renderer = renderers.get(fresh.kind);
             // A kind this version has no renderer for waits for the version that has one.
             if (!renderer)
                 continue;
             if (renderer.feature) {
                 const check = await featureCheck(renderer.feature);
                 if (!check?.effective) {
-                    if (intent.status !== 'paused' || intent.pausedReason !== 'feature_off') {
-                        pause(held, intent.id, 'feature_off', at);
+                    if (fresh.status !== 'paused' || fresh.pausedReason !== 'feature_off') {
+                        pause(held, fresh.id, 'feature_off', at);
                         result.paused += 1;
                     }
                     continue;
                 }
             }
-            if (isSuppressed(intent.email, intent.kind)) {
-                updateIntent(held, intent.id, (row) => {
+            if (isSuppressed(fresh.email, fresh.kind)) {
+                updateIntent(held, fresh.id, (row) => {
                     row.status = 'stopped';
                     row.closeReason = 'unsubscribed';
                     row.closedAt = at;
@@ -175,45 +184,59 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
                 result.stopped += 1;
                 continue;
             }
+            const ctx = { now, mode, update: (mutate) => updateIntent(held, fresh.id, mutate) };
             let rendered;
             try {
-                rendered = await renderer.render(intent, step, { now, mode });
+                rendered = await renderer.render(fresh, freshStep, ctx);
             }
             catch (error) {
-                log.warn?.(`[cms] Email ${intent.kind} ${intent.id} could not be built: ${error?.message || error}`);
-                pause(held, intent.id, 'render_failed', at);
+                if (error instanceof StaleLeaseError)
+                    throw error;
+                log.warn?.(`[cms] Email ${fresh.kind} ${fresh.id} could not be built: ${error?.message || error}`);
+                pause(held, fresh.id, 'render_failed', at);
                 result.paused += 1;
                 continue;
             }
+            if (rendered?.pause) {
+                const reason = clean(rendered.pause, 60) || 'paused';
+                // Already paused for this reason: leave the row, so a later tick can age it out.
+                if (fresh.status !== 'paused' || fresh.pausedReason !== reason) {
+                    pause(held, fresh.id, reason, at);
+                    result.paused += 1;
+                }
+                continue;
+            }
             if (rendered?.stop) {
-                updateIntent(held, intent.id, (row) => {
-                    row.status = 'stopped';
+                const statusName = STOP_STATUSES.has(rendered.status) ? rendered.status : 'stopped';
+                updateIntent(held, fresh.id, (row) => {
+                    row.status = statusName;
                     row.closeReason = clean(rendered.stop, 60);
                     row.closedAt = at;
+                    row.updatedAt = at;
                 });
                 result.stopped += 1;
                 continue;
             }
             if (rendered?.skip) {
-                updateIntent(held, intent.id, (row) => {
-                    const s = stepOf(row, step.i);
+                updateIntent(held, fresh.id, (row) => {
+                    const s = stepOf(row, freshStep.i);
                     if (s && s.result === 'pending')
                         s.result = `skipped_${clean(rendered.skip, 20)}`;
                 });
                 continue;
             }
             // Count the attempt before the call, so a crash after it is visible on the next tick.
-            updateIntent(held, intent.id, (row) => {
-                const s = stepOf(row, step.i);
+            updateIntent(held, fresh.id, (row) => {
+                const s = stepOf(row, freshStep.i);
                 if (s) {
                     s.attempts = (Number(s.attempts) || 0) + 1;
                     s.lastAttemptAt = at;
                 }
-                if (row.status === 'paused' || row.status === 'open')
+                if (row.status === 'paused' || row.status === 'open' || row.status === 'abandoned')
                     row.status = 'in_sequence';
                 row.pausedReason = '';
             });
-            const payload = { ...(rendered?.payload || {}), kind: intent.kind, ref: intent.id, step: step.i };
+            const payload = { ...(rendered?.payload || {}), kind: fresh.kind, ref: fresh.id, step: freshStep.i };
             let answer;
             try {
                 answer = await send(payload, mode);
@@ -224,8 +247,8 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
             const status = Number(answer?.status) || 0;
             const code = clean(answer?.body?.code, 60);
             if (status === 200 || (status === 409 && code === 'duplicate')) {
-                updateIntent(held, intent.id, (row) => {
-                    const s = stepOf(row, step.i);
+                updateIntent(held, fresh.id, (row) => {
+                    const s = stepOf(row, freshStep.i);
                     if (s) {
                         s.result = 'sent';
                         s.sentAt = at;
@@ -233,7 +256,8 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
                         s.retryAt = '';
                         s.lastError = '';
                     }
-                    if (!(row.steps || []).some((x) => x.result === 'pending')) {
+                    // A row the renderer already closed stays closed; only an open row becomes done.
+                    if (OPEN_STATUSES.includes(row.status) && !(row.steps || []).some((x) => x.result === 'pending')) {
                         row.status = 'done';
                         row.closedAt = at;
                         row.closeReason = 'sent';
@@ -250,8 +274,8 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
                 }
             }
             else if (status === 409 && code === 'suppressed') {
-                noteSuppressed(intent.email);
-                updateIntent(held, intent.id, (row) => {
+                noteSuppressed(fresh.email);
+                updateIntent(held, fresh.id, (row) => {
                     row.status = 'stopped';
                     row.closeReason = 'unsubscribed';
                     row.closedAt = at;
@@ -260,8 +284,8 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
             }
             else if (status === 429) {
                 const retryAt = Date.parse(answer?.body?.retryAt || '');
-                updateIntent(held, intent.id, (row) => {
-                    const s = stepOf(row, step.i);
+                updateIntent(held, fresh.id, (row) => {
+                    const s = stepOf(row, freshStep.i);
                     if (s) {
                         s.retryAt = new Date(Number.isFinite(retryAt) ? retryAt : now + 15 * 60_000).toISOString();
                         s.lastError = code || 'quota';
@@ -270,10 +294,10 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
                 result.retry += 1;
             }
             else if (PAUSE_STATUSES.has(status) || status >= 500) {
-                updateIntent(held, intent.id, (row) => {
+                updateIntent(held, fresh.id, (row) => {
                     row.status = 'paused';
                     row.pausedReason = code || `hub_${status || 'unreachable'}`;
-                    const s = stepOf(row, step.i);
+                    const s = stepOf(row, freshStep.i);
                     if (s)
                         s.lastError = code || String(status);
                 });
@@ -282,8 +306,8 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
                 break;
             }
             else {
-                updateIntent(held, intent.id, (row) => {
-                    const s = stepOf(row, step.i);
+                updateIntent(held, fresh.id, (row) => {
+                    const s = stepOf(row, freshStep.i);
                     if (s) {
                         s.result = 'failed';
                         s.lastError = code || String(status);

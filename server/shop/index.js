@@ -15,6 +15,7 @@ import { priceCart } from './pricing.js';
 import { orderDocument, sellerBlock } from './documents.js';
 import { normalizeGiftcardCode } from './giftcards.js';
 import { NO_EVENTS } from '../events.js';
+import { NO_EMAIL_HOOKS } from '../email/hooks.js';
 import { createCustomers } from './customers.js';
 
 const PENDING_TTL_MS = 3 * 24 * 60 * 60 * 1000;
@@ -40,6 +41,8 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
   const finalizing = new Map();
   // The email state (server/email/email-state.js), set by createCmsRoutes once it exists; null for a bare shop.
   let emailState = null;
+  // Cart recovery (server/email/hooks.js). The no-op set until createCmsRoutes wires the engine.
+  let emailHooks = NO_EMAIL_HOOKS;
 
   function rememberOrigin(origin) {
     if (!origin) return;
@@ -256,6 +259,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
       checkoutRef: checkout.ref,
       fulfillment: { status: lines.some((l) => l.requiresShipping) ? 'unfulfilled' : 'fulfilled', shipments: [] },
       events,
+      ...emailHooks.orderFields(checkout, email),
     });
     if (!created.ok) throw new Error(created.error);
     let order = created.order;
@@ -416,6 +420,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
       patchCheckout(row.ref, { email });
       if (row.consent) emailState.recordCartReminder({ email, granted: true, textHash: row.consentEvidence?.reminder?.textHash || '' });
     }
+    if (emailHooks.checkoutExpired({ ref: row.ref, provider: 'stripe', email, consent: Boolean(row.consent) })) return { ok: true, reminded: false, engine: true };
     const triedAgain = rows.some((r) => r.ref !== row.ref && String(r.email || '').toLowerCase() === email && Date.parse(r.createdAt) > Date.parse(row.createdAt));
     if (!row.consent || !email || row.reminderSentAt || triedAgain) return { ok: true, reminded: false };
     const token = randomBytes(24).toString('base64url');
@@ -629,6 +634,12 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
   return {
     setEmailState(state) {
       emailState = state;
+    },
+    setEmailHooks(hooks) {
+      emailHooks = hooks || NO_EMAIL_HOOKS;
+    },
+    get emailHooks() {
+      return emailHooks;
     },
     clearTestData,
     archiveTestData,
