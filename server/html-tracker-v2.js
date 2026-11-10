@@ -5,8 +5,8 @@
  * `next()`, so the static folder, the API and the admin keep answering as they did.
  */
 import { createHash } from 'crypto';
-import { readFileSync } from 'fs';
-import { relative, sep } from 'path';
+import { readFileSync, statSync } from 'fs';
+import { extname, join, relative, sep } from 'path';
 import { isPostPublic } from './blog.js';
 import { findPublicProduct, isPublicProduct } from './catalog.js';
 import { blogIndexFragment, categoryFragment, notFoundFragment, postFragment, productIndexFragment, unavailableFragment } from './content-fragments.js';
@@ -50,6 +50,19 @@ function originOf(req) {
 
 function weakEtag(html) {
   return `W/"${createHash('sha1').update(html).digest('hex').slice(0, 20)}"`;
+}
+
+/** A real non-HTML file in the public folder (feed, image, PDF) at this address. */
+function staticFileAt(publicPath, pathname) {
+  try {
+    const ext = extname(pathname).toLowerCase();
+    if (!ext || ext === '.html' || ext === '.htm') return false;
+    const decoded = decodeURIComponent(pathname);
+    if (decoded.replaceAll(String.fromCharCode(92), '/').split('/').includes('..')) return false;
+    return statSync(join(publicPath, decoded)).isFile();
+  } catch {
+    return false;
+  }
 }
 
 function searchOf(req) {
@@ -248,7 +261,8 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
       else if (kind === 'blog-post') filled = fillPost(raw, { post, ...args });
       else filled = fillPage(raw, { kind, ...args });
       if (filled.notFound) return renderNotFound(req, res, seed, cms);
-      const html = head ? applySeoHead(filled.html, head) : filled.html;
+      // Without an seo block the template's demo title and tags must still go: a minimal head names the entity.
+      const html = applySeoHead(filled.html, head || plainHead(kind, entity, copy, await siteName(cms, seed)));
       return send(req, res, seed, html, { validators: true });
     }
     const ctx = await fillContext(req, seed, cms, routes, { categoryId: category?.id || '' });
@@ -271,6 +285,25 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
     return send(req, res, seed, html, { validators: true });
   }
 
+  /** The head of a template page when no seo block builds one: entity title and text replace the demo tags. */
+  function plainHead(kind, entity, copy, name) {
+    const heading = entityTitle(kind, entity, copy);
+    const text = String(entity.excerpt || entity.shortDescription || '').replace(/s+/g, ' ').trim().slice(0, 200) || heading;
+    return {
+      title: `${heading} – ${name}`,
+      description: text,
+      robots: defaultRobotsForKind(kind),
+      ogTags: [{ property: 'og:title', content: heading }, { property: 'og:description', content: text }],
+    };
+  }
+
+  function entityTitle(kind, entity, copy) {
+    if (kind === 'product-page') return entity.name || entity.title || '';
+    if (kind === 'blog-post') return entity.title || '';
+    if (kind === 'product-category') return entity.name || '';
+    return kind === 'blog-index' ? copy.content.postsTitle : copy.content.productsTitle;
+  }
+
   function kindEntity(kind, entity, items, category, data) {
     if (kind === 'product-page') {
       const named = data.categories.find((row) => String(row.id) === String(entity.categoryId || ''));
@@ -285,7 +318,7 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
     const storefront = cms?.storefront;
     const step = seed.funnel?.[match.key] || {};
     const file = resolvePublicHtml(publicPath, req.path);
-    if (step.mode === 'keep') return file ? serveFile(req, res, seed, cms, routes, file) : next();
+    if (step.mode === 'keep' && file) return serveFile(req, res, seed, cms, routes, file);
     if (!storefront?.v2) return file ? serveFile(req, res, seed, cms, routes, file) : next();
     const options = { params: match.params };
     if (step.mode === 'bind' && file) options.shellFile = relative(publicPath, file).split(sep).join('/');
@@ -294,6 +327,8 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
 
   /** Express middleware for one request of a version 2 site. `seed` and `routes` come from the caller. */
   async function handle(req, res, next, seed, routes) {
+    // A real file such as a feed, image or PDF under a content prefix is served by the static folder.
+    if (staticFileAt(publicPath, req.path)) return next();
     const cms = getCms(req);
     let target;
     try {
@@ -301,7 +336,7 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
       const history = (slug) => {
         try {
           const product = cms?.store?.getAllProducts?.().find((row) => Array.isArray(row.handleHistory) && row.handleHistory.includes(slug));
-          return product ? product.handle || product.id : '';
+          return product ? product.id : '';
         } catch {
           return '';
         }

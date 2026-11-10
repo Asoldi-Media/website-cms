@@ -44,7 +44,7 @@ The product form posts to `/api/cms/cart/add`. Quantity, codes and gift cards po
 
 - `v2`, `routes`, `lang` and `strings()` describe the site.
 - `renderPage(req, res, key, { params, shellFile })` renders and sends the `cart`, `checkout`, `orderConfirmation`, `account` or `product` page (`params.slug` names the product). `shellFile` is a file in the public folder to use as the shell instead of the site shell, for a template page that keeps its own funnel step. Any other key is an error.
-- `sitePages()` is the middleware `startSite` mounts (through `mountStorefrontPages(app, router)`, right after `/api/cms`): GET and HEAD on those routes of a version 2 site, and `next()` for everything else, for a `bind` funnel step and for a product page bound to a template.
+- `sitePages()` is the middleware a host can mount with `mountStorefrontPages(app, router)`; `startSite` does not, because the page router calls `renderPage` itself after the SEO redirects and host guard: GET and HEAD on those routes of a version 2 site, and `next()` for everything else, for a `bind` funnel step and for a product page bound to a template.
 - `view` gives the account pages the same layout, message page and response headers.
 
 ## Later

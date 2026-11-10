@@ -150,7 +150,7 @@ redirects, robots.txt, sitemap.xml and the host guard. A seed without a route ta
 4. Any other page in the public folder is served as it is, filled only when it has `data-cms-*` slots. Extensionless files, `.well-known` and directories with an index page are served by static or as pages; a path that is nothing falls through.
 5. `startSite` mounts the 404 after the static folder (`createNotFoundHandler`): the template's 404 page, or the shell. A custom server.js and a version 1 site keep Express's default 404. `mountCmsAdmin` never sends a 404.
 
-HEAD answers like GET without a body. HTML answers carry a weak ETag and `Cache-Control: private, no-cache`; a matching `If-None-Match` gets 304. 404 and 503 answers are `no-store`.
+HEAD answers like GET without a body. Pages the router builds carry a weak ETag and `Cache-Control: private, no-cache`; a matching `If-None-Match` gets 304. Product pages and 404s built by the storefront shell carry `private, no-cache` and no ETag; the router's own 404 and 503 answers are `no-store`. A real file under a content prefix (a feed, image or PDF) is served as a file. The booking route has no handler here; it needs a template file.
 
 **Fail open.** If filling a template page fails, the original HTML is sent (200) and the error is counted. If a product, post, listing or storefront page cannot be built, the answer is 503 with `Retry-After: 30` and `X-Robots-Tag: noindex`, never a 200 with template text. `GET /api/cms/health` reports both as `ssr.errors24h` (and `ssr.lastErrorAt`).
 
