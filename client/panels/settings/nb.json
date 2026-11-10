@@ -185,5 +185,6 @@
   "genPage.accentHint": "En farge som #1a56db. Den må være mørk nok til å lese hvit tekst på.",
   "genPage.error.email": "Skriv en gyldig e-postadresse.",
   "genPage.error.color": "Skriv fargen som #rrggbb.",
-  "genPage.error.accentContrast": "Fargen er for lys. Velg en mørkere farge."
+  "genPage.error.accentContrast": "Fargen er for lys. Velg en mørkere farge.",
+  "featPage.planLock": "Ikke med i abonnementet ditt"
 }

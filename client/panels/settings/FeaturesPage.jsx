@@ -22,7 +22,7 @@ const NO_CHANGES = Object.freeze({});
  * @param {{isOwner: boolean, actor: {support?: boolean, editUrl?: string}, onShopSaved?: () => void}} props.ctx
  */
 export function FeaturesPage({ ctx }) {
-  const { t } = useT();
+  const { t, lang } = useT();
   const [tree, setTree] = useState(null);
   const [types, setTypes] = useState(null);
   const [failed, setFailed] = useState(false);
@@ -42,7 +42,7 @@ export function FeaturesPage({ ctx }) {
   }).catch(() => setFailed(true)), []);
   useEffect(() => { load(); }, [load]);
 
-  const rows = useMemo(() => (tree ? buildRows(tree.nodes, draft) : []), [tree, draft]);
+  const rows = useMemo(() => (tree ? buildRows(tree.nodes, draft, lang) : []), [tree, draft, lang]);
   const pendingTree = useMemo(() => (tree ? changedKeys(tree.nodes, draft) : NO_CHANGES), [tree, draft]);
   const pendingTypes = useMemo(() => Object.fromEntries(Object.entries(typeDraft).filter(([key, value]) => (types || []).some((row) => row.key === key && row.enabled !== value))), [types, typeDraft]);
   const dirty = useDirty(NO_CHANGES, { ...pendingTree, ...Object.fromEntries(Object.entries(pendingTypes).map(([key, value]) => [`type:${key}`, value])) });
@@ -99,7 +99,7 @@ export function FeaturesPage({ ctx }) {
                 </div>
               )}
               <div className="mt-1.5 flex flex-wrap gap-2">
-                {row.locked ? <LockBadge text={row.lockText || t('featPage.managed')} /> : null}
+                {row.locked ? <LockBadge text={row.lockText || (row.node.lock === 'plan' ? t('featPage.planLock') : t('featPage.managed'))} /> : null}
                 {!row.locked && row.waitingFor.length ? <span className="text-xs text-warning-text">{t('featPage.requires', { names: row.waitingFor.join(', ') })}</span> : null}
               </div>
             </li>

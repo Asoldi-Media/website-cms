@@ -185,5 +185,6 @@
   "genPage.accentHint": "A colour such as #1a56db. It must be dark enough for white text.",
   "genPage.error.email": "Enter a valid e-mail address.",
   "genPage.error.color": "Write the colour as #rrggbb.",
-  "genPage.error.accentContrast": "The colour is too light. Pick a darker one."
+  "genPage.error.accentContrast": "The colour is too light. Pick a darker one.",
+  "featPage.planLock": "Not in your plan"
 }

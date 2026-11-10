@@ -14,7 +14,15 @@ export function shownValue(node, draft) {
 
 /** Root nodes first, each followed by its children (depth first). Order within a parent follows the payload. */
 export function orderedNodes(nodes) {
-  const list = Array.isArray(nodes) ? nodes.filter((n) => n && typeof n.key === 'string') : [];
+  const raw = Array.isArray(nodes) ? nodes.filter((n) => n && typeof n.key === 'string') : [];
+  const keys = new Set(raw.map((n) => n.key));
+  // The payload names no parent: it is the longest dotted prefix that is a key itself.
+  const parentOf = (n) => {
+    if (n.parent !== undefined) return n.parent;
+    for (let at = n.key.lastIndexOf('.'); at > 0; at = n.key.lastIndexOf('.', at - 1)) if (keys.has(n.key.slice(0, at))) return n.key.slice(0, at);
+    return null;
+  };
+  const list = raw.map((n) => ({ ...n, parent: parentOf(n) }));
   const byParent = new Map();
   for (const node of list) {
     const parent = node.parent || '';
@@ -39,12 +47,13 @@ export function orderedNodes(nodes) {
  * Rows for the page.
  * @param {object[]} nodes payload.nodes
  * @param {Record<string, boolean>} draft pending changes by key
+ * @param {'nb'|'en'} lang
  * @returns {{key: string, depth: number, label: string, hint: string, type: string, checked: boolean, locked: boolean, lockText: string, disabled: boolean, waitingFor: string[], node: object}[]}
  */
-export function buildRows(nodes, draft = {}) {
+export function buildRows(nodes, draft = {}, lang = 'nb') {
   const rows = orderedNodes(nodes);
   const byKey = new Map(rows.map(({ node }) => [node.key, node]));
-  const label = (node) => node.label || node.key;
+  const label = (node) => (lang === 'en' ? node.labelEn : node.labelNb) || node.labelNb || node.labelEn || node.label || node.key;
   const on = (key) => {
     const node = byKey.get(key);
     if (!node) return false;
@@ -60,11 +69,12 @@ export function buildRows(nodes, draft = {}) {
       key: node.key,
       depth,
       label: label(node),
-      hint: node.hint || '',
+      hint: (lang === 'en' ? node.hintEn : node.hintNb) || node.hint || '',
       type: node.type,
       checked: shownValue(node, draft),
       locked,
-      lockText: locked ? node.lockText || '' : '',
+      // The server words the plan lock in Norwegian only; English and agency locks use the page's own texts.
+      lockText: locked && lang !== 'en' && node.lock === 'plan' ? node.lockText || '' : '',
       disabled: locked || parentOff,
       waitingFor: (node.requires || []).filter((key) => !on(key)).map((key) => (byKey.has(key) ? label(byKey.get(key)) : key)),
       node,
