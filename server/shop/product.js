@@ -3,6 +3,7 @@
  * kind: physical | digital | service | booking | subscription | giftcard
  */
 import { parseMajor } from './money.js';
+import { descriptionText } from '../description.js';
 
 export const PRODUCT_KINDS = ['physical', 'digital', 'service', 'booking', 'subscription', 'giftcard'];
 const DAY = 24 * 60 * 60 * 1000;
@@ -72,7 +73,8 @@ function normalizePriceLog(raw) {
 /** Fields merged into normalizeProduct(). */
 export function normalizeCommerceFields(raw, productType = '') {
   const kindDefault = productType === 'menu' || productType === 'tiers' ? 'service' : 'physical';
-  const kind = PRODUCT_KINDS.includes(raw?.kind) ? raw.kind : kindDefault;
+  const planned = raw?.plan?.ctaMode === 'buy' && (raw.plan.interval === 'month' || raw.plan.interval === 'year') ? raw.plan.interval : '';
+  const kind = PRODUCT_KINDS.includes(raw?.kind) ? raw.kind : planned ? 'subscription' : kindDefault;
   const options = normalizeOptions(raw?.options);
   const seen = new Set();
   const variants = options.length
@@ -119,7 +121,7 @@ export function normalizeCommerceFields(raw, productType = '') {
       requiresConfirmation: Boolean(booking.requiresConfirmation),
     },
     subscription: {
-      interval: ['day', 'week', 'month', 'year'].includes(subscription.interval) ? subscription.interval : 'month',
+      interval: ['day', 'week', 'month', 'year'].includes(subscription.interval) ? subscription.interval : planned || 'month',
       intervalCount: intOrBlank(subscription.intervalCount, { min: 1, max: 12 }) || 1,
       trialDays: intOrBlank(subscription.trialDays, { min: 0, max: 730 }) || 0,
     },
@@ -162,8 +164,9 @@ export function saleActive(product, now = Date.now()) {
   return now >= from && now <= to;
 }
 
-/** Prices in major units (as entered). */
+/** Prices in major units (as entered). A contact plan has no purchasable price. */
 export function variantPricing(product, variant, now = Date.now()) {
+  if (product?.plan && product.plan.ctaMode !== 'buy') return { regular: null, price: null, onSale: false, beforePrice: null };
   const regular = typeof variant?.price === 'number' ? variant.price : typeof product.price === 'number' ? product.price : null;
   if (regular == null) return { regular: null, price: null, onSale: false, beforePrice: null };
   const inheritsPrice = !variant || variant.price === '';
@@ -215,6 +218,8 @@ export function variantStockQty(product, variant) {
 /** Can this product be put in the cart at all (ignores live holds)? */
 export function isBuyable(product) {
   if (!product) return false;
+  if (product.status && product.status !== 'active') return false;
+  if (product.availability === 'coming_soon') return false;
   if (product.contactInsteadOfPrice || product.soldOut) return false;
   if (product.kind === 'giftcard') return product.giftcard.amounts.length > 0 || product.giftcard.allowCustom;
   const variants = productVariants(product);
@@ -268,6 +273,11 @@ export function publicCommerce(product, now = Date.now()) {
   };
 }
 
+/** A description as text for structured data: markup is reduced to its text, plain text stays as written. */
+function plainDescription(value) {
+  return descriptionText(value);
+}
+
 /** schema.org Product JSON-LD with an Offer per variant. */
 export function productJsonLd(product, { origin, currency = 'nok', rating = null, now = Date.now() } = {}) {
   const offers = productVariants(product)
@@ -290,7 +300,7 @@ export function productJsonLd(product, { origin, currency = 'nok', rating = null
     '@context': 'https://schema.org',
     '@type': 'Product',
     name: product.name,
-    description: String(product.description || product.subtitle || '').slice(0, 5000) || undefined,
+    description: plainDescription(product.description || product.subtitle).slice(0, 5000) || undefined,
     image: product.imageUrl ? (product.imageUrl.startsWith('http') ? product.imageUrl : `${origin}${product.imageUrl.startsWith('/') ? '' : '/'}${product.imageUrl}`) : undefined,
     sku: product.sku || undefined,
     gtin: product.barcode || undefined,

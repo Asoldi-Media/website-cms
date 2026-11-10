@@ -19,7 +19,8 @@
  * State files ({dataPath}/cms/email/): meta.json (mode inputs, lastTickAt, lastWakeRunAt, the
  * opt-out sync point, the last error), suppressions.json (this site's opt-out rows from the hub),
  * intents.json (server/email/jobs.js) and outbox/ (local mode). Writes during a tick carry the
- * lease's fence (server/email/lease.js); other writes take the same short write lock.
+ * lease's fence (server/email/lease.js). Listeners of the tick receive that lease. Other writes
+ * take the same short write lock.
  */
 import { createHash } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
@@ -97,6 +98,9 @@ export function sanitizeEmailBlock(block) {
         suspended: block.suspended === true,
         paused: block.paused === true,
         reason: clean(block.reason, 40),
+        // Optional, kept only when the hub sends them: the hub's allowed image hosts and its contact sync switch.
+        ...(Array.isArray(block.imageHosts) ? { imageHosts: block.imageHosts.map((h) => clean(h, 120).toLowerCase()).filter(Boolean).slice(0, 50) } : {}),
+        ...(typeof block.syncContacts === 'boolean' ? { syncContacts: block.syncContacts } : {}),
     };
 }
 
@@ -145,6 +149,22 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
     const outbox = createLocalOutbox({ dataPath, clock });
     const secrets = createEmailSecrets({ dataPath });
     const renderers = new Map();
+    /** Listeners of the opt-out mirror (rows pulled from the hub or learned from a refusal) and of the tick's start. */
+    const suppressionListeners = [];
+    const tickListeners = [];
+    const retentionListeners = [];
+    function notify(listeners, ...args) {
+        for (const fn of listeners) {
+            try {
+                const result = fn(...args);
+                if (result && typeof result.catch === 'function')
+                    result.catch((error) => log.warn?.(`[cms] An email listener failed: ${error?.message || error}`));
+            }
+            catch (error) {
+                log.warn?.(`[cms] An email listener failed: ${error?.message || error}`);
+            }
+        }
+    }
     /** Daily handlers per slot ('08:00', '10:00'; server/email/jobs.js). */
     const dailyHandlers = new Map();
     const metaFile = emailMetaPath(dataPath);
@@ -284,6 +304,7 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
                 mirror.since = next || newest || mirror.since;
                 mirror.syncedAt = new Date(now).toISOString();
             });
+            notify(suppressionListeners, items);
             pulled += items.length;
             since = next || newest || since;
             if (!next)
@@ -344,12 +365,28 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
         }, current.mode);
     }
 
+    /** A rendered template as a test mail: through the hub (engine), into the local outbox (local, legacy), refused while paused. */
+    async function sendRendered({ to, subject = '', html = '', text = '' } = {}) {
+        const address = normalizeAddress(to);
+        if (!address)
+            return { status: 400, body: { ok: false, code: 'bad_recipient' } };
+        const current = mode();
+        if (current.mode === 'paused')
+            return { status: 409, body: { ok: false, code: 'paused', reason: current.reason } };
+        const title = clean(subject, 180) || 'Test fra nettsiden';
+        const payload = { kind: 'test', to: { email: address }, subject: title.startsWith('[TEST]') ? title : `[TEST] ${title}`, html, text };
+        // Legacy and unknown sites have no engine to send through: a test lands in the local outbox, never at the hub.
+        return send(payload, current.mode === 'engine' ? 'engine' : 'local');
+    }
+
     function noteSuppressed(email) {
         const address = normalizeAddress(email);
         if (!address)
             return;
         try {
-            writeMirror(null, (mirror) => mergeRows(mirror.rows, [{ email: address, scope: 'marketing', source: 'hub-refusal', at: new Date(clock()).toISOString() }]));
+            const row = { email: address, scope: 'marketing', source: 'hub-refusal', at: new Date(clock()).toISOString() };
+            writeMirror(null, (mirror) => mergeRows(mirror.rows, [row]));
+            notify(suppressionListeners, [row]);
         }
         catch { /* the next pull brings the hub's row */ }
     }
@@ -392,6 +429,7 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
             const at = new Date(now).toISOString();
             if (source === 'wake')
                 fencedMeta(held, () => ({ lastWakeRunAt: at }));
+            notify(tickListeners, { now, source, held });
             if (linked && !localOpen() && hubConfig?.get) {
                 let config = null;
                 try {
@@ -404,6 +442,11 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
                     fencedMeta(held, () => ({ lastError: { at, code: 'hub_unavailable' } }));
                     return { ran: false, reason: 'hub_unavailable', ...dueSummary(dataPath, now) };
                 }
+                // The answer that just came in counts at the tick's time, so a tick on the test clock days ahead of the
+                // wall clock is not paused as if the hub had been silent since.
+                const good = readMeta().lastGoodEmailConfig;
+                if (good && Date.parse(good.at || '') < now)
+                    fencedMeta(held, (m) => (m.lastGoodEmailConfig ? { lastGoodEmailConfig: { ...m.lastGoodEmailConfig, at } } : {}));
             }
             if (linked && !localOpen() && key.hasPending())
                 await key.provision();
@@ -559,7 +602,7 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
     }
 
     /** Retention: closed step rows go 90 days after they closed (under the lease; skipped while it is busy). */
-    function applyRetention(now = clock()) {
+    function applyIntentRetention(now) {
         // A site without step rows has nothing to keep or remove (and gets no lease files).
         if (!existsSync(emailIntentsPath(dataPath)))
             return { action: 'delete', removed: 0 };
@@ -573,6 +616,20 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
         finally {
             held.release();
         }
+    }
+
+    /** Retention: the step rows above, plus what listeners remove (contacts that never confirmed, server/email/email-state.js). */
+    function applyRetention(now = clock()) {
+        const result = applyIntentRetention(now);
+        for (const fn of retentionListeners) {
+            try {
+                result.removed += Number(fn(now)) || 0;
+            }
+            catch (error) {
+                log.warn?.(`[cms] An email retention listener failed: ${error?.message || error}`);
+            }
+        }
+        return result;
     }
 
     /** What the engine holds about an address (personal-data export): its opt-out row, step rows and outbox mail. */
@@ -640,6 +697,7 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
         noteAnswer,
         send,
         sendTest,
+        sendRendered,
         tick,
         wake,
         wantsTick,
@@ -651,6 +709,11 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
         applyRetention,
         verifySignature: (args) => key.verify(args),
         /** Register the renderer of a step kind ({ feature, render }). */
+        /** Call fn(rows) after opt-out rows reach the mirror, and fn({ now, source, held }) at the start of a tick. */
+        onSuppression: (fn) => { if (typeof fn === 'function') suppressionListeners.push(fn); },
+        onTick: (fn) => { if (typeof fn === 'function') tickListeners.push(fn); },
+        /** Call fn(now) in the daily retention job; it returns how many rows it removed. */
+        onRetention: (fn) => { if (typeof fn === 'function') retentionListeners.push(fn); },
         registerRenderer(kind, renderer) {
             if (!kind || typeof renderer?.render !== 'function')
                 throw new Error('A renderer needs a kind and a render function.');

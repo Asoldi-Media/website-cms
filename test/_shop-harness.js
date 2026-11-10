@@ -73,6 +73,7 @@ export function fakeHub() {
       currency: s.currency,
       customerName: 'Ola Nordmann',
       customerEmail: s.customerEmail || 'ola@example.com',
+      reminderConsent: s.reminderConsent === true,
       customerPhone: '+4790000000',
       shippingAddress: 'Ola, Gate 1, 7014 Trondheim, NO',
       shippingAddressParts: { line: 'Ola, Gate 1, 7014 Trondheim, NO', city: 'Trondheim', postal: '7014', country: 'NO' },

@@ -9,7 +9,7 @@ import { runLocalBlogOnce } from './local-blog-job.js';
 import { SIX_HOURS_MS, localBlogEnabled } from './local-blog.js';
 import { seedTestBlogPosts } from './test-posts.js';
 import { resolveCmsDataPath } from './data-path.js';
-import { DEFAULT_FEATURES, normalizeFeatures, publicCategory, publicProduct, resolveCatalogType, } from './catalog.js';
+import { DEFAULT_FEATURES, findPublicProduct, isPublicProduct, normalizeFeatures, publicCategory, publicProduct, queryCatalog, resolveCatalogType, slugifyHandle, validateProductInput, } from './catalog.js';
 import { filterOrders, isReadOnlyOrder, rangeFromPreset, unifiedOrders } from './orders.js';
 import { salesReport } from './shop/reports.js';
 import { createShopMode, modeSells } from './shop-mode.js';
@@ -24,7 +24,7 @@ import { summarizeCta, summarizeEcommerceFunnel, summarizeShopifyCommerce, norma
 import { setPublicAnalyticsEnabled } from './analytics-flag.js';
 import { isBuyable, siteOrigin } from './shop-checkout.js';
 import { createShop } from './shop/index.js';
-import { mountStorefront } from './shop/storefront.js';
+import { createRateLimiter, clientIp as requestClientIp, mountStorefront } from './shop/storefront.js';
 import { createOps } from './shop/ops.js';
 import { mountAccount } from './shop/account.js';
 import { mountShopAdmin, mountPayments } from './shop/admin-routes.js';
@@ -63,7 +63,12 @@ import { changedShopSections, createSeedSetupSource, createSettingsSpec, createS
 import { registerEmailSection } from './email/settings.js';
 import { createContentTypesStore } from './content-types-store.js';
 import { createEmailEngine } from './email/index.js';
+import { createEmailState } from './email/email-state.js';
+import { checkEmail } from './email/render.js';
 import { mountEmailRoutes } from './email/routes.js';
+import { createRecovery } from './email/recovery.js';
+import { createAttribution } from './email/attribution.js';
+import { createEmailHooks } from './email/hooks.js';
 import { createPrivacyRegistry } from './privacy/registry.js';
 import { registerBuiltInStores } from './privacy/stores.js';
 import { mountPrivacyRoutes } from './privacy/routes.js';
@@ -478,6 +483,29 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         scheduler,
         clock,
     });
+    /** The email state of contacts (server/email/email-state.js): consent evidence, double opt-in, suppression. Idle while the engine is off. */
+    const emailState = createEmailState({
+        dataPath: resolvedDataPath,
+        clock,
+        customers: shop.customers,
+        engine: emailEngine,
+        events,
+        store,
+        templates: emailTemplates,
+        shop,
+        getSeed: () => siteSeed,
+        featureCheck: (key) => featureGuard.check(key, { record: false }),
+        hasher: createPiiHasher({ dataPath: resolvedDataPath }),
+        clientAddress: requestClientIp,
+        forwardOwner: (form, mapped, extra, page) => forwardToHub(form, mapped, extra, page),
+        siteName: async () => (await hubConfig.get()).name || siteSeed.name || '',
+    });
+    shop.setEmailState(emailState);
+    const emailRecovery = createRecovery({ dataPath: resolvedDataPath, clock, engine: emailEngine, emailState, shop, store, events, getSeed: () => siteSeed });
+    const emailAttribution = createAttribution({ dataPath: resolvedDataPath, clock, engine: emailEngine, emailState, shop, store, recovery: emailRecovery, siteOrigin });
+    shop.setEmailHooks(createEmailHooks({ emailState, recovery: emailRecovery, attribution: emailAttribution }));
+    /** Public list signups (bound list forms and POST /leads): 10 per address in 15 minutes. */
+    const signupLimit = createRateLimiter({ max: 10, windowMs: 15 * 60_000 });
     // A good hub answer applies its one-shot fields: the client admin password and the settings spec.
     hubConfig.onChange(async ({ config, raw }) => {
         if (!raw?.pendingAdmin?.passwordHash)
@@ -731,23 +759,52 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             res.json({ now: new Date(clock()).toISOString(), ...result });
         });
     }
-    router.get('/catalog', async (req, res) => {
+    // A nested query or a bad product body must answer, never reject: Express 4 does not catch an async throw.
+    function answerOr500(handler) {
+        return async (req, res) => {
+            try {
+                await handler(req, res);
+            }
+            catch {
+                if (!res.headersSent)
+                    res.status(500).json({ message: 'Server error' });
+            }
+        };
+    }
+    router.get('/catalog', answerOr500(async (req, res) => {
         const config = await hubConfig.get();
-        const products = store.getAllProducts();
+        const products = store.getAllProducts().filter(isPublicProduct);
         if (!config.features.ecommerce && !products.length) {
             res.status(404).json({ message: 'Ecommerce is not enabled' });
             return;
         }
         const catalogType = resolveCatalogType(config.ecommerceCatalogType || siteSeed.catalog?.catalogType);
         const checkout = (await shop.readyProviders()).length > 0;
-        res.json({
+        const publicIds = new Set(products.map((product) => product.id));
+        const categories = store.getAllCategories();
+        const card = (product) => ({ ...publicProduct(product, { publicIds }), buyable: checkout && isBuyable(product) });
+        const body = {
             catalogType,
             name: config.name,
             checkout,
-            categories: store.getAllCategories().map(publicCategory),
-            products: products.map((product) => ({ ...publicProduct(product), buyable: checkout && isBuyable(product) })),
+            categories: categories.map(publicCategory),
+        };
+        const queried = ['category', 'collection', 'tag', 'q', 'sort', 'page', 'limit'].some((key) => req.query[key] !== undefined);
+        if (!queried) {
+            res.json({ ...body, products: products.map(card) });
+            return;
+        }
+        const result = queryCatalog(products, categories, req.query);
+        res.json({
+            ...body,
+            products: result.items.map(card),
+            page: result.page,
+            limit: result.limit,
+            total: result.total,
+            pages: result.pages,
+            facets: result.facets,
         });
-    });
+    }));
     // The hub confirms an enrollment by asking this site's own domain for the proof of a nonce the
     // CMS sent it in the last two minutes (server/hub-credential.js). Anything else is 404.
     router.get('/hub-enroll-proof', (req, res) => {
@@ -1098,10 +1155,32 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         }
         res.json({ ok: true });
     });
+    function emitProductUpdated(before, product) {
+        const keys = new Set([...Object.keys(before || {}), ...Object.keys(product || {})]);
+        const changed = [...keys].filter((key) => JSON.stringify(before?.[key]) !== JSON.stringify(product?.[key]));
+        events.emit('product.updated', { productId: product.id, handle: product.handle, status: product.status, changed });
+    }
     router.get('/products', adminAuth, attachCmsConfig, (_req, res) => {
         res.json(store.getAllProducts());
     });
-    router.post('/products', adminAuth, attachCmsConfig, async (req, res) => {
+    router.get('/products/:id/handle-check', adminAuth, (req, res) => {
+        const handle = slugifyHandle(req.query.handle);
+        if (!handle) {
+            res.status(400).json({ message: 'Invalid handle' });
+            return;
+        }
+        res.json({
+            handle,
+            available: store.isHandleAvailable(handle, req.params.id),
+            suggestion: store.suggestHandle(handle, req.params.id),
+        });
+    });
+    router.post('/products', adminAuth, attachCmsConfig, answerOr500(async (req, res) => {
+        const problem = validateProductInput(req.body || {});
+        if (problem) {
+            res.status(400).json({ message: problem.message, field: problem.field });
+            return;
+        }
         const config = req.cmsConfig || (await hubConfig.get());
         const result = store.createProduct({
             ...(req.body || {}),
@@ -1109,20 +1188,27 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             productType: req.body?.productType || resolveCatalogType(config.ecommerceCatalogType),
         });
         if (!result.ok) {
-            res.status(400).json({ message: result.error });
+            res.status(result.code === 'handle-taken' ? 409 : 400).json({ message: result.error, ...(result.code ? { code: result.code, suggestion: result.suggestion } : {}) });
             return;
         }
         emitStockChanges(events, null, result.product, shop.db.getSettings().checkout.lowStockAt);
         res.status(201).json(result.product);
-    });
+    }));
     router.put('/products/:id', adminAuth, attachCmsConfig, (req, res) => {
+        const problem = validateProductInput(req.body || {});
+        if (problem) {
+            res.status(400).json({ message: problem.message, field: problem.field });
+            return;
+        }
         const before = store.getProductById(req.params.id);
         const result = store.updateProduct(req.params.id, req.body || {});
         if (!result.ok) {
-            res.status(result.error === 'Product not found' ? 404 : 400).json({ message: result.error });
+            const status = result.code === 'handle-taken' ? 409 : (result.error === 'Product not found' ? 404 : 400);
+            res.status(status).json({ message: result.error, ...(result.code ? { code: result.code, suggestion: result.suggestion } : {}) });
             return;
         }
         emitStockChanges(events, before, result.product, shop.db.getSettings().checkout.lowStockAt);
+        emitProductUpdated(before, result.product);
         res.json(result.product);
     });
     router.delete('/products/:id', adminAuth, attachCmsConfig, (req, res) => {
@@ -1133,6 +1219,25 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         }
         res.json({ ok: true });
     });
+    router.get('/products/:handleOrId', answerOr500(async (req, res) => {
+        const config = await hubConfig.get();
+        const products = store.getAllProducts();
+        const active = products.filter(isPublicProduct);
+        if (!config.features.ecommerce && !active.length) {
+            res.status(404).json({ message: 'Ecommerce is not enabled' });
+            return;
+        }
+        const product = findPublicProduct(products, req.params.handleOrId);
+        if (!product) {
+            res.status(404).json({ message: 'Not found' });
+            return;
+        }
+        const reviews = shop.db.list('reviews').filter((row) => row.productId === product.id && row.status === 'approved').slice(-50).reverse();
+        const rating = reviews.length ? { average: reviews.reduce((sum, row) => sum + row.rating, 0) / reviews.length, count: reviews.length } : null;
+        const checkout = (await shop.readyProviders()).length > 0;
+        const publicIds = new Set(active.map((row) => row.id));
+        res.json({ ...publicProduct(product, { publicIds }), buyable: checkout && isBuyable(product), rating });
+    }));
     router.get('/settings', adminAuth, attachCmsConfig, async (req, res) => {
         const catalogType = resolveCatalogType(req.cmsConfig?.ecommerceCatalogType);
         const fallbackPreset = catalogType === 'tiers' ? 'service' : 'normal';
@@ -1204,9 +1309,22 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
         res.status(204).end();
     });
-    router.post('/leads', (req, res) => {
+    router.post('/leads', async (req, res) => {
         res.setHeader('Access-Control-Allow-Origin', '*');
-        const body = req.body || {};
+        const engineOn = emailState.active();
+        if (engineOn && signupLimit(requestClientIp(req))) {
+            res.status(429).json({ message: 'For mange forsøk. Vent litt og prøv igjen.' });
+            return;
+        }
+        const raw = req.body || {};
+        // A filled honeypot gets the same answer as a real sign-up and stores nothing.
+        if (engineOn && looksLikeBot(raw)) {
+            res.status(201).json({ ok: true });
+            return;
+        }
+        const trap = engineOn ? emailState.checkFormTs(raw._ts) : null;
+        // The engine on: the visitor's own ids and times are dropped, every time here is the server's.
+        const body = engineOn ? serverStampedLead(raw, new Date(clock()).toISOString()) : raw;
         const list = store.getListById(body.listId) ||
             store.getListBySlug(body.listSlug || body.list || body.source) ||
             store.ensureDefaultList();
@@ -1225,8 +1343,22 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         }
         if (result.created)
             events.emit('lead.created', { lead: { id: result.lead.id, email: result.lead.email, listId: list.id }, form: null, source: result.lead.source || '' });
+        // A marketing box from outside a bound form is a request, not finished consent: pending until the address confirms.
+        // A submission faster than a person can fill the form, or with an altered render time, is accepted and sends no mail.
+        const trapped = Boolean(trap?.present && (!trap.valid || trap.tooFast || trap.tooOld));
+        if (engineOn && !trapped && acceptsMarketing(raw.marketingAccept))
+            emailState.track(emailState.signup({ email: result.lead.email, grade: 'lead-api', page: safeReturnPath(raw._cms_page, ''), ip: requestClientIp(req), origin: siteOrigin(req) }));
         res.status(result.created ? 201 : 200).json({ ok: true, id: result.lead.id, listId: list.id, listSlug: list.slug });
     });
+    /** A lead body without the visitor's own id, times and form id; signup and marketing-accept times are `at`. */
+    function serverStampedLead(raw, at) {
+        // eslint-disable-next-line no-unused-vars
+        const { id, createdAt, updatedAt, signupAt, marketingAcceptAt, termsAcceptedAt, formId, _ts, _cms_page, ...rest } = raw;
+        return { ...rest, signupAt: at, marketingAcceptAt: at };
+    }
+    function acceptsMarketing(value) {
+        return value === true || value === 'true' || value === '1';
+    }
     router.delete('/leads/:id', adminAuth, (req, res) => {
         const result = store.deleteLead(req.params.id);
         if (!result.ok) {
@@ -1295,13 +1427,22 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     router.get('/forms', adminAuth, (_req, res) => {
         res.json(publicSiteSeed().forms);
     });
+    // A signed render time for the forms runtime's time trap; only while the engine is on.
+    router.get('/forms/ts', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        if (!emailState.active()) {
+            res.status(404).json({ code: 'disabled' });
+            return;
+        }
+        res.json({ ts: emailState.issueFormTs(clock()) });
+    });
     router.get('/forms-runtime.js', (_req, res) => {
         const success = {};
         for (const form of siteSeed.forms)
             success[form.id] = successMessageFor(form, siteSeed.site.language);
         res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
         res.setHeader('Cache-Control', 'public, max-age=300');
-        res.send(formsRuntimeScript({ messages: { success, error: errorMessageFor(siteSeed.site.language) } }));
+        res.send(formsRuntimeScript({ messages: { success, error: errorMessageFor(siteSeed.site.language) }, timeTrap: emailState.active() }));
     });
     router.get('/site-hydrator.js', (_req, res) => {
         res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
@@ -1387,10 +1528,21 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             res.redirect(303, `${returnPath}?cms-form=ok&form=${encodeURIComponent(form.id)}`);
             return;
         }
+        // The engine on: list sign-ups are limited per address, and a newsletter form on a site without the
+        // newsletter feature is kept as an inbox message (and an owner notice), never as a list lead.
+        const engineOn = emailState.active();
+        let trap = null;
+        let asInbox = false;
+        if (engineOn && form.destination.type === 'list') {
+            if (signupLimit(requestClientIp(req)))
+                return fail(429, 'Too many attempts. Try again later.');
+            trap = emailState.checkFormTs(body._ts);
+            asInbox = form.purpose === 'newsletter' && !(await emailState.newsletterEffective());
+        }
         const { mapped, extra } = applyFieldMap(body, form);
         const page = safeReturnPath(body._cms_page || body._cms_return, '');
         let stored;
-        if (form.destination.type === 'list') {
+        if (form.destination.type === 'list' && !asInbox) {
             if (!mapped.email)
                 return fail(400, 'E-mail is required.');
             const list = resolveListForForm(form) || store.ensureDefaultList();
@@ -1407,6 +1559,11 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             stored = { kind: 'lead', id: result.lead.id, listId: list.id };
             if (result.created)
                 events.emit('lead.created', { lead: { id: result.lead.id, email: result.lead.email, listId: list.id }, form: { id: form.id, purpose: form.purpose, destination: form.destination.type } });
+            if (engineOn && !(trap.present && (!trap.valid || trap.tooFast || trap.tooOld))) {
+                // A form with a marketing box needs it ticked; an e-mail-only newsletter form is itself the request.
+                const hasBox = Object.values(form.fieldMap || {}).includes('marketingAccept');
+                emailState.track(emailState.signup({ email: result.lead.email, grade: 'form-label', form, page, ip: requestClientIp(req), origin: siteOrigin(req), consentGiven: hasBox ? mapped.marketingAccept === true : form.purpose === 'newsletter', strictDoi: !hasBox }));
+            }
             if (form.notify)
                 forwardToHub(form, mapped, extra, page).catch(() => { });
         }
@@ -1469,40 +1626,71 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         const config = req.cmsConfig || (await hubConfig.get());
         res.json({
             templates: emailTemplates.list({ seedAsoldi: shouldSeedAsoldiPresets(config) }),
-            mergeFields: mergeFieldsMeta(),
+            mergeFields: mergeFieldsMeta({ engine: emailState.active() }),
         });
     });
-    router.post('/email-templates', adminAuth, (req, res) => {
-        const result = emailTemplates.save(req.body || {});
+    /** A client never makes a system template: those fields come from the generator only. */
+    function clientTemplateBody(body) {
+        // eslint-disable-next-line no-unused-vars
+        const { system, kind, version, edited, ...rest } = body && typeof body === 'object' ? body : {};
+        return rest;
+    }
+    /** With the engine on: the quality gate on a template (server/email/render.js). Blocks a system template; others get the result as a hint. */
+    async function templateCheck(template) {
+        if (!emailState.active())
+            return null;
+        const ctx = await emailState.renderContext();
+        return checkEmail(template.html, { kind: template.kind || 'campaign', identity: ctx.identity, design: ctx.design, subject: template.system ? template.subject : null, imageHosts: emailEngine.status().emailConfig?.imageHosts || null });
+    }
+    router.post('/email-templates', adminAuth, async (req, res) => {
+        const body = clientTemplateBody(req.body);
+        const existing = body.id ? emailTemplates.getById(String(body.id)) : null;
+        // Posting over a system template goes through the same quality gate as PUT.
+        if (existing?.system === true) {
+            const check = await templateCheck({ ...existing, ...body, id: existing.id });
+            if (check && !check.ok) {
+                res.status(422).json({ message: 'The email did not pass the quality check', code: 'quality', errors: check.errors });
+                return;
+            }
+        }
+        const result = emailTemplates.save(body);
         if (!result.ok) {
             res.status(400).json({ message: result.error });
             return;
         }
-        res.status(201).json({ template: result.template });
+        const check = await templateCheck(result.template);
+        res.status(201).json({ template: result.template, ...(check ? { check } : {}) });
     });
-    router.put('/email-templates/:id', adminAuth, (req, res) => {
+    router.put('/email-templates/:id', adminAuth, async (req, res) => {
         const existing = emailTemplates.getById(req.params.id);
         if (!existing) {
             res.status(404).json({ message: 'Template not found' });
             return;
         }
-        const result = emailTemplates.save({ ...existing, ...(req.body || {}), id: existing.id });
+        const next = { ...existing, ...clientTemplateBody(req.body), id: existing.id };
+        const check = await templateCheck(next);
+        // A failing system template is not saved: the reasons go back to the editor.
+        if (check && !check.ok && existing.system === true) {
+            res.status(422).json({ message: 'The email did not pass the quality check', code: 'quality', errors: check.errors });
+            return;
+        }
+        const result = emailTemplates.save(next);
         if (!result.ok) {
             res.status(400).json({ message: result.error });
             return;
         }
-        res.json({ template: result.template });
+        res.json({ template: result.template, ...(check ? { check } : {}) });
     });
     router.delete('/email-templates/:id', adminAuth, (req, res) => {
         const result = emailTemplates.delete(req.params.id);
         if (!result.ok) {
-            res.status(404).json({ message: result.error });
+            res.status(result.code === 'system_template' ? 409 : 404).json({ message: result.error, ...(result.code ? { code: result.code } : {}) });
             return;
         }
         res.json({ ok: true });
     });
     router.post('/email-templates/import', adminAuth, (req, res) => {
-        const result = emailTemplates.importHtml(req.body || {});
+        const result = emailTemplates.importHtml(clientTemplateBody(req.body));
         if (!result.ok) {
             res.status(400).json({ message: result.error });
             return;
@@ -1696,8 +1884,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             return next();
         });
     }
-    mountStorefront(router, shop, { siteOrigin });
-    mountAccount(router, shop, shopOps, { siteOrigin, privateDir });
+    const storefront = mountStorefront(router, shop, { siteOrigin, emailState, seed: siteSeed, publicPath: resolvedPublicPath, siteEdits, shopMode });
+    mountAccount(router, shop, shopOps, { siteOrigin, privateDir, storefront });
     mountShopAdmin(router, shop, shopOps, {
         adminAuth,
         ownerAuth: allow(),
@@ -1708,7 +1896,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         shopMode,
         onModeSaved: () => settingsSpec.stampEdited('shop.mode'),
     });
-    mountEmailRoutes(router, { engine: emailEngine, dataPath: resolvedDataPath, adminAuth, ownerAuth: allow(), settingsSpec, clock, testClock: testMode || String(process.env.CMS_EMAIL_TEST_CLOCK || '').trim() === '1' });
+    mountEmailRoutes(router, { engine: emailEngine, dataPath: resolvedDataPath, adminAuth, ownerAuth: allow(), settingsSpec, clock, emailState, templates: emailTemplates, store, shop, siteOrigin, recovery: emailRecovery, attribution: emailAttribution, testClock: testMode || String(process.env.CMS_EMAIL_TEST_CLOCK || '').trim() === '1' });
     /** The personal-data registry (server/privacy/registry.js): one export and one erase over every store. */
     const privacy = createPrivacyRegistry({ dataPath: resolvedDataPath, clock });
     registerBuiltInStores(privacy, { store, shop, events, emailEngine, clock });
@@ -1768,6 +1956,6 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     }
     scheduler.start({ bootDelayMs });
     // For tests and diagnostics; not part of the HTTP API.
-    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, privacy, shopMode }) });
+    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, shop, privacy, shopMode, storefront }) });
     return router;
 }

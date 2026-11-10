@@ -2,7 +2,7 @@
 import { readFileSync, existsSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import bcrypt from 'bcryptjs';
-import { normalizeCategory, normalizeProduct } from './catalog.js';
+import { assignHandles, inputText, nextHandle, normalizeCategory, normalizePrice, normalizeProduct, pruneProductRefs, slugifyHandle, upgradeLegacyProduct } from './catalog.js';
 import { normalizeOrder, normalizeSettings } from './orders.js';
 import { filterLeads, normalizeLead, normalizeList, slugifyListName } from './leads.js';
 import { normalizePost, publishDuePost, slugify as slugifyPost } from './blog.js';
@@ -109,7 +109,19 @@ export function createStore(dataPath) {
         const { products, changed } = migrateProducts(readJson(PRODUCTS_PATH, []));
         if (changed)
             writeJson(PRODUCTS_PATH, products);
-        return products;
+        return pruneProductRefs(assignHandles(products));
+    }
+    function takenHandles(products, exceptId) {
+        const used = new Set();
+        for (const product of products) {
+            if (!product || product.id === exceptId)
+                continue;
+            if (product.handle)
+                used.add(product.handle);
+            if (product.id)
+                used.add(product.id);
+        }
+        return used;
     }
     function writeProducts(products) {
         writeJson(PRODUCTS_PATH, products.map((row) => normalizeProduct(row)).filter(Boolean));
@@ -320,11 +332,14 @@ export function createStore(dataPath) {
             const products = readProducts();
             let changed = false;
             for (const product of products) {
-                if (product.categoryId === id) {
-                    product.categoryId = '';
-                    product.updatedAt = new Date().toISOString();
-                    changed = true;
-                }
+                const ids = Array.isArray(product.categoryIds) ? product.categoryIds : [];
+                if (product.categoryId !== id && !ids.includes(id))
+                    continue;
+                const categoryIds = ids.filter((item) => item !== id);
+                product.categoryIds = categoryIds;
+                product.categoryId = categoryIds[0] || '';
+                product.updatedAt = new Date().toISOString();
+                changed = true;
             }
             if (changed)
                 writeProducts(products);
@@ -336,17 +351,41 @@ export function createStore(dataPath) {
         getProductById(id) {
             return readProducts().find((p) => p.id === id) || null;
         },
+        isHandleAvailable(handle, exceptId) {
+            const slug = slugifyHandle(handle);
+            if (!slug)
+                return false;
+            return !takenHandles(readProducts(), exceptId).has(slug);
+        },
+        suggestHandle(handle, exceptId) {
+            return nextHandle(handle, takenHandles(readProducts(), exceptId));
+        },
         createProduct(input) {
-            const name = String(input?.name || '').trim();
+            const name = inputText(input?.name).trim();
             if (!name)
                 return { ok: false, error: 'Product name is required' };
             const products = readProducts();
             const now = new Date().toISOString();
             const maxSort = products.reduce((max, product) => Math.max(max, product.sortOrder || 0), -1);
+            const used = takenHandles(products);
+            const provided = input && Object.prototype.hasOwnProperty.call(input, 'handle') ? input.handle : undefined;
+            let handle;
+            if (provided == null || (typeof provided === 'string' && provided.trim() === ''))
+                handle = nextHandle(name, used);
+            else {
+                const slug = slugifyHandle(provided);
+                if (!slug)
+                    return { ok: false, error: 'Invalid handle', code: 'handle-invalid' };
+                if (used.has(slug))
+                    return { ok: false, error: 'Handle is taken', code: 'handle-taken', suggestion: nextHandle(slug, used) };
+                handle = slug;
+            }
             const product = normalizeProduct({
                 ...input,
                 id: nextId(),
                 name,
+                handle,
+                status: input?.status === 'draft' ? 'draft' : 'active',
                 productType: input?.productType || input?.layout || '',
                 sortOrder: input?.sortOrder !== undefined ? input.sortOrder : maxSort + 1,
                 createdAt: now,
@@ -363,14 +402,54 @@ export function createStore(dataPath) {
             if (i === -1)
                 return { ok: false, error: 'Product not found' };
             const current = products[i];
-            const next = normalizeProduct({
+            const body = input && typeof input === 'object' ? input : {};
+            let handleHistory = current.handleHistory;
+            if (Object.prototype.hasOwnProperty.call(body, 'handle')) {
+                const nextSlug = slugifyHandle(body.handle);
+                if (!nextSlug)
+                    return { ok: false, error: 'Invalid handle', code: 'handle-invalid' };
+                const used = takenHandles(products, id);
+                if (nextSlug !== current.handle && used.has(nextSlug))
+                    return { ok: false, error: 'Handle is taken', code: 'handle-taken', suggestion: nextHandle(nextSlug, used) };
+                if (nextSlug !== current.handle && current.handle) {
+                    handleHistory = [...(current.handleHistory || []).filter((item) => slugifyHandle(item) !== nextSlug), current.handle];
+                }
+            }
+            const merged = {
                 ...current,
-                ...input,
+                ...body,
                 id: current.id,
-                name: input?.name !== undefined ? input.name : current.name,
+                name: body.name !== undefined ? body.name : current.name,
+                handle: Object.prototype.hasOwnProperty.call(body, 'handle') ? body.handle : current.handle,
+                handleHistory,
                 createdAt: current.createdAt,
                 updatedAt: new Date().toISOString(),
-            });
+            };
+            if (Object.prototype.hasOwnProperty.call(body, 'imageUrl') && !Object.prototype.hasOwnProperty.call(body, 'images')) {
+                const url = String(body.imageUrl ?? '');
+                const images = (current.images || []).map((image) => ({ ...image }));
+                if (!url)
+                    images.shift();
+                else if (images.length)
+                    images[0] = { ...images[0], url };
+                else
+                    images.push({ url, alt: '' });
+                merged.images = images;
+                merged.imageUrl = url;
+            }
+            // A new price without a label (an admin form or the site editor that knows only `price`) must show:
+            // the old label would hide it.
+            if (Object.prototype.hasOwnProperty.call(body, 'price') && !Object.prototype.hasOwnProperty.call(body, 'priceLabel') &&
+                current.priceLabel && normalizePrice(body.price) !== current.price) {
+                merged.priceLabel = '';
+            }
+            if (Object.prototype.hasOwnProperty.call(body, 'categoryId') && !Object.prototype.hasOwnProperty.call(body, 'categoryIds')) {
+                const categoryId = String(body.categoryId || '');
+                const rest = (current.categoryIds || []).slice(1);
+                merged.categoryIds = categoryId ? [categoryId, ...rest.filter((item) => item !== categoryId)] : rest;
+                merged.categoryId = categoryId;
+            }
+            const next = normalizeProduct(merged);
             if (!String(next.name || '').trim())
                 return { ok: false, error: 'Product name is required' };
             next.priceLog = appendPriceLog(current, next);
@@ -544,11 +623,50 @@ export function createStore(dataPath) {
          * First boot only. Live products.json is the source of truth after that —
          * re-publish must never overwrite client-entered catalog rows.
          */
-        seedCatalog({ products = [], categories = [] } = {}) {
+        seedCatalog({ products = [], categories = [], catalogs = [] } = {}) {
             if (readProducts().length)
                 return { seeded: false, reason: 'already-has-products' };
-            const cats = (Array.isArray(categories) ? categories : []).map((row) => normalizeCategory(row)).filter((row) => row && row.id);
-            const prods = (Array.isArray(products) ? products : []).map((row) => normalizeProduct(row)).filter((row) => row && row.id && String(row.name || '').trim());
+            let seedN = 0;
+            const rowId = (row) => {
+                const id = String(row?.id || '').trim();
+                if (id)
+                    return id;
+                seedN += 1;
+                return `seed-${seedN}`;
+            };
+            const catRows = [];
+            const prodRows = [];
+            const addCategory = (row, layout) => {
+                if (!row || typeof row !== 'object')
+                    return;
+                const id = rowId(row);
+                const nested = Array.isArray(row.products) ? row.products : (Array.isArray(row.items) ? row.items : null);
+                catRows.push(normalizeCategory({ ...row, id, name: row.name || row.categoryName }));
+                for (const item of nested || []) {
+                    if (!item || typeof item !== 'object')
+                        continue;
+                    prodRows.push({
+                        ...item,
+                        id: rowId(item),
+                        categoryId: item.categoryId || id,
+                        productType: item.productType || item.layout || layout || '',
+                    });
+                }
+            };
+            for (const row of Array.isArray(categories) ? categories : [])
+                addCategory(row);
+            for (const row of Array.isArray(products) ? products : []) {
+                if (row && typeof row === 'object')
+                    prodRows.push({ ...row, id: rowId(row) });
+            }
+            for (const catalog of Array.isArray(catalogs) ? catalogs : []) {
+                for (const row of Array.isArray(catalog?.categories) ? catalog.categories : [])
+                    addCategory(row, catalog?.layout || '');
+            }
+            const prods = assignHandles(prodRows
+                .map((row) => upgradeLegacyProduct(normalizeProduct(row)))
+                .filter((row) => row && row.id && String(row.name || '').trim()));
+            const cats = catRows.filter((row) => row && row.id);
             if (!prods.length)
                 return { seeded: false, reason: 'empty' };
             if (cats.length)

@@ -100,3 +100,5 @@ Routes inside the script are `window.__CMS__.routes` when that object exists, ot
 A site without routes uses `/api/cms/cart` for the cart and checkout, `/api/cms/account` for the account, `/api/cms/shop/product/:slug` for the product, and no booking path. `commandFallback` returns null for a command that is not in the map.
 
 Toast strings are Norwegian for nb and English for every other active language. A later release can move them to the shared storefront strings.
+
+The shop pages that use these routes are described in [docs/storefront.md](storefront.md).

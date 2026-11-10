@@ -102,12 +102,13 @@ after an idle gap), only while the mode is `engine`, `local` or `paused`, so a s
 off writes nothing for it. The hub's wake runs the same tick. Each tick:
 
 1. takes the email lease (below); a second caller gets `busy`;
-2. fetches the site config; when that fetch fails, nothing changes but a note in `meta.json`
+2. tells the tick listeners, and hands them the lease (cart recovery does its pass here, before any send);
+3. fetches the site config; when that fetch fails, nothing changes but a note in `meta.json`
    (`hub_unavailable`), and the next good tick sends what is due;
-3. pulls the key when it is missing, and pulls the hub's opt-out rows for the site (every tick, so a
+4. pulls the key when it is missing, and pulls the hub's opt-out rows for the site (every tick, so a
    lost hint costs at most one tick);
-4. sends the due steps of `cms/email/intents.json` (at most 100 per tick);
-5. writes `lastTickAt` and the tick count.
+5. sends the due steps of `cms/email/intents.json` (at most 100 per tick);
+6. writes `lastTickAt` and the tick count.
 
 ### Daily jobs
 
@@ -123,15 +124,21 @@ With `CMS_EMAIL_TEST_CLOCK=1` (or `NODE_ENV=test`) the CMS also has `POST /api/c
 `{ now, daily? }`: it runs the tick, and the handlers of a daily slot when `daily` names one, at the
 simulated time `now`, and answers `{ now, tick, daily? }`. It answers only a direct loopback
 connection with a local Host (no `X-Forwarded-For`). Without the variable the route does not exist;
-never set it on a live site.
+never set it on a live site. A good site-config answer during a tick counts at the tick's time, so a
+tick days ahead of the wall clock keeps the mode the hub gave instead of pausing as `hub_unavailable`.
 
 ### Steps
 
 `intents.json` holds rows that send mail in steps (`{ id, kind, email, status, steps: [{ i, dueAt,
 result, attempts, retryAt, sentAt, messageId }] }`). A kind's module registers a renderer
-(`engine.registerRenderer(kind, { feature, render })`) that builds the mail of a step, closes the
-row (`{ stop }`) or skips the step (`{ skip }`). A kind without a renderer waits. A renderer's
-feature that is not effective pauses the row (`feature_off`) without closing it.
+(`engine.registerRenderer(kind, { feature, render })`). The run reads the row again just before
+render, and skips it when it is gone, no longer open (`open`, `abandoned`, `in_sequence`, `paused`),
+or its first due step is no longer the same step. `render(intent, step, ctx)` may build the mail,
+return `{ pause: reason }` (the row waits, it is not closed), `{ stop: reason, status }` (close it;
+status is `converted`, `recovered`, `stopped` or `exhausted`, and `stopped` when omitted) or
+`{ skip: 'late' }`. `ctx.update(mutate)` writes that one row under the lease. A kind without a
+renderer waits. A renderer's feature that is not effective pauses the row (`feature_off`) without
+closing it. After the last step is sent the row is `done` only while it is still open.
 
 Each step goes out with `ref` = the row id and `step` = its index, so the hub's dedupe turns a repeat
 after a crash into `409 duplicate`, which counts as sent. Answers: 200 sent; 409 `suppressed` stops
@@ -153,7 +160,7 @@ take the same write lock. The lease is exclusive within a process too.
 
 `cms/email/settings.json` (server/email/settings.js). `GET` and `PUT /api/cms/email/settings` are
 for the owner (another rank gets 403). `PUT` takes the parts `sender`, `identity`, `recovery`,
-`welcome`, `winback`, `reviewRequest`, `campaigns`, `ownerNotifications`, `consent` and `language`;
+`welcome`, `winback`, `reviewRequest`, `campaigns`, `ownerNotifications`, `design`, `signup`, `consent` and `language`;
 each changed part is stamped as edited in the settings spec's edit map (`email.<part>`), so a later
 `email` section from Asoldi leaves it alone and reports a conflict. `meta.editedAt` in the answer
 shows the stamps.
@@ -171,6 +178,173 @@ shows the stamps.
 The route feature table guards these routes like every other: the engine's routes need `email`,
 while the opt-out hint and the mirror stay open (`retained`), so an opt-out keeps reaching the site
 after email is switched off.
+
+## Contacts, consent and double opt-in
+
+Everything in this section applies only while the engine is on for the site (mode `engine`, `local` or `paused`).
+In `legacy` and `unknown` mode the forms, `POST /leads`, the cart and the template routes behave exactly as before.
+
+**The email state.** A contact is a customer row (`cms/shop/customers.json`); its `emailState` holds the evidence of the
+consent, the double opt-in, the cart reminder choice, a soft opt-in record and the opt-out mirror (`suppression`).
+`eligibility` is computed from the row and also stored on it for filters; it is never typed by hand:
+
+| Value | Meaning |
+|---|---|
+| `eligible` | marketing consent granted on evidence of grade `checkout`, `form-label` or `admin-import`, the double opt-in confirmed when it is required, not suppressed |
+| `pending_doi` | granted, but the double opt-in is required and not confirmed |
+| `unverified` | a consent from before the engine (grade `legacy`), or from `POST /leads` without a confirmation |
+| `suppressed` | the hub's opt-out rows (unsubscribe, bounce, complaint, block) mirrored onto the contact |
+| `none` | no marketing consent |
+
+Evidence is the exact visible text, its `sha256`, the form heading, the button text, the form id, the page, the server time
+and a salted hash of the visitor's address. A terms or privacy box (`termsAccept`) is never consent. A visitor's own
+timestamps and ids are dropped; every time is the server's.
+
+**Sign-ups.** A bound list form with a marketing box needs the box ticked; an e-mail-only form with the purpose
+`newsletter` is itself the request. `POST /leads` with `marketingAccept` is a request too (grade `lead-api`, counted only
+after the confirmation). Turning `consent.doubleOptIn` off waives the confirmation only for a bound form with a consent box; `POST /leads` and an e-mail-only form always confirm. If the hub answers a confirmation mail with `409 duplicate` (it already holds that step), the step moves on, so a later attempt after the cooldown is not refused again. A sole trader without an org number is named by the personal name in the footer (`{{senderPersonalName}}`). Both make the contact `pending_doi` and send the `double-opt-in` mail with a link to
+`GET /api/cms/email/confirm?token=…` (a page with a button, which changes nothing, so mail scanners cannot confirm) and
+`POST /api/cms/email/confirm` (the confirmation). The token is signed with a key derived from the site's email secret and
+valid for 30 days. A site without the `email.newsletter` feature keeps a newsletter form post as an inbox message and
+an owner notice, never as a list lead.
+
+**Limits** (`signup` in the settings, defaults in brackets): one confirmation mail per address per `cooldownDays` (7), at
+most `maxUnconfirmedSends` (2) in all, `alertPerDay` (30) sign-ups a day send the owner a notice, above
+`pauseAbovePerDay` (100) the confirmation mail pauses for the site until the owner calls
+`POST /api/cms/email/signups/resume`. The 11th list sign-up from one address in 15 minutes gets 429. The forms runtime
+asks `GET /api/cms/forms/ts` for a signed render time and sends it as `_ts`; a submission faster than
+`minFillSeconds` (3), older than 24 hours or with an altered `_ts` is accepted and sends no mail and makes no contact. A
+submission without `_ts` (a browser without scripts) is let through.
+
+**Hub rows.** Rows pulled into the opt-out mirror (every tick, a hub event, or a refusal) set `emailState.suppression`; a
+`none` row (resubscribe) clears it. A confirmed new sign-up clears a local opt-out only when the mirror holds none.
+`customer.consent_changed` is emitted with `{ email, from, to, source }` whenever the eligibility changes. Contacts go to
+the hub (`POST /api/hub/email/contacts`) only when the hub's email block says `syncContacts: true`.
+
+**Migration.** The first tick (or the start, when the engine is already on) runs the engine migration once
+(`cms/email/state-meta.json`): every consent from before (marketing accept on a lead, a granted customer consent without
+evidence) gets grade `legacy` and is therefore `unverified`, and the nine system templates are added. The migration
+never makes anything `eligible`.
+
+**Checkout.** The consent boxes come from `consentBlock` (`server/email/consent-block.js`): the cart reminder box, the marketing box
+(`checkout.marketingConsent` in the shop settings: `{ enabled, text }`, off until set), the soft opt-in notice with its
+"Nei takk" box (only with `consent.mode = "softOptIn"`) and the privacy line with a link to the site's privacy page. Every
+box is unticked. With the reminder box ticked a small script makes the e-mail field required and posts the address to
+`/api/cms/cart/options` as JSON on blur (the same address and choice is captured once, as `checkout.email_captured`).
+`POST /checkout` answers 400 "Skriv inn e-post for å få påminnelse" for a ticked box without a valid address, for every
+provider, unless `consent.reminderRequiresEmail` is switched off; then the box counts as ticked, the hub gets
+`reminderConsent: true` (and `reminderTextHash`) without a CMS address, and the address the buyer types on the payment
+page is used when the session expires. The cart cookie gains the compact key `so` (soft opt-out); older cookies parse as
+before. A paid order with the marketing box ticked records the `checkout` evidence (no confirmation needed); without it
+the contact stays at `none`.
+
+## Templates and test mail
+
+The nine system templates (`cart-recovery-1` to `-3`, `welcome`, `double-opt-in`, `review-request`, `winback`,
+`back-in-stock`, `campaign-base`) are generated in Norwegian and English by `server/email/brand-templates.js` from the
+design tokens: the owner's `design` settings, then the site seed's theme and brand, then the shop's checkout accent, then
+defaults (a 600 px table layout, inline styles, a bulletproof button with an MSO fallback, a hidden preheader, the logo or the
+logo text, the footer with the sender block and the unsubscribe link). An accent text, text or muted colour that fails
+contrast 4.5 is replaced. No class name or id of the site's template is read, and the copy never describes what a product does.
+They are stored in `email-templates.json` with the additive fields `system`, `kind`, `version` (and `edited` once the owner
+changes the HTML), so the template editor loads them like any other. A client cannot make or delete a system template.
+
+`server/email/render.js` merges a template: values are HTML-escaped except `cartLines` and `reviewButtons` (built by the CMS),
+`{{#if name}}…{{/if}}` is the only conditional, unknown names are empty and `{{unsubscribeUrl}}` and `{{preferencesUrl}}`
+stay for the hub. The text part is made from the HTML. `checkEmail` blocks a save or a send for: more than 100 KB, an image
+that is not absolute https, has no alt text or sits on a host outside the hub's list (`imageHosts`, when the hub sends one), a
+relative link, a button with contrast below 4.5, a missing unsubscribe link or sender block in a marketing mail, an
+incomplete sender identity (`sender_identity_missing`: legal name, an org number or a personal name, address and e-mail from the shop's seller block, then
+`identity` in the email settings), a subject outside 1 to 150 characters and a text part under 200 characters.
+
+| Route | Who | |
+|---|---|---|
+| `POST /api/cms/email/templates/:id/preview` | staff | `{ kind?, sample? }`: the template with sample data from the shop -> `{ subject, html, text, check }` |
+| `POST /api/cms/email/templates/reset/:key` | owner | put a system template back to the generator's output |
+| `POST /api/cms/email/test-send` | owner | `{ templateId \| automation, to? }`: a `[TEST]` mail (kind `test`); engine mode through the hub, otherwise into the local outbox; 422 when the mail fails the gate |
+| `PUT /api/cms/email-templates/:id` | staff | a system template that fails the gate is refused with 422 and the reasons; other templates are saved and the answer carries `check` as a hint |
+
+## Cart recovery
+
+With the engine on (`engine`, `local` or `paused`), an abandoned cart becomes one intent in
+`cms/email/intents.json` (kind `cart-recovery`). With the engine off, none of this runs: no intent
+file, no `ri` on the cart cookie, and the old one-email reminder still goes out. The recover link is
+the exception. It keeps working for mail already sent.
+
+Capture:
+
+| Point | When |
+|---|---|
+| A | `POST /api/cms/cart/options` with an address. One open intent per address. The cart cookie gains `ri` (the intent id). |
+| B | `checkout.started`, for every provider. The checkout row is copied onto that intent. |
+| C | A Stripe session expires. The address typed on the payment page is used when the cart had none. The old reminder is not sent. |
+| D | `POST /api/cms/cart/add`, `/cart/update` or `/cart/remove` when the cookie names an open intent. The snapshot is refreshed. |
+
+Abandonment runs at the start of each tick:
+
+| Cart | Abandoned when |
+|---|---|
+| No checkout, or the checkout row is gone | The cart is not empty and it has been idle for `recovery.idleMinutes` (default 60). |
+| Stripe or PayPal, `pending` or `cancelled` | After the stock hold plus 10 minutes. |
+| Stripe `expired` | At once (also from the expiry relay). |
+| Reserve or gift card, still `pending` | 30 minutes after the checkout was created. |
+| `failed` or `mismatch` | 30 minutes after the row was updated. |
+
+A paid checkout, or a paid order of the same address after the intent was created, closes it. Status
+`converted`, or `recovered` when the order is attributed to the intent (its recovery link, or the same
+address within 7 days of a send; see below). With an address and the
+reminder box ticked, the row becomes `abandoned` and its steps are scheduled (`recovery.steps`, one
+to three, delays strictly increasing from 30 minutes to 30 days). Without an address or without the
+box, it is `stopped` (`no_email` or `no_consent`): the address is replaced by `emailHash` (`hmac:`
+and 32 hex characters), the name and the line items are dropped, and the row is deleted 30 days
+later. `done` (every step sent) becomes `exhausted` 7 days after the last send.
+
+Before a step is sent the renderer checks, in order: recovery turned off in the settings (pause),
+a paid order (close), a suppression or a withdrawn reminder (stop), an empty or unsellable cart
+(stop), more than 3 other sequences to that address in 30 days (stop, first step only), a step more
+than 24 hours late (skip, except the last step within 7 days), and a missing public site address
+(pause). A discount on the step creates one single-use code (`usageLimit` 1, `usageLimitPerEmail` 1,
+title `Påminnelse –` the intent id). The link is
+`/api/cms/cart/recover?token=…`. The token is an HMAC of the intent id and the step, so a retry sends
+the same link. Opening it rebuilds the cart, adds the code when the discount still exists, sets `ri`
+and `rs` (the step, 0 to 2) and the attribution cookie, and redirects to the cart page.
+
+`GET /api/cms/email/recovery/intents` (staff) lists the rows, 50 per page, newest first. The address
+is shown only while the row may still be contacted. Otherwise it is masked (`o***@example.com`), or
+empty when only the hash remains. The route answers 404 while the engine is off.
+
+The fixed limits live on `RECOVERY_DEFAULTS` in `server/email/recovery.js` (late skip 24 hours, final
+step grace 7 days, cooldown 24 hours, 3 sequences per 30 days, attribution 7 days, unconsented rows
+30 days, holds as in the table, 5000 intents, recover link 30 days). Idle time and the steps come
+from the email settings.
+
+The first tick with the engine on looks at the old one-email reminder once (`cms/email/recovery-meta.json`
+records the run): a checkout that got that reminder in the last 7 days, with consent and an address,
+becomes an intent whose step 0 is already sent (`messageId: "legacy"`), so the sequence goes on from
+step 1 instead of starting over. Older reminders get nothing. Their links in `checkouts.json` keep working.
+
+## Attribution and reports
+
+`GET /api/cms/email/c/:token` is public. The token is base64url JSON (`src`, `ref`, `step`, `u`,
+`add`) plus an HMAC from the email secret, not the admin secret, so a new admin secret leaves a link
+in mail already sent working. When that secret file does not exist the route answers 404 and creates
+nothing. A bad mac answers 400. `u` must be a relative path (`/handlekurv`, not `//` or a backslash)
+or an http(s) URL of this site's own origin, otherwise 400 `bad_target`. `add` puts one of that
+product in the cart when it can be bought. The answer is 303 to `u` and sets the cookie `asoldi_em`
+(30 days, HttpOnly, SameSite=Lax, Secure on https).
+
+Checkout copies that cookie onto the checkout row. The order copies it to `attribution.email` with
+`method: "click"`. With no cookie, the newest intent of that address with a step sent in the last 7
+days is stored as `method: "email-match"`. An order without either is unchanged. `touch` on the same
+order is left as it was.
+
+`GET /api/cms/email/reports?from&to` (staff, default the last 30 days) answers `{ from, to, recovery, hub }`.
+`recovery` counts cart-recovery intents abandoned in the window, leaving out test rows:
+`abandoned`, `emailable` (not the rows closed for no address or no consent), `contacted`, `recovered`,
+`recoveredRevenueMinor`, `recoveryRate` (recovered / contacted, three decimals, or 0), `byStep`
+(`step`, `sent`, `clicked`, `recovered`, `revenueMinor`) and `byMethod` (`click` and `email-match`).
+`hub` is the hub's stats body when the mode is `engine` and that call answers 200, otherwise null.
+The route answers 404 while the engine is off.
 
 ## Heartbeat
 

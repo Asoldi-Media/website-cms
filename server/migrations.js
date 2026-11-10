@@ -37,6 +37,7 @@ import { join } from 'path';
 import { removeStaleTemps, writeJsonAtomic } from './atomic-write.js';
 import { BACKUP_MAX_SETS, backupDataDir, listBackups, pinBackup, pruneBackups, releaseBackupPin, restoreBackup } from './backup.js';
 import { migrateFeatureToggles } from './feature-store.js';
+import { migration as productsV2 } from './migrations/2.3.0-products.js';
 import { stampOwnerShopEdits } from './settings-spec.js';
 import { numberManualOrders } from './migrations/2.3.0-orders-manual-numbers.js';
 
@@ -676,4 +677,5 @@ export const MIGRATIONS = Object.freeze([
             return { changed: numberManualOrders(ctx.dataPath).changed };
         },
     },
+    productsV2,
 ]);

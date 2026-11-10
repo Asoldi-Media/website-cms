@@ -1,0 +1,172 @@
+{
+  "about": "Three subscription plans and a few subscriptions on a tiers catalog.",
+  "anchor": "2026-01-15T12:00:00.000Z",
+  "data": {
+    "categories": [
+      {
+        "id": "c1",
+        "name": "Planer",
+        "sortOrder": 1
+      }
+    ],
+    "orderSettings": {
+      "orderPreset": "service"
+    },
+    "posts": [
+      {
+        "blocks": [
+          {
+            "text": "Teksten staar her.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "excerpt": "Et kort notat.",
+        "id": "post-pub",
+        "publishedAt": "2026-01-15T12:00:00.000Z",
+        "status": "published",
+        "title": "Skytavle: notat fra januar"
+      },
+      {
+        "blocks": [
+          {
+            "text": "Publiseres senere.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "post-sch",
+        "scheduledAt": "2027-06-15T09:00:00.000Z",
+        "status": "scheduled",
+        "title": "Skytavle: kommer til sommeren"
+      },
+      {
+        "blocks": [
+          {
+            "text": "Ikke klart ennå.",
+            "type": "text"
+          }
+        ],
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "post-draft",
+        "status": "draft",
+        "title": "Skytavle: utkast"
+      }
+    ],
+    "products": [
+      {
+        "categoryId": "c1",
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "p1",
+        "kind": "subscription",
+        "name": "Grunnplan",
+        "price": 0,
+        "productType": "tiers",
+        "subscription": {
+          "interval": "month",
+          "intervalCount": 1
+        }
+      },
+      {
+        "categoryId": "c1",
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "p2",
+        "kind": "subscription",
+        "name": "Vekstplan",
+        "price": 299,
+        "productType": "tiers",
+        "subscription": {
+          "interval": "month",
+          "intervalCount": 1
+        }
+      },
+      {
+        "categoryId": "c1",
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "id": "p3",
+        "kind": "subscription",
+        "name": "Driftplan",
+        "price": 799,
+        "productType": "tiers",
+        "subscription": {
+          "interval": "month",
+          "intervalCount": 1,
+          "trialDays": 14
+        }
+      }
+    ],
+    "shopSettings": {
+      "country": "NO",
+      "currency": "nok",
+      "seller": {
+        "address": "Brygga 1",
+        "city": "Eksempelby",
+        "email": "post@example.com",
+        "legalName": "Skytavle Eksempel",
+        "orgNumber": "123456789",
+        "postal": "0001",
+        "vatRegistered": true
+      }
+    },
+    "subscriptions": [
+      {
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "currency": "nok",
+        "email": "siri.dal@example.com",
+        "id": "sub1",
+        "interval": "month",
+        "intervalCount": 1,
+        "lines": [
+          {
+            "name": "Vekstplan",
+            "productId": "p2"
+          }
+        ],
+        "name": "Siri Dal",
+        "status": "active"
+      },
+      {
+        "createdAt": "2026-01-15T12:00:00.000Z",
+        "currency": "nok",
+        "email": "even.haug@example.com",
+        "id": "sub2",
+        "interval": "month",
+        "intervalCount": 1,
+        "lines": [
+          {
+            "name": "Driftplan",
+            "productId": "p3"
+          }
+        ],
+        "name": "Even Haug",
+        "status": "trialing"
+      }
+    ]
+  },
+  "expect": {
+    "flows": [
+      "publish-post"
+    ],
+    "navGroups": [
+      "home",
+      "orders",
+      "products",
+      "customers",
+      "content",
+      "reviews",
+      "marketing",
+      "site",
+      "analytics"
+    ]
+  },
+  "id": "saas-tiers",
+  "plan": {
+    "catalogType": "tiers",
+    "defaults": {
+      "shop.subscriptions": true
+    },
+    "services": [],
+    "tierId": "tier-3-ecommerce"
+  },
+  "title": "Skytavle, planer"
+}
