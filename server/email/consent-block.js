@@ -32,12 +32,12 @@ export function textHash(text) {
  * Which boxes a checkout shows and the exact text of each, with its hash:
  * { reminder, marketing, softOptIn } where each is null (not shown) or { text, textHash }.
  */
-export function consentTexts({ checkout = {}, emailSettings = {} } = {}) {
+export function consentTexts({ checkout = {}, emailSettings = {}, strings = null } = {}) {
     const marketing = checkout.marketingConsent && checkout.marketingConsent.enabled === true;
     const soft = emailSettings.consent?.mode === 'softOptIn';
     const reminderText = String(checkout.reminderText ?? '').trim();
-    const marketingText = String(checkout.marketingConsent?.text || DEFAULT_MARKETING_TEXT).trim();
-    const softText = String(emailSettings.consent?.softOptInNotice || DEFAULT_SOFT_OPT_IN_NOTICE).trim();
+    const marketingText = String(checkout.marketingConsent?.text || strings?.marketingDefault || DEFAULT_MARKETING_TEXT).trim();
+    const softText = String(emailSettings.consent?.softOptInNotice || strings?.softOptInNotice || DEFAULT_SOFT_OPT_IN_NOTICE).trim();
     return {
         reminder: checkout.reminderConsent && reminderText ? { text: reminderText, textHash: textHash(reminderText) } : null,
         marketing: marketing ? { text: marketingText, textHash: textHash(marketingText) } : null,
@@ -50,12 +50,23 @@ function sync(){if(cb.checked){em.required=true;if(lab)lab.textContent='E-post \
 var last='';function capture(){var v=(em.value||'').trim();if(!v||(em.validity&&!em.validity.valid))return;var k=v+'|'+(cb.checked?1:0);if(k===last)return;last=k;try{fetch('/api/cms/cart/options',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify({email:v,consent:cb.checked}),credentials:'same-origin',keepalive:true}).catch(function(){});}catch(e){}}
 cb.addEventListener('change',function(){sync();capture();});em.addEventListener('change',capture);em.addEventListener('blur',capture);sync();})();</script>`;
 
+/** The label the default script writes. Kept as characters so a localized label can be compared. */
+const EMAIL_REQUIRED_LABEL = 'E-post \u2013 p\u00e5krevd for p\u00e5minnelse';
+
+/** The default script, or the same script with a JSON-escaped label when the buyer sees another language. */
+function consentScript(label) {
+    if (!label || label === EMAIL_REQUIRED_LABEL) return SCRIPT;
+    return SCRIPT.replace("'E-post \\u2013 p\\u00e5krevd for p\\u00e5minnelse'", JSON.stringify(String(label)));
+}
+
 /**
  * The consent HTML for a checkout form. Options: checkout (shop settings.checkout), emailSettings
- * (server/email/settings.js), privacyUrl (the site's privacy page, '' when it has none).
+ * (server/email/settings.js), privacyUrl (the site's privacy page, '' when it has none), strings
+ * (marketingDefault, softOptInNotice, softOptOut, privacyLine, privacyLink, emailRequiredLabel).
+ * With no strings the Norwegian defaults above are used, unchanged.
  */
-export function consentBlock({ checkout = {}, emailSettings = {}, privacyUrl = '' } = {}) {
-    const texts = consentTexts({ checkout, emailSettings });
+export function consentBlock({ checkout = {}, emailSettings = {}, privacyUrl = '', strings = null } = {}) {
+    const texts = consentTexts({ checkout, emailSettings, strings });
     const box = (name, text) => `<label class="check"><input type="checkbox" name="${name}" value="1"> <span class="small">${esc(text)}</span></label>`;
     const parts = [];
     if (texts.reminder)
@@ -63,10 +74,12 @@ export function consentBlock({ checkout = {}, emailSettings = {}, privacyUrl = '
     if (texts.marketing)
         parts.push(box('marketing', texts.marketing.text));
     if (texts.softOptIn)
-        parts.push(`<p class="muted small">${esc(texts.softOptIn.text)}</p>${box('softOptOut', SOFT_OPT_OUT_LABEL)}`);
+        parts.push(`<p class="muted small">${esc(texts.softOptIn.text)}</p>${box('softOptOut', strings?.softOptOut || SOFT_OPT_OUT_LABEL)}`);
     if (!parts.length)
         return '';
-    const link = /^(\/|https?:\/\/)/.test(String(privacyUrl || '')) ? ` <a href="${esc(privacyUrl)}" target="_blank" rel="noopener">Les mer i personvernerklæringen.</a>` : '';
-    parts.push(`<p class="muted small">${esc(PRIVACY_LINE)}${link}</p>`);
-    return `<div data-cms-consent>${parts.join('')}</div>${texts.reminder ? SCRIPT : ''}`;
+    const privacyLine = strings?.privacyLine || PRIVACY_LINE;
+    const privacyLink = strings?.privacyLink || 'Les mer i personvernerklæringen.';
+    const link = /^(\/|https?:\/\/)/.test(String(privacyUrl || '')) ? ` <a href="${esc(privacyUrl)}" target="_blank" rel="noopener">${esc(privacyLink)}</a>` : '';
+    parts.push(`<p class="muted small">${esc(privacyLine)}${link}</p>`);
+    return `<div data-cms-consent>${parts.join('')}</div>${texts.reminder ? consentScript(strings?.emailRequiredLabel) : ''}`;
 }

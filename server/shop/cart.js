@@ -6,6 +6,8 @@ import { createHmac, timingSafeEqual } from 'crypto';
 
 export const CART_COOKIE = 'asoldi_cart';
 export const COUNT_COOKIE = 'asoldi_cart_count';
+/** Short-lived reference for the order confirmation page. */
+export const ORDER_REF_COOKIE = 'cms_order_ref';
 const MAX_COOKIE = 3800;
 const MAX_ITEMS = 50;
 
@@ -76,6 +78,8 @@ export function readCart(req, secret) {
       note: clean(data.n, 500),
       // "Nei takk" on the soft opt-in notice (compact key so); older cookies have none.
       ...(data.so === 1 ? { softOptOut: true } : {}),
+      ...(typeof data.ri === 'string' && /^int_[a-f0-9]{8,32}$/.test(data.ri) ? { ri: data.ri } : {}),
+      ...(Number.isInteger(data.rs) && data.rs >= 0 && data.rs <= 2 ? { rs: data.rs } : {}),
     };
   } catch {
     return emptyCart();
@@ -102,6 +106,8 @@ export function encodeCart(cart, secret) {
   if (cart.consent) data.k = 1;
   if (cart.softOptOut) data.so = 1;
   if (cart.note) data.n = cart.note;
+  if (typeof cart.ri === 'string' && /^int_[a-f0-9]{8,32}$/.test(cart.ri)) data.ri = cart.ri;
+  if (Number.isInteger(cart.rs) && cart.rs >= 0 && cart.rs <= 2) data.rs = cart.rs;
   const body = Buffer.from(JSON.stringify(data)).toString('base64url');
   return `${body}.${sign(secret, body)}`;
 }
@@ -119,6 +125,33 @@ export function writeCart(res, cart, secret, { secure = false } = {}) {
   res.append('Set-Cookie', `${CART_COOKIE}=${value}; HttpOnly; ${attrs}`);
   res.append('Set-Cookie', `${COUNT_COOKIE}=${cartCount(cart)}; ${attrs}`);
   return true;
+}
+
+/** Cookie Path, percent-encoded once. A stored %XX route is not encoded again. */
+function cookiePath(path) {
+  try {
+    return new URL(path || '/', 'http://x').pathname || '/';
+  } catch {
+    return '/';
+  }
+}
+
+/**
+ * Remember an order reference for the confirmation page.
+ * `path` is the confirmation route. The cookie lasts one hour.
+ * The path is percent-encoded so a non-ASCII route still matches the request the browser sends.
+ * @param {import('express').Response} res
+ * @param {string} value
+ * @param {{secure?: boolean, path?: string}} [options]
+ */
+export function writeOrderRef(res, value, { secure = false, path = '/' } = {}) {
+  const attrs = `HttpOnly; SameSite=Lax; Path=${cookiePath(path)}; Max-Age=3600${secure ? '; Secure' : ''}`;
+  res.append('Set-Cookie', `${ORDER_REF_COOKIE}=${encodeURIComponent(value)}; ${attrs}`);
+}
+
+/** The order reference cookie, or '' when it is missing. */
+export function readOrderRef(req) {
+  return clean(parseCookies(req.headers?.cookie)[ORDER_REF_COOKIE], 300);
 }
 
 /** Expire the cart and cart-count cookies. */
