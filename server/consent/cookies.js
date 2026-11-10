@@ -70,10 +70,13 @@ const NAME_RE = /^[A-Za-z0-9_-]{1,60}$/;
 /**
  * Write a first-party cookie for the visitor. Refused (returns false, nothing written) when the
  * category is analytics or marketing and the visitor has not granted it, when the category is unknown,
- * or when the name or value is not plain.
+ * when the name or value is not plain, or when the category is necessary and the name is not in
+ * NECESSARY_COOKIES.
  */
 export function setVisitorCookie(res, req, name, value, { category, maxAgeSec = 30 * 24 * 60 * 60, httpOnly = true, sameSite = 'Lax', path = '/' } = {}) {
     if (!COOKIE_CATEGORIES.includes(category))
+        return false;
+    if (category === 'necessary' && !NECESSARY_COOKIES.includes(String(name)))
         return false;
     if (!consentGranted(req, category))
         return false;
@@ -113,4 +116,4 @@ export function saveConsent(res, req, change = {}) {
 }
 
 /** Cookie names the site may write without a choice by the visitor (the shop and the choice itself). */
-export const NECESSARY_COOKIES = Object.freeze([CONSENT_COOKIE, 'asoldi_cart', 'asoldi_cart_count', 'asoldi_account']);
+export const NECESSARY_COOKIES = Object.freeze([CONSENT_COOKIE, 'asoldi_cart', 'asoldi_cart_count', 'asoldi_account', 'cms_order_ref']);

@@ -245,7 +245,7 @@ test('collect route: the server makes the keys, ignores ids and user agent from 
       headers: { 'Content-Type': 'application/json', 'User-Agent': phone },
       body: JSON.stringify({ events: [
         { type: 'pageview', path: '/', host: 'www.example.com' },
-        { type: 'pageview', path: '/', visitorId: 'forged-visitor', sessionId: 'forged-session', ua: 'forged agent', at: '2001-01-01T00:00:00Z' },
+        { type: 'pageview', path: '/', visitorId: 'old-visitor', sessionId: 'old-session', ua: 'old agent', at: '2001-01-01T00:00:00Z' },
       ] }),
     });
     assert.equal((await res.json()).accepted, 2);
@@ -260,7 +260,7 @@ test('collect route: the server makes the keys, ignores ids and user agent from 
       assert.ok(Date.now() - Date.parse(row.at) < 60_000, 'the server stamps the time');
     }
     assert.equal(rows[0].visitorId, rows[1].visitorId);
-    assert.equal(readFileSync(path.join(dayDir, readdirSync(dayDir)[0]), 'utf8').includes('forged'), false);
+    assert.equal(readFileSync(path.join(dayDir, readdirSync(dayDir)[0]), 'utf8').includes('old-'), false);
     for (let i = 0; i < 50 && !hub.received.length; i += 1) await new Promise((r) => setTimeout(r, 20));
     const sent = hub.received[0].events;
     assert.equal(sent.length, 2);
@@ -268,7 +268,7 @@ test('collect route: the server makes the keys, ignores ids and user agent from 
     assert.equal(sent[0].sessionId, rows[0].sessionId);
     assert.equal(sent[0].ua, 'mobile', 'the class travels in the field the hub already reads');
     assert.equal(JSON.stringify(hub.received).includes('iPhone'), false, 'no user agent leaves the site');
-    assert.equal(JSON.stringify(hub.received).includes('forged'), false);
+    assert.equal(JSON.stringify(hub.received).includes('old-'), false);
   }
   finally {
     await cms.close();
@@ -391,7 +391,7 @@ test('embeds: cross-origin frames become placeholders that make no request, paym
   assert.ok(out.html.includes('<!-- <iframe src="https://www.youtube.com/embed/commented"></iframe> -->'));
   assert.ok(out.html.includes("var note = '<iframe src=\"https://www.youtube.com/embed/inline\"></iframe>';"));
   const { document } = parseHTML(out.html);
-  const boxes = [...document.querySelectorAll('div[data-cms-embed]')];
+  const boxes = [...document.querySelectorAll('span[data-cms-embed]')];
   assert.equal(boxes.length, 2);
   const maps = boxes.find((b) => b.getAttribute('data-cms-embed-host') === 'google.com');
   assert.equal(maps.getAttribute('data-src'), 'https://www.google.com/maps/embed?pb=example');
@@ -404,7 +404,7 @@ test('embeds: cross-origin frames become placeholders that make no request, paym
   assert.ok(film.textContent.includes('YouTube'));
   assert.ok(film.className.includes('film'), 'the class is kept for the template layout');
   // No attribute of a placeholder can start a request.
-  assert.equal(/\ssrc=/.test(out.html.match(/<div data-cms-embed[^>]*>/g).join('')), false);
+  assert.equal(/\ssrc=/.test(out.html.match(/<span data-cms-embed[^>]*>/g).join('')), false);
 });
 
 test('negative control: without the rewrite the fixture page requests YouTube and Google Maps at once', () => {
@@ -459,15 +459,15 @@ test('embed runtime: a click puts the frame back with its attributes; the rememb
   const page = rewriteEmbeds(thirdParty, { siteHost: 'www.example.com' }).html;
   const { document, posts, click } = runEmbedRuntime(page);
   assert.equal(frames(document.toString()).filter((t) => /youtube|google/.test(t)).length, 0);
-  const maps = document.querySelector('div[data-cms-embed][data-cms-embed-host="google.com"]');
+  const maps = document.querySelector('span[data-cms-embed][data-cms-embed-host="google.com"]');
   maps.querySelector('input[data-cms-embed-remember]').checked = true;
   click(maps.querySelector('button[data-cms-embed-load]'));
   const frame = document.querySelector('iframe[src^="https://www.google.com/maps"]');
   assert.ok(frame, 'the frame is back');
   assert.equal(frame.getAttribute('title'), 'Kart');
   assert.equal(frame.getAttribute('loading'), 'lazy');
-  assert.equal(document.querySelector('div[data-cms-embed][data-cms-embed-host="google.com"]'), null);
-  assert.ok(document.querySelector('div[data-cms-embed][data-cms-embed-host="youtube-nocookie.com"]'), 'the other embed still waits');
+  assert.equal(document.querySelector('span[data-cms-embed][data-cms-embed-host="google.com"]'), null);
+  assert.ok(document.querySelector('span[data-cms-embed][data-cms-embed-host="youtube-nocookie.com"]'), 'the other embed still waits');
   assert.deepEqual(posts, [{ url: '/api/cms/consent/embeds', body: { host: 'google.com' } }]);
 });
 
@@ -476,11 +476,11 @@ test('embed runtime: a remembered host loads at once, and only that host', () =>
   const cookie = `${CONSENT_COOKIE}=${encodeURIComponent(JSON.stringify({ v: 1, embeds: ['youtube-nocookie.com'] }))}`;
   const { document } = runEmbedRuntime(page, { cookie });
   assert.ok(document.querySelector('iframe[src^="https://www.youtube-nocookie.com"]'));
-  assert.ok(document.querySelector('div[data-cms-embed][data-cms-embed-host="google.com"]'));
+  assert.ok(document.querySelector('span[data-cms-embed][data-cms-embed-host="google.com"]'));
 });
 
 test('embed runtime: a placeholder with a script address is never loaded', () => {
-  const page = '<div data-cms-embed data-cms-embed-host="x" data-src="javascript:alert(1)" data-cms-embed-attrs="{&quot;onload&quot;:&quot;x()&quot;}"><button data-cms-embed-load>go</button></div>';
+  const page = '<span data-cms-embed data-cms-embed-host="x" data-src="javascript:alert(1)" data-cms-embed-attrs="{&quot;onload&quot;:&quot;x()&quot;}"><button data-cms-embed-load>go</button></span>';
   const { document, click } = runEmbedRuntime(page);
   click(document.querySelector('button'));
   assert.equal(document.querySelector('iframe'), null);
@@ -558,4 +558,72 @@ test('the host list is a copy of the import step\'s tracker pattern', () => {
   const source = TRACKER_HOST.source;
   for (const host of ['googletagmanager.com', 'google-analytics.com', 'doubleclick.net', 'connect.facebook.net', 'hotjar.com', 'clarity.ms', 'hs-scripts.com']) assert.ok(source.includes(host.replace(/\./g, '\\.')), host);
   assert.equal(TRACKER_HOST.flags, 'i');
+});
+
+// ---- Review fixes: lazy-load patterns, ratio boxes, cookie names, salt lifetime ----
+
+test('embeds: a placeholder src with the address in a data attribute, and numeric entities, are replaced', () => {
+  const html = [
+    '<iframe class="lazyload" src="about:blank" data-lazy-src="https://www.youtube.com/embed/abc"></iframe>',
+    '<iframe src="data:text/html," data-src="https://player.vimeo.com/video/1"></iframe>',
+    '<iframe src="https&#58;//www.google.com/maps/embed?pb=x"></iframe>',
+    '<iframe src="https&#x3a;&#x2f;&#x2f;www.openstreetmap.org/export/embed.html"></iframe>',
+    '<iframe src="/skjema"></iframe>',
+  ].join('\n');
+  const out = rewriteEmbeds(html, { siteHost: 'www.example.com' });
+  assert.equal(out.count, 4);
+  assert.deepEqual(out.hosts.sort(), ['google.com', 'openstreetmap.org', 'player.vimeo.com', 'youtube.com']);
+  assert.deepEqual(frames(out.html), ['<iframe src="/skjema">']);
+  const found = scanThirdParty(html, { siteHost: 'www.example.com' }).filter((f) => f.kind === 'iframe').map((f) => f.host).sort();
+  assert.deepEqual(found, ['google.com', 'openstreetmap.org', 'player.vimeo.com', 'youtube.com']);
+});
+
+test('embeds: the placeholder is sized by aspect ratio (no fixed min-height) and is phrasing content', () => {
+  const out = rewriteEmbeds('<p><iframe width="560" height="315" src="https://www.youtube.com/embed/abc"></iframe></p><iframe src="https://www.youtube.com/embed/b"></iframe>');
+  assert.ok(out.html.includes('aspect-ratio:560/315'));
+  assert.ok(out.html.includes('aspect-ratio:16/9'));
+  assert.ok(!/min-height/.test(out.html));
+  assert.ok(!/<div data-cms-embed/.test(out.html));
+  const { document } = parseHTML(out.html);
+  assert.equal(document.querySelector('p > [data-cms-embed]').tagName, 'SPAN');
+});
+
+test('cookies: the necessary category refuses a name outside the list, and the shop files write only listed names', () => {
+  const res = { out: [], append(k, v) { this.out.push(v); } };
+  assert.equal(setVisitorCookie(res, { headers: {} }, 'cms_attr', 'x', { category: 'necessary' }), false);
+  assert.deepEqual(res.out, []);
+  assert.equal(setVisitorCookie(res, { headers: {} }, 'cms_order_ref', 'x', { category: 'necessary' }), true);
+  for (const rel of ['server/shop/cart.js', 'server/shop/account.js']) {
+    const source = readFileSync(path.join(ROOT, rel), 'utf8');
+    const names = new Set();
+    for (const line of source.split(/\r?\n/)) {
+      if (!/set-cookie/i.test(line)) continue;
+      const m = /`\$\{(\w+)\}=|`([A-Za-z0-9_-]+)=/.exec(line.split(/set-cookie['"`],\s*/i)[1] || '');
+      assert.ok(m, `cannot read the cookie name in ${rel}: ${line.trim()}`);
+      const name = m[2] || new RegExp(`const ${m[1]}\\s*=\\s*'([^']+)'`).exec(source)?.[1];
+      assert.ok(name, `${rel}: ${m[1]}`);
+      names.add(name);
+    }
+    assert.ok(names.size >= 1, rel);
+    for (const name of names) assert.ok(NECESSARY_COOKIES.includes(name), `${rel} writes ${name}`);
+  }
+});
+
+test('visitor keys: a stale salt file is removed when the keys are set up, without a visit', () => {
+  const dir = tmp('salt-stale');
+  try {
+    let now = Date.parse('2026-11-06T20:00:00Z');
+    const a = createVisitorKeys({ dataPath: dir, siteKey: 's', ipHash: (ip) => `h:${ip}`, now: () => now });
+    a.keysFor({ ip: '198.51.100.4', ua: 'Mozilla/5.0 Chrome/120' });
+    const file = path.join(dir, 'cms', 'private', 'analytics-day-salt.json');
+    assert.ok(existsSync(file));
+    now = Date.parse('2026-11-09T09:00:00Z');
+    createVisitorKeys({ dataPath: dir, siteKey: 's', ipHash: (ip) => `h:${ip}`, now: () => now });
+    assert.equal(existsSync(file), false, 'yesterday\'s salt is not kept after a restart on a later day');
+    a.keysFor({ ip: '198.51.100.4', ua: 'Mozilla/5.0 Chrome/120' });
+    now = Date.parse('2026-11-10T09:00:00Z');
+    a.purgeStale();
+    assert.equal(existsSync(file), false, 'purgeStale removes the file once the day has passed');
+  }
+  finally { rmSync(dir, { recursive: true, force: true }); }
 });

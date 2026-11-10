@@ -14,9 +14,22 @@ export function maskComments(html = '') {
     return String(html).replace(/<!--[\s\S]*?-->/g, blank);
 }
 
-/** The five basic entities turned back into characters. */
+function codePoint(n, fallback) {
+    try {
+        return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : fallback;
+    }
+    catch {
+        return fallback;
+    }
+}
+
+/** Numeric character references and the basic named entities turned back into characters. */
 export function decodeEntities(value = '') {
     return String(value)
+        .replace(/&#(\d{1,7});/g, (m, n) => codePoint(Number(n), m))
+        .replace(/&#[xX]([0-9a-fA-F]{1,6});/g, (m, h) => codePoint(parseInt(h, 16), m))
+        .replace(/&colon;/gi, ':')
+        .replace(/&sol;/gi, '/')
         .replace(/&quot;/g, '"')
         .replace(/&#39;|&apos;/g, "'")
         .replace(/&lt;/g, '<')
@@ -54,4 +67,22 @@ export function openTags(masked, name) {
     while ((m = re.exec(masked)))
         out.push({ index: m.index, end: m.index + m[0].length, source: m[0] });
     return out;
+}
+
+const ABSOLUTE_URL = /^(https?:)?\/\/[^\s/]/i;
+
+/**
+ * The address a frame will load: its src when that is an absolute (or protocol-relative) http(s) address,
+ * otherwise the first such value in one of its data-* attributes (lazy-load patterns keep a placeholder
+ * src such as about:blank). Returns '' when there is none.
+ */
+export function frameAddress(attrs) {
+    const src = String(attr(attrs, 'src') || '').trim();
+    if (ABSOLUTE_URL.test(src))
+        return src;
+    for (const [key, value] of attrs) {
+        if (key.startsWith('data-') && ABSOLUTE_URL.test(String(value).trim()))
+            return String(value).trim();
+    }
+    return '';
 }

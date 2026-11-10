@@ -3,11 +3,14 @@
  *
  * scanThirdParty(html) lists cross-origin scripts, frames, remote fonts, stylesheets and tracking pixels.
  * It reads the markup only and finds things by origin and shape, never by template markup. A page that
- * loads nothing from other hosts gives an empty list. The publish gate shows the list as a warning
- * (`consent.thirdParty`); nothing here blocks a publish.
+ * loads nothing from other hosts gives an empty list. It is meant for a publish gate to show as a warning;
+ * no gate calls it yet and nothing here blocks a publish.
+ *
+ * Limits: inline loader snippets (script bodies), third-party <img> that is not a tracking pixel, srcset,
+ * video/audio sources, object/embed and url() in style attributes are not listed.
  */
 import { FONT_HOST, PAYMENT_HOST, TRACKER_HOST, hostOfUrl, isOwnHost } from './hosts.js';
-import { attr, maskComments, maskInert, openTags, parseAttrs } from './html-scan.js';
+import { attr, frameAddress, maskComments, maskInert, openTags, parseAttrs } from './html-scan.js';
 
 function tinyImage(attrs) {
     const small = (v) => v !== undefined && /^\s*[01]\s*(px)?\s*$/.test(v);
@@ -18,7 +21,7 @@ function finding(kind, url, host) {
     return { kind, host, url: String(url).slice(0, 300), tracker: TRACKER_HOST.test(host) };
 }
 
-/** Third-party requests in an HTML page: [{ kind: 'script'|'iframe'|'font'|'stylesheet'|'pixel'|'image', host, url, tracker }]. */
+/** Third-party requests in an HTML page: [{ kind: 'script'|'iframe'|'font'|'stylesheet'|'pixel', host, url, tracker }]. */
 export function scanThirdParty(html = '', { siteHost = '' } = {}) {
     const source = String(html || '');
     const out = [];
@@ -39,7 +42,7 @@ export function scanThirdParty(html = '', { siteHost = '' } = {}) {
             add('script', url.trim(), hostOfUrl(url));
     }
     for (const tag of openTags(masked, 'iframe')) {
-        const url = (attr(parseAttrs(tag.source), 'src') || '').trim();
+        const url = frameAddress(parseAttrs(tag.source));
         const host = hostOfUrl(url);
         if (url && !PAYMENT_HOST.test(host))
             add('iframe', url, host);

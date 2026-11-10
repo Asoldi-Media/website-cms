@@ -22,7 +22,11 @@ import { loadModule } from './admin-smoke/load-module.mjs';
 import { listPresets, loadPreset, seedPreset } from './cms-seed-preset.mjs';
 
 const HERE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const NECESSARY = new Set(['cms_consent', 'asoldi_cart', 'asoldi_cart_count', 'asoldi_account']);
+const NECESSARY = new Set(['cms_consent', 'asoldi_cart', 'asoldi_cart_count', 'asoldi_account', 'cms_order_ref']);
+// A frame in a padding-ratio wrapper (absolute child) and one that keeps about:blank as src.
+const RATIO_PAGE = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ratio</title><style>.ratio-box{position:relative;width:100%;max-width:640px;padding-top:56.25%}.ratio-box>*{position:absolute;top:0;left:0;width:100%;height:100%;border:0}</style></head><body>'
+  + '<div class="ratio-box"><iframe width="560" height="315" src="https://www.youtube.com/embed/example" title="Film"></iframe></div><p>Text under the film</p>'
+  + '<div class="ratio-box"><iframe class="lazyload" src="about:blank" data-src="https://www.google.com/maps/embed?pb=example" title="Map"></iframe></div><p>Text under the map</p></body></html>';
 const EMBED_HOSTS = /(^|\.)(youtube(-nocookie)?\.com|google\.com|ytimg\.com)$/i;
 
 function startDevServer({ root, dataPath, siteDir, hubConfig, port }) {
@@ -66,6 +70,7 @@ function siteFolder(dir) {
   const fixtures = path.join(HERE, 'test', 'fixtures');
   writeFileSync(path.join(pub, 'index.html'), readFileSync(path.join(fixtures, 'site-editor', 'index.html')));
   writeFileSync(path.join(pub, 'embed.html'), readFileSync(path.join(fixtures, 'consent', 'third-party.html')));
+  writeFileSync(path.join(pub, 'embed-ratio.html'), RATIO_PAGE);
   return dir;
 }
 
@@ -143,6 +148,20 @@ async function runPreset(browser, preset, index, options) {
         else fail('embed: nothing was requested after the click');
         if ((await page.locator('iframe').count()) < 1) fail('embed: no frame after the click');
       }
+      seen.embed.length = 0;
+      await page.goto(`${origin}/embed-ratio`, { waitUntil: 'networkidle' });
+      await page.waitForTimeout(400);
+      if (seen.embed.length === 0) ok(`ratio @${width}: 0 requests to the embed hosts before a click`);
+      else fail(`ratio @${width}: requests to ${[...new Set(seen.embed)].join(', ')} before a click`);
+      const fit = await page.evaluate(() => [...document.querySelectorAll('.ratio-box')].map((box) => {
+        const inner = box.querySelector('[data-cms-embed]');
+        if (!inner) return 'no placeholder';
+        const b = box.getBoundingClientRect();
+        const r = inner.getBoundingClientRect();
+        return r.bottom <= b.bottom + 1 && r.right <= b.right + 1 && inner.scrollHeight <= inner.clientHeight + 1 ? '' : `overflow ${Math.round(r.height)} in ${Math.round(b.height)}`;
+      }));
+      if (fit.length !== 2 || fit.some(Boolean)) fail(`ratio @${width}: ${fit.join(' | ')}`);
+      else ok(`ratio @${width}: placeholders fit their ratio boxes`);
       await context.close();
     }
 

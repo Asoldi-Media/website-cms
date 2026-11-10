@@ -7,7 +7,7 @@
  * frames are left alone.
  */
 import { PAYMENT_HOST, hostOfUrl, isOwnHost } from './hosts.js';
-import { attr, escapeAttr, maskInert, openTags, parseAttrs } from './html-scan.js';
+import { attr, escapeAttr, frameAddress, maskInert, openTags, parseAttrs } from './html-scan.js';
 
 export const EMBED_RUNTIME_PATH = '/api/cms/consent-embeds.js';
 export const EMBED_RUNTIME_TAG = `<script src="${EMBED_RUNTIME_PATH}?v=1" defer></script>`;
@@ -46,6 +46,12 @@ function pageLanguage(html) {
     return m && m[1].toLowerCase() === 'en' ? 'en' : 'nb';
 }
 
+/** Pixel size of a width/height attribute, or 0. */
+function pixels(value) {
+    const v = String(value || '').trim();
+    return /^\d{1,4}(px)?$/.test(v) ? parseInt(v, 10) : 0;
+}
+
 function size(value) {
     const v = String(value || '').trim();
     if (/^\d{1,4}$/.test(v))
@@ -74,20 +80,24 @@ function placeholder({ attrs, src, host, lang, cookiesUrl }) {
             copied[key] = value;
     const w = size(copied.width);
     const h = size(copied.height);
+    // Sized by aspect ratio, not a fixed height, so a template box that sets the frame's height (a padding
+    // ratio wrapper with an absolute child) wins and the placeholder never overflows it at phone width.
+    const pw = pixels(copied.width);
+    const ph = pixels(copied.height);
+    const ratio = pw && ph ? `${pw}/${ph}` : '16/9';
     const own = [
-        'box-sizing:border-box', 'display:flex', 'flex-direction:column', 'align-items:flex-start', 'justify-content:center', 'gap:8px',
-        'max-width:100%', 'padding:16px', 'border:1px solid #c9ced6', 'background:#f4f5f7', 'color:#1d2433', 'font:14px/1.4 system-ui,sans-serif',
-        w ? `width:${w}` : '', h ? `min-height:${h}` : 'min-height:200px',
-    ].filter(Boolean).join(';');
+        'box-sizing:border-box', 'display:flex', 'flex-direction:column', 'align-items:flex-start', 'justify-content:center', 'gap:6px',
+        'width:' + (w || '100%'), 'max-width:100%', `aspect-ratio:${ratio}`, 'overflow:auto', 'padding:12px', 'border:1px solid #c9ced6', 'background:#f4f5f7', 'color:#1d2433', 'font:14px/1.4 system-ui,sans-serif',
+    ].join(';');
     const cls = copied.class ? ` class="${escapeAttr(copied.class)}"` : '';
     const link = cookiesUrl ? `<a href="${escapeAttr(cookiesUrl)}" style="color:#1d2433">${t.cookies}</a>` : '';
-    return `<div data-cms-embed data-cms-embed-host="${escapeAttr(host)}" data-src="${escapeAttr(src)}" data-cms-embed-attrs="${escapeAttr(JSON.stringify(copied))}"${cls} style="${escapeAttr(own)}">`
+    return `<span data-cms-embed data-cms-embed-host="${escapeAttr(host)}" data-src="${escapeAttr(src)}" data-cms-embed-attrs="${escapeAttr(JSON.stringify(copied))}"${cls} style="${escapeAttr(own)}">`
         + `<strong>${escapeAttr(name)}</strong>`
         + `<span>${escapeAttr(t.note(name))}</span>`
         + `<button type="button" data-cms-embed-load style="font:inherit;padding:8px 14px;cursor:pointer;background:#1d2433;color:#fff;border:0;border-radius:4px">${escapeAttr(t.show(host))}</button>`
         + `<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-cms-embed-remember> ${escapeAttr(t.remember(host))}</label>`
         + link
-        + '</div>';
+        + '</span>';
 }
 
 /**
@@ -107,7 +117,7 @@ export function rewriteEmbeds(html = '', { siteHost = '', cookiesUrl = '' } = {}
         const close = closeRe.exec(masked);
         const end = close ? close.index + close[0].length : open.end;
         const attrs = parseAttrs(source.slice(open.index, open.end));
-        const src = String(attr(attrs, 'src') || attr(attrs, 'data-src') || '').trim();
+        const src = frameAddress(attrs);
         const host = hostOfUrl(src);
         if (!host || isOwnHost(host, siteHost) || PAYMENT_HOST.test(host))
             continue;

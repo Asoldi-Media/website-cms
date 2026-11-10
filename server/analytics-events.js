@@ -1,5 +1,5 @@
 /** Append-only first-party analytics events stored next to the other CMS JSON. */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'fs';
 import { createHmac, randomBytes } from 'crypto';
 import { join } from 'path';
 import { writeJsonAtomic } from './atomic-write.js';
@@ -39,6 +39,18 @@ export function createVisitorKeys({ dataPath, siteKey = '', ipHash = (ip) => Str
     const file = join(dir, 'analytics-day-salt.json');
     let salt = { day: '', value: '' };
     const sessions = new Map();
+    /** Delete a stored salt that belongs to an earlier day, so it is not kept past the day it served. */
+    function purgeStale(at = now()) {
+        try {
+            const stored = JSON.parse(readFileSync(file, 'utf8'));
+            if (!stored || stored.day !== zonedDate(at))
+                rmSync(file, { force: true });
+        }
+        catch { /* no file, or unreadable: nothing to keep */ }
+    }
+    purgeStale();
+    const timer = setInterval(() => purgeStale(), 30 * 60 * 1000);
+    timer.unref?.();
     function currentSalt(at) {
         const day = zonedDate(at);
         if (salt.day === day)
@@ -87,7 +99,7 @@ export function createVisitorKeys({ dataPath, siteKey = '', ipHash = (ip) => Str
         const sessionId = createHmac('sha256', value).update(`${base}|${state.n}`).digest('hex').slice(0, 32);
         return { visitorId, sessionId, device: deviceClassOf(ua), at };
     }
-    return { keysFor };
+    return { keysFor, purgeStale };
 }
 /** Read and append first-party analytics events for one site. */
 export function createAnalyticsEventStore(dataPath) {
