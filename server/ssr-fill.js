@@ -209,7 +209,8 @@ export function productPricing(product, ctx) {
   return { price: pricing.price, onSale: pricing.onSale, before: pricing.onSale ? pricing.beforePrice : null };
 }
 
-function priceOf(product, ctx) {
+/** The price text of a product card: its own label, else the formatted price of the first variant, else ''. */
+export function priceOf(product, ctx) {
   const label = compact(product?.priceLabel);
   if (label) return label;
   const { price } = productPricing(product, ctx);

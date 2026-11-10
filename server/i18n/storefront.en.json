@@ -324,5 +324,21 @@
   },
   "owner": {
     "subscriptionCancelled": "Subscription cancelled by the customer: {names} ({email})"
+  },
+  "content": {
+    "productsTitle": "Products",
+    "categoryTitle": "Category: {name}",
+    "postsTitle": "Blog",
+    "noProducts": "No products yet.",
+    "noPosts": "No posts yet.",
+    "readMore": "Read more",
+    "postNotFoundTitle": "Post not found",
+    "postNotFoundBody": "This post does not exist or is not published.",
+    "categoryNotFoundTitle": "Category not found",
+    "categoryNotFoundBody": "This category does not exist.",
+    "notFoundTitle": "Page not found",
+    "notFoundBody": "This address does not exist on this website.",
+    "unavailableTitle": "This page is temporarily unavailable",
+    "unavailableBody": "Something went wrong on our side. Please try again shortly."
   }
 }
