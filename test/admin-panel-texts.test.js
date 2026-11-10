@@ -89,7 +89,7 @@ test('in English, the settings pages, the home page and the shop pages show no N
   assert.match(pages.overview, /Sales/);
   assert.match(pages.overview, /Download CSV/);
   assert.match(pages.home, /Hi, Kari\./);
-  assert.match(pages.home, /Sales/);
+  assert.match(pages.home, /Web orders/);
   assert.match(pages.bookings, /New booking \(phone \/ drop-in\)/);
   assert.match(pages.bookings, /No bookings in the next 30 days\./);
   assert.match(pages.customers, /Customers \(0\)/);

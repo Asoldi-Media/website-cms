@@ -63,7 +63,7 @@ import { createFeatureStore, migrateFeatureToggles } from './feature-store.js';
 import { createFeatureBlocks, createFeatureGuard, enforcementMode } from './feature-routes.js';
 import { changedShopSections, createSeedSetupSource, createSettingsSpec, createSiteSettings, registerBuiltInSections, stampOwnerShopEdits } from './settings-spec.js';
 import { registerEmailSection } from './email/settings.js';
-import { createContentTypesStore } from './content-types-store.js';
+import { BUILT_IN_CONTENT_TYPES, createContentTypesStore } from './content-types-store.js';
 import { createEmailEngine } from './email/index.js';
 import { createEmailState } from './email/email-state.js';
 import { checkEmail } from './email/render.js';
@@ -455,12 +455,13 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         seedSpec: () => seedSetup.current()?.featureSpec || null,
     });
     const siteSettingsStore = createSiteSettings(resolvedDataPath);
+    const contentTypesStore = createContentTypesStore({ dataPath: resolvedDataPath, onClientEdit: (section) => settingsSpec.stampEdited(section) });
     /** The shop mode (shop-mode.js): its own file, written by the applier and by the owner. */
     const shopMode = createShopMode({ dataPath: resolvedDataPath, seed: () => siteSeed, siteSettings: siteSettingsStore, clock });
     registerBuiltInSections(settingsSpec, {
         shopDb: shop.db,
         siteSettings: siteSettingsStore,
-        contentTypes: createContentTypesStore({ dataPath: resolvedDataPath, onClientEdit: (section) => settingsSpec.stampEdited(section) }),
+        contentTypes: contentTypesStore,
         shopMode,
         // A spec that turns test mode off with a promotion archives the test data first, then clears it (shop/index.js).
         promotion: { archive: (promotion) => shop.archiveTestData(promotion), clear: (archived, promotion) => shop.clearArchivedTestData(archived, promotion) },
@@ -968,6 +969,33 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         }
         const result = generalSettings.write(req.body?.values, req.body?.rev);
         res.status(result.status).json(result.body);
+    });
+    // The content types the owner can switch on and off on the Funksjoner page (content-types-store.js).
+    const contentTypeRows = () => {
+        const defined = contentTypesStore.types();
+        const keys = [...new Set([...BUILT_IN_CONTENT_TYPES, ...Object.keys(defined)])];
+        return keys.map((key) => ({ key, label: String(defined[key]?.label || ''), builtIn: BUILT_IN_CONTENT_TYPES.includes(key), enabled: contentTypesStore.isEnabled(key) }));
+    };
+    router.get('/admin/content-types', adminAuth, (_req, res) => {
+        res.json({ types: contentTypeRows() });
+    });
+    router.put('/admin/content-types', allow(), (req, res) => {
+        if (!requireOwner(req.actor)) {
+            res.status(403).json({ message: 'Forbidden' });
+            return;
+        }
+        const known = new Set(contentTypeRows().map((row) => row.key));
+        const set = req.body?.set && typeof req.body.set === 'object' && !Array.isArray(req.body.set) ? req.body.set : null;
+        const entries = set ? Object.entries(set) : [];
+        if (!entries.length || entries.some(([key, value]) => !known.has(key) || typeof value !== 'boolean')) {
+            res.status(400).json({ message: 'Send { set: { type: true|false } } for known content types.' });
+            return;
+        }
+        settingsSpec.locked(() => {
+            for (const [key, value] of entries)
+                contentTypesStore.setEnabled(key, value);
+        });
+        res.json({ types: contentTypeRows() });
     });
     const dashboard = createDashboard({
         dataPath: resolvedDataPath,

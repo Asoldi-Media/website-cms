@@ -57,6 +57,8 @@ export const ROUTE_FEATURES = Object.freeze({
     'GET /admin/settings/general': 'core',
     'PUT /admin/settings/general': 'core',
     'GET /admin/about': 'core',
+    'GET /admin/content-types': 'content',
+    'PUT /admin/content-types': 'content',
     'GET /admin/dashboard': 'core',
     'POST /admin/dashboard/dismiss': 'core',
     'POST /admin/change-password': 'core',

@@ -124,7 +124,8 @@ export function createDashboard({ dataPath, clock = () => Date.now(), sources = 
         const todayKey = zonedDate(now);
         const sameDay = (order) => {
             const at = Date.parse(order.purchasedAt || '');
-            return Number.isFinite(at) && zonedDate(at) === todayKey;
+            // Only orders from the last two days can be today's; the date formatter runs for those alone.
+            return Number.isFinite(at) && at > now - 2 * DAY_MS && at <= now + DAY_MS && zonedDate(at) === todayKey;
         };
         const today = salesReport(orders.filter(sameDay), { from: 0, to: now });
         const visitors = new Set();
@@ -150,10 +151,18 @@ export function createDashboard({ dataPath, clock = () => Date.now(), sources = 
             conversionRate30d: visitors.size && report.orders ? Math.round((report.orders / visitors.size) * 10000) / 100 : 0,
         };
         const todos = { toShip: 0, unpaid: 0, unreadMessages: 0, pendingReviews: 0, pendingPosts: 0, lowStock: 0, scheduledPosts: 0, openChangeRequests: 0, ...(call('todos', {}) || {}) };
-        const recentOrders = orders
-            .filter((order) => order?.number)
-            .sort((a, b) => String(b.purchasedAt || '').localeCompare(String(a.purchasedAt || '')))
-            .slice(0, RECENT_ORDERS)
+        const newer = (a, b) => String(b.purchasedAt || '').localeCompare(String(a.purchasedAt || ''));
+        const recent = [];
+        for (const order of orders) {
+            if (!order?.number)
+                continue;
+            if (recent.length === RECENT_ORDERS && newer(order, recent[RECENT_ORDERS - 1]) >= 0)
+                continue;
+            recent.push(order);
+            recent.sort(newer);
+            recent.length = Math.min(recent.length, RECENT_ORDERS);
+        }
+        const recentOrders = recent
             .map((order) => ({ id: order.id, number: order.number, totalMinor: order.totalMinor, currency: order.currency || settings?.currency || 'nok', at: order.purchasedAt || '', paymentStatus: order.paymentStatus || '' }));
         return { currency: String(settings?.currency || 'nok').toUpperCase(), checklist, kpis, todos, recentOrders, dismissed: state.dismissed };
     }

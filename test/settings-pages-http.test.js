@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { api, browser, withShop } from './_shop-harness.js';
+import { api, browser, employee, withShop } from './_shop-harness.js';
 import { resolveFeatures } from '../server/features.js';
 
 /** site-config with a feature tree for a set of services and an agency spec. */
@@ -55,5 +55,22 @@ test('SP-3 the About page lists versions and the outbox without secrets', async 
     assert.equal(typeof about.data.contractVersion, 'number');
     assert.ok(Array.isArray(about.data.outbox.subscribers));
     assert.ok(!/secret|token|key/i.test(JSON.stringify(Object.keys(about.data))), 'no secret-looking field');
+  });
+});
+
+test('SP-4 the owner switches content types on and off, an employee only reads', async () => {
+  await withShop(async ({ base, admin }) => {
+    const listed = await api(base, admin, 'GET', '/admin/content-types');
+    assert.equal(listed.status, 200);
+    assert.ok(listed.data.types.some((row) => row.key === 'projects' && row.enabled === true && row.builtIn === true));
+    const saved = await api(base, admin, 'PUT', '/admin/content-types', { set: { projects: false } });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.data.types.find((row) => row.key === 'projects').enabled, false);
+    assert.equal((await api(base, admin, 'GET', '/admin/content-types')).data.types.find((row) => row.key === 'projects').enabled, false, 'it persists');
+    assert.equal((await api(base, admin, 'PUT', '/admin/content-types', { set: { nonsense: true } })).status, 400);
+    assert.equal((await api(base, admin, 'PUT', '/admin/content-types', { set: { projects: 'yes' } })).status, 400);
+    const emp = await employee(base, admin);
+    assert.equal((await api(base, emp, 'GET', '/admin/content-types')).status, 200);
+    assert.equal((await api(base, emp, 'PUT', '/admin/content-types', { set: { team: false } })).status, 403);
   });
 });
