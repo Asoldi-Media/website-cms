@@ -18,6 +18,7 @@ import createCmsRoutes from '../server/routes.js';
 import { normalizeOrder } from '../server/orders.js';
 import { CART_COOKIE, readCart } from '../server/shop/cart.js';
 
+const MARKETING_OK = encodeURIComponent(JSON.stringify({ v: 1, analytics: false, marketing: true, embeds: [] }));
 const SELLER = { legalName: 'Nordlys Handel AS', orgNumber: '123 456 780', address: 'Storgata 1', postal: '0001', city: 'Teststed', email: 'post@example.com' };
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -67,7 +68,11 @@ test('(a) a click token rejects an outside host, redirects a relative path, and 
     const go = await fetch(`${base}/email/c/${token}`, { redirect: 'manual' });
     assert.equal(go.status, 303);
     assert.match(go.headers.get('location') || '', /\/handlekurv$/);
-    assert.match(go.headers.get('set-cookie') || '', /asoldi_em=/);
+    assert.doesNotMatch(go.headers.get('set-cookie') || '', /asoldi_em=/, 'no attribution cookie without a marketing choice');
+    const consent = encodeURIComponent(JSON.stringify({ v: 1, analytics: false, marketing: true, embeds: [] }));
+    const granted = await fetch(`${base}/email/c/${token}`, { redirect: 'manual', headers: { cookie: `cms_consent=${consent}` } });
+    assert.equal(granted.status, 303);
+    assert.match(granted.headers.get('set-cookie') || '', /asoldi_em=/);
     assert.match(go.headers.get('cache-control') || '', /no-store/);
 
     const altered = `${token.slice(0, -1)}${token.endsWith('a') ? 'b' : 'a'}`;
@@ -106,6 +111,7 @@ test('(c) a click is method click, a recent send is email-match, and 8 days is n
     const product = await createProduct(base, admin, { name: 'Lue', price: 300, stockQty: 50 });
     const token = clickToken(cms.emailEngine.secrets, { src: 'cart-recovery', ref: 'int_click', step: 0, u: '/handlekurv' });
     const v = browser(base);
+    v.jar.set('cms_consent', MARKETING_OK);
     assert.equal((await v.get(`/email/c/${token}`)).status, 303);
     await v.post('/cart/add', { product: product.id });
     const start = await v.post('/checkout', { provider: 'stripe', terms: '1', email: 'klikk@example.com', consent: '1' });
@@ -170,6 +176,7 @@ test('(d) paying through the step-0 recover link closes the intent as recovered'
     assert.equal((await api(base, admin, 'PUT', '/email/settings', { recovery: { steps: [{ delayMinutes: 30 }] } })).status, 200);
     const product = await createProduct(base, admin, { name: 'Lue', price: 300, stockQty: 50 });
     const v = browser(base);
+    v.jar.set('cms_consent', MARKETING_OK);
     await v.post('/cart/add', { product: product.id });
     await v.get('/cart');
     await v.postJson('/cart/options', { email: 'tilbake@example.com', consent: true });

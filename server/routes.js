@@ -18,7 +18,9 @@ import { publicLead } from './leads.js';
 import { isPostPublic, publicPost } from './blog.js';
 import { canDeleteUsers, normalizeRank, normalizeUserLang, requireOwner } from './ranks.js';
 import { publicAnalyticsSnippet, verifyAnalyticsDns } from './analytics.js';
-import { createAnalyticsEventStore } from './analytics-events.js';
+import { createAnalyticsEventStore, createVisitorKeys } from './analytics-events.js';
+import { embedRuntimeScript } from './consent/embeds.js';
+import { saveConsent } from './consent/cookies.js';
 import { analyticsTrackerScript, rangeFromPreset as analyticsRangeFromPreset, summarizeTrafficEvents } from './analytics-tracker.js';
 import { summarizeCta, summarizeEcommerceFunnel, summarizeShopifyCommerce, normalizeAnalyticsPath } from './analytics-insights.js';
 import { setPublicAnalyticsEnabled } from './analytics-flag.js';
@@ -214,6 +216,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     const ssoLimiter = createLoginLimiter({ maxPerIp: 10, maxInFlight: 2 });
     seedTestBlogPosts(store, resolvedDataPath);
     const analyticsEvents = createAnalyticsEventStore(resolvedDataPath);
+    const visitorKeys = createVisitorKeys({ dataPath: resolvedDataPath, siteKey, ipHash: createPiiHasher({ dataPath: resolvedDataPath }).ipHash });
     const emailTemplates = createEmailTemplateStore(resolvedDataPath);
     const siteEdits = createSiteEditsStore(resolvedDataPath);
     /** Site credential for calls to the hub (server/hub-credential.js): made once, enrolled a few seconds after start. */
@@ -1788,11 +1791,30 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.setHeader('Cache-Control', 'public, max-age=120');
         res.send(analyticsTrackerScript({ ctaPath }));
     });
+    router.get('/consent-embeds.js', (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.send(embedRuntimeScript());
+    });
+    router.post('/consent/embeds', (req, res) => {
+        const host = String(req.body?.host || '').trim().toLowerCase();
+        if (!/^[a-z0-9][a-z0-9.-]{0,98}$/.test(host))
+            return res.status(400).json({ ok: false, code: 'bad_host' });
+        const saved = saveConsent(res, req, { embedsAdd: [host] });
+        res.json({ ok: Boolean(saved) });
+    });
     router.post('/analytics/collect', (req, res) => {
         const incoming = Array.isArray(req.body?.events) ? req.body.events : Array.isArray(req.body) ? req.body : [];
-        const events = incoming.slice(0, 40);
+        // The browser sends no ids and no user agent. The server makes the visitor and session keys and keeps a
+        // device class; ids or a user agent in an old script's payload are replaced, never stored.
+        const keys = visitorKeys.keysFor({ ip: requestClientIp(req), ua: req.get('user-agent') || '' });
+        const events = incoming.slice(0, 40).filter((event) => event && typeof event === 'object').map((event) => {
+            const { ua: _ua, visitorId: _visitor, sessionId: _session, at: _at, ...rest } = event;
+            return { ...rest, visitorId: keys.visitorId, sessionId: keys.sessionId, device: keys.device, at: new Date(keys.at).toISOString() };
+        });
         const accepted = analyticsEvents.append(events);
-        forwardTrafficToHub(events);
+        // The hub reads a device class from its `ua` field, so the class goes there; no user agent leaves this server.
+        forwardTrafficToHub(events.map((event) => ({ ...event, ua: event.device || '' })));
         res.json({ ok: true, accepted });
     });
     router.get('/analytics/overview', adminAuth, attachCmsConfig, async (req, res) => {

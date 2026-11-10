@@ -977,7 +977,7 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
      * GET /cart/recover for an intent token. True when the token matched a sent step
      * (the cart is saved and the response is redirected). Works after the engine is off.
      */
-    function restore(req, res, { save, cookieHeader } = {}) {
+    function restore(req, res, { save, setCookie } = {}) {
         const token = clean(req?.query?.token, 200);
         if (!token)
             return false;
@@ -1031,8 +1031,8 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
                 warn(error);
             }
         }
-        if (typeof cookieHeader === 'function')
-            res.append('Set-Cookie', cookieHeader({ src: KIND, ref: intent.id, step: step.i, at: iso(now) }));
+        if (typeof setCookie === 'function')
+            setCookie({ src: KIND, ref: intent.id, step: step.i, at: iso(now) });
         res.redirect(303, cartPage());
         return true;
     }
