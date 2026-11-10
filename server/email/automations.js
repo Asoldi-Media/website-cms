@@ -302,8 +302,10 @@ export function createEmailAutomations({ dataPath, clock = () => Date.now(), eng
                     return { stop: 'refunded' };
                 if (order.status === 'cancelled')
                     return { stop: 'cancelled' };
+                if (!['paid', 'partially_refunded'].includes(order.paymentStatus))
+                    return { stop: 'unpaid' };
                 const wanted = new Set(Array.isArray(intent.productIds) ? intent.productIds : []);
-                const ids = [...new Set((order.lines || []).map((line) => clean(line?.productId, 80)).filter(Boolean))].filter((id) => !wanted.size || wanted.has(id));
+                const ids = [...new Set((order.lines || []).filter((line) => !(Number(line?.refundedQty) >= Number(line?.quantity))).map((line) => clean(line?.productId, 80)).filter(Boolean))].filter((id) => !wanted.size || wanted.has(id));
                 const products = ids.map((id) => store.getProductById(id)).filter((product) => product && product.reviewsEnabled).slice(0, AUTOMATION_DEFAULTS.reviewMaxProducts);
                 const googleReviewUrl = normalizeGoogleReviewUrl(settings().reviewRequest.googleReviewUrl);
                 if (!products.length && !googleReviewUrl)

@@ -78,7 +78,8 @@ test('(c) the forms runtime puts the privacy line and link once under a bound si
   const document = await runForms(PAGE, script);
   const lines = document.querySelectorAll('[data-cms-privacy-line]');
   assert.equal(lines.length, 1);
-  assert.equal(lines[0].parentNode.getAttribute('data-cms-form'), 'frm_footer');
+  assert.equal(lines[0].previousElementSibling.getAttribute('data-cms-form'), 'frm_footer', 'the line follows the form, so a flex-row form keeps its layout');
+  assert.equal(document.querySelector('[data-cms-form="frm_footer"] [data-cms-privacy-line]'), null);
   assert.ok(lines[0].textContent.includes(formPrivacyLine({ lang: 'nb' }).text));
   const link = lines[0].querySelector('a');
   assert.equal(link.getAttribute('href'), '/personvern');
@@ -116,4 +117,10 @@ test('(d) the personal-data export of a contact holds its whole e-mail state', a
     assert.equal(exported.status, 200);
     assert.deepEqual(exported.data.stores.customers.emailState, stored);
   }, { mode: 'local', siteSeed: SEED });
+});
+
+test('the privacy line attribute is the last attribute of the registry, so earlier contract positions do not move', async () => {
+  const { CMS_ATTRIBUTES } = await import('../server/capabilities.js');
+  const keys = Object.keys(CMS_ATTRIBUTES);
+  assert.equal(keys.indexOf('data-cms-privacy-line'), keys.length - 1);
 });

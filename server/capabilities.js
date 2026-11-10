@@ -213,12 +213,12 @@ export const CMS_ATTRIBUTES = Object.freeze({
     'data-cms-listing': Object.freeze({ note: 'listing query: source=catalog|posts&category=&ids=&limit=&group=category' }),
     'data-cms-listing-extra': Object.freeze({ note: 'static sibling cards removed when the listing has items' }),
     'data-cms-missing': Object.freeze({ values: Object.freeze(['hide', 'keep']), note: 'what happens to a slot with no data' }),
-    'data-cms-privacy-line': Object.freeze({ note: 'privacy line the forms runtime adds to a bound newsletter form, or a slot that holds it' }),
     'data-cms-page-kind': Object.freeze({ values: 'PAGE_KINDS', note: 'older name of data-asoldi-page-kind' }),
     'data-cms-shell-route': Object.freeze({ note: 'set on the shell body: the route whose site edits apply to the chrome' }),
     'data-cms-ssr': Object.freeze({ note: 'set by the server on <html> when it filled the page' }),
     'data-cms-product-id': Object.freeze({ note: 'product id on a product block, read by the visual editor' }),
     'data-cms-injected': Object.freeze({ note: 'wrapper the creator adds around content it inserted; the runtime ignores it' }),
+    'data-cms-privacy-line': Object.freeze({ note: 'privacy line the forms runtime adds to a bound newsletter form, or a slot that holds it' }),
 });
 /** Keys of `cms.site.json` `routes` (and of `funnel`). A key is added only together with its renderer. */
 export const ROUTE_KEYS = Object.freeze([

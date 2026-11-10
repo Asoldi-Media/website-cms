@@ -257,6 +257,26 @@ test('(d) a review request for an order with 2 review-enabled products has 2 pro
   }, { mode: 'engine', siteSeed: SEED, seedData });
 });
 
+test('(d) a review request leaves out a fully refunded line and sends nothing for an unpaid order', async () => {
+  const partial = order('w1', 'delvis@example.test', ['p1', 'p2'], { over: { paymentStatus: 'partially_refunded' } });
+  partial.lines[0].refundedQty = 1;
+  const seedData = seedShop({
+    products: [product('p1'), product('p2', { reviewsEnabled: false })],
+    orders: [partial, order('w2', 'ubetalt@example.test', ['p1'], { over: { paymentStatus: 'pending' } })],
+    customers: [customer('delvis@example.test', ['w1']), customer('ubetalt@example.test', ['w2'])],
+  });
+  await withEmailSite(async ({ base, cms, admin, email, dataPath }) => {
+    await setup(base, admin);
+    cms.events.emit('review.request_due', { orderId: 'w1' });
+    cms.events.emit('review.request_due', { orderId: 'w2' });
+    await tick(cms);
+    assert.equal(sendsOf(email, 'review-request').length, 0, 'the only review-enabled line was refunded; the other order is unpaid');
+    const rows = readIntents(dataPath).items;
+    assert.equal(rows.find((r) => r.orderId === 'w2').closeReason, 'unpaid');
+    assert.equal(rows.find((r) => r.orderId === 'w1').closeReason, 'nothing_to_review');
+  }, { mode: 'engine', siteSeed: SEED, seedData });
+});
+
 test('(e) the Google review button is in every review request when the link is set, whatever the products and ratings', async () => {
   const seedData = seedShop({
     products: [product('p1'), product('p2'), product('p3'), product('p4', { reviewsEnabled: false })],

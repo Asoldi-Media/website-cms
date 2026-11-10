@@ -22,10 +22,10 @@
  * an erasure reaches a backup when the backup expires, and blanks the address in the outbox at once.
  */
 import { createHash } from 'crypto';
-import { existsSync, readFileSync } from 'fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { writeJsonAtomic } from '../atomic-write.js';
-import { BACKUP_PERSONAL_DATA_STORE, backupDataDir } from '../backup.js';
+import { BACKUP_PERSONAL_DATA_STORE, backupDataDir, pinBackup } from '../backup.js';
 import { createJsonlFile } from '../jsonl-file.js';
 import { createCustomerAccessLog, customerAccessStore } from './access-log.js';
 import { createPiiHasher } from './ip-hash.js';
@@ -34,6 +34,31 @@ import { readPrivacySettings } from './settings.js';
 
 /** At most this many address tombstones go into one retention audit row. */
 export const RETENTION_AUDIT_EMAILS_MAX = 500;
+/**
+ * The backup set before the first deletion: the usual CMS JSON, plus the e-mail step rows, the
+ * customer access log and the test archives (the stores the same run removes from), kept under
+ * extra/ in the set. The set is pinned so the backup prune keeps it.
+ */
+function retentionBackup(dataPath, now) {
+    const set = backupDataDir(dataPath, RETENTION_BACKUP_LABEL, { now: new Date(now) });
+    const privateDir = join(dataPath, 'cms', 'private');
+    const extras = [join('cms', 'email', 'intents.json'), join('cms', 'private', 'state', 'customer-access.jsonl')];
+    if (existsSync(privateDir))
+        for (const name of readdirSync(privateDir))
+            if (/^test-archive-.+.json$/.test(name))
+                extras.push(join('cms', 'private', name));
+    for (const rel of extras) {
+        const from = join(dataPath, rel);
+        if (!existsSync(from))
+            continue;
+        const to = join(set.dir, 'extra', rel);
+        mkdirSync(join(to, '..'), { recursive: true });
+        copyFileSync(from, to);
+    }
+    pinBackup(dataPath, set.id, { reason: 'before the first retention deletion' });
+    return set;
+}
+
 /** The label of the backup set made before a site's first retention deletion. */
 export const RETENTION_BACKUP_LABEL = 'before-retention';
 
@@ -86,7 +111,7 @@ export const BACKUPS_STORE = BACKUP_PERSONAL_DATA_STORE;
  * A registry for one site. Options: dataPath, clock, log, retentionMode() (default: the site's
  * privacy settings) and backup(now) (default: a backup set labelled before-retention).
  */
-export function createPrivacyRegistry({ dataPath, clock = () => Date.now(), log = console, retentionMode = () => readPrivacySettings(dataPath).retention.mode, backup = (now) => backupDataDir(dataPath, RETENTION_BACKUP_LABEL, { now: new Date(now) }) } = {}) {
+export function createPrivacyRegistry({ dataPath, clock = () => Date.now(), log = console, retentionMode = () => readPrivacySettings(dataPath).retention.mode, backup = (now) => retentionBackup(dataPath, now) } = {}) {
     const stores = new Map();
     const audit = createJsonlFile(privacyAuditPath(dataPath));
     /** The API's customer-read log. Registered below; the same object is what the routes record on. */

@@ -24,6 +24,9 @@ const LEADS = [
   { id: 'lead-old', listId: 'list-news', email: 'gammel@example.test', createdAt: at(800), signupAt: at(800), updatedAt: at(731) },
   { id: 'lead-new', listId: 'list-news', email: 'fersk@example.test', createdAt: at(729), signupAt: at(729), updatedAt: at(729) },
   { id: 'lead-live', listId: 'list-news', email: 'abonnent@example.test', createdAt: at(900), signupAt: at(900), updatedAt: at(800) },
+  // The newsletter leads of the two unconfirmed sign-ups below: the 31-day one goes with its contact, the 29-day one stays.
+  { id: 'lead-glemt', listId: 'list-news', email: 'glemt@example.test', createdAt: at(40), signupAt: at(40), updatedAt: at(31) },
+  { id: 'lead-nylig', listId: 'list-news', email: 'nylig@example.test', createdAt: at(29), signupAt: at(29), updatedAt: at(29) },
 ];
 const SUBMISSIONS = [
   { id: 'sub-old', formId: 'frm_contact', email: 'skjema-gammel@example.test', message: 'Hei', createdAt: at(731) },
@@ -45,6 +48,8 @@ const INTENTS = [
   { id: 'int_a91', kind: 'cart-recovery', email: 'steg-gammel@example.test', status: 'done', closeReason: 'sent', createdAt: at(95), closedAt: at(91), steps: [] },
   { id: 'int_a89', kind: 'cart-recovery', email: 'steg-ny@example.test', status: 'done', closeReason: 'sent', createdAt: at(95), closedAt: at(89), steps: [] },
   { id: 'int_h31', kind: 'follow-up', email: '', emailHash: 'hmac:0123456789abcdef0123456789abcdef', status: 'stopped', closeReason: 'no_consent', createdAt: at(31), closedAt: at(31), steps: [] },
+  { id: 'int_n31', kind: 'cart-recovery', email: '', emailHash: '', status: 'stopped', closeReason: 'replaced', createdAt: at(40), closedAt: at(31), steps: [] },
+  { id: 'int_n29', kind: 'cart-recovery', email: '', emailHash: '', status: 'stopped', closeReason: 'replaced', createdAt: at(40), closedAt: at(29), steps: [] },
   { id: 'int_h29', kind: 'follow-up', email: '', emailHash: 'hmac:fedcba9876543210fedcba9876543210', status: 'stopped', closeReason: 'no_consent', createdAt: at(29), closedAt: at(29), steps: [] },
 ];
 const CHECKOUTS = [
@@ -79,7 +84,7 @@ const ids = (dataPath, rel, key = 'id') => {
 };
 const retentionBackups = (dataPath) => listBackups(dataPath).filter((set) => set.label === 'before-retention');
 
-const EXPECTED = { leads: 1, submissions: 1, customers: 2, email: 2, checkouts: 1, 'customer-access': 1, 'test-archive': 0 };
+const EXPECTED = { leads: 2, submissions: 1, customers: 2, email: 3, checkouts: 1, 'customer-access': 1, 'test-archive': 0 };
 
 test('report mode (the default): exact counts per store, nothing removed, no backup, the counts in the heartbeat', async () => {
   await withEmailSite(async ({ cms, dataPath, hub }) => {
@@ -115,10 +120,14 @@ test('delete mode: a backup set first, then exactly the expired rows go, with au
     assert.equal(report.firstDeletion.backupId, sets[0].id);
     assert.ok(JSON.parse(readFileSync(path.join(sets[0].dir, 'leads.json'), 'utf8')).some((l) => l.id === 'lead-old'), 'the backup holds the rows from before');
 
-    assert.deepEqual(ids(dataPath, 'cms/leads.json'), ['lead-live', 'lead-new']);
+    for (const rel of ['cms/email/intents.json', 'cms/private/state/customer-access.jsonl'])
+      assert.ok(existsSync(path.join(sets[0].dir, 'extra', rel)), `the backup also holds ${rel}`);
+    assert.ok(JSON.parse(readFileSync(path.join(sets[0].dir, 'extra', 'cms/email/intents.json'), 'utf8')).items.some((r) => r.id === 'int_a91'));
+    assert.ok(existsSync(path.join(sets[0].dir, 'pin.json')), 'the set is pinned');
+    assert.deepEqual(ids(dataPath, 'cms/leads.json'), ['lead-live', 'lead-new', 'lead-nylig']);
     assert.deepEqual(ids(dataPath, 'cms/submissions.json'), ['sub-new']);
     assert.deepEqual(ids(dataPath, 'cms/shop/customers.json'), ['cus_abonnent', 'cus_avmeldt', 'cus_kunde', 'cus_nylig']);
-    assert.deepEqual(ids(dataPath, 'cms/email/intents.json'), ['int_a89', 'int_h29']);
+    assert.deepEqual(ids(dataPath, 'cms/email/intents.json'), ['int_a89', 'int_h29', 'int_n29']);
     assert.deepEqual(ids(dataPath, 'cms/checkouts.json', 'ref'), ['chk_new']);
     assert.equal(readFileSync(path.join(dataPath, 'cms/private/state/customer-access.jsonl'), 'utf8').trim().split('\n').length, 1);
 
@@ -161,6 +170,13 @@ test('the owner sees the mode and the last report', async () => {
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.mode, 'report');
-    assert.equal(body.report.stores.leads.candidates, 1);
+    assert.equal(body.report.stores.leads.candidates, 2);
   }, { mode: 'local', siteSeed: SEED, seedData });
+});
+
+test('a closed step row with neither address nor hash expires after 30 days', async () => {
+  const { intentRetentionExpired } = await import('../server/email/jobs.js');
+  const row = (days) => ({ status: 'stopped', closeReason: 'replaced', email: '', emailHash: '', closedAt: new Date(NOW - days * DAY).toISOString() });
+  assert.equal(intentRetentionExpired(row(31), NOW), true);
+  assert.equal(intentRetentionExpired(row(29), NOW), false);
 });

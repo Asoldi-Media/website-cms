@@ -103,7 +103,7 @@ sets `consent.mode = "softOptIn"`; off by default, and then these mails need an 
 | step rows with consent (reminders and the like) | 90 days after they close (the daily retention job) |
 | finished checkouts | 90 days after they started (the daily retention job) |
 | rows without consent | a hash only once the cart is left; deleted after 30 days |
-| unconfirmed sign-ups | the confirmation link works for 7 days; the contact stays until the owner removes it (the retention job removes no contacts in this version) |
+| unconfirmed sign-ups | the confirmation link works for 7 days; the contact and its newsletter lead are removed 30 days after the last confirmation mail (in delete mode; report mode only counts them) |
 | the opt-out record | while the site exists (as a hash after an erase) |
 | the hub's message log | *(planned: the hub's daily log pruning)* 400 days, as evidence of what was sent on what basis |
 

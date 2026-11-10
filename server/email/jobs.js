@@ -58,8 +58,8 @@ export function intentRetentionExpired(row, now) {
     const closed = Date.parse(row.closedAt || '');
     if (email)
         return Number.isFinite(closed) && now - closed > INTENT_CONSENT_KEEP_MS;
-    if (!clean(row.emailHash, 80))
-        return false;
+    // A hash-only row keeps for the hash window; a row with neither address nor hash holds no
+    // personal data and goes with the same window.
     const at = Number.isFinite(closed) ? closed : Date.parse(row.createdAt || '');
     return Number.isFinite(at) && now - at > INTENT_HASH_KEEP_MS;
 }

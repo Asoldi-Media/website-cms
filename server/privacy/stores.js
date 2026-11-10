@@ -73,11 +73,10 @@ export function submissionExpired(row, now) {
 }
 
 /**
- * True when a customer row is past its keep time: a sign-up that never confirmed (no orders, no
- * opt-out) 30 days after its last confirmation mail, or a contact with no order left, no eligible
- * consent and no opt-out 730 days after its last change. `orderIds` holds the ids of the orders kept.
+ * True when a sign-up never confirmed (no orders kept, no opt-out) and its last confirmation mail
+ * is more than 30 days old. The same rule removes the contact and its newsletter lead.
  */
-export function customerExpired(row, now, { orderIds = new Set() } = {}) {
+export function unconfirmedExpired(row, now, { orderIds = new Set() } = {}) {
     const state = row?.emailState && typeof row.emailState === 'object' ? row.emailState : {};
     if (state.suppression)
         return false;
@@ -85,11 +84,26 @@ export function customerExpired(row, now, { orderIds = new Set() } = {}) {
     if (ids.some((id) => orderIds.has(String(id))))
         return false;
     const doi = state.doubleOptIn && typeof state.doubleOptIn === 'object' ? state.doubleOptIn : null;
-    if (!ids.length && doi?.required && !doi.confirmedAt && eligibility(row) === 'pending_doi') {
-        const last = latest(doi.sentAt, row.createdAt);
-        if (Number.isFinite(last) && now - last > UNCONFIRMED_KEEP_MS)
-            return true;
-    }
+    if (ids.length || !doi?.required || doi.confirmedAt || eligibility(row) !== 'pending_doi')
+        return false;
+    const last = latest(doi.sentAt, row.createdAt);
+    return Number.isFinite(last) && now - last > UNCONFIRMED_KEEP_MS;
+}
+
+/**
+ * True when a customer row is past its keep time: a sign-up that never confirmed (no orders, no
+ * opt-out) 30 days after its last confirmation mail, or a contact with no order left, no eligible
+ * consent and no opt-out 730 days after its last change. `orderIds` holds the ids of the orders kept.
+ */
+export function customerExpired(row, now, { orderIds = new Set() } = {}) {
+    if (unconfirmedExpired(row, now, { orderIds }))
+        return true;
+    const state = row?.emailState && typeof row.emailState === 'object' ? row.emailState : {};
+    if (state.suppression)
+        return false;
+    const ids = Array.isArray(row?.orderIds) ? row.orderIds : [];
+    if (ids.some((id) => orderIds.has(String(id))))
+        return false;
     if (eligibility(row) === 'eligible')
         return false;
     const last = latest(row?.updatedAt, row?.createdAt, row?.lastOrderAt);
@@ -201,7 +215,9 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
     }
     const expiredLeads = (now) => {
         const live = liveSubscribers();
-        return store.getAllLeads().filter((row) => leadExpired(row, now, { live: live.has(lower(row.email)) }));
+        const orderIds = new Set(store.getAllOrders().map((order) => String(order.id)));
+        const unconfirmed = new Set(shop.customers.all().filter((row) => unconfirmedExpired(row, now, { orderIds })).map((row) => lower(row.email)));
+        return store.getAllLeads().filter((row) => unconfirmed.has(lower(row.email)) || leadExpired(row, now, { live: live.has(lower(row.email)) }));
     };
     const expiredSubmissions = (now) => store.getAllSubmissions().filter((row) => submissionExpired(row, now));
     const expiredCustomers = (now) => {

@@ -204,7 +204,7 @@ try { (function(P){
     }
     for (var i = 0; i < P.forms.length; i++){
       var nodes = document.querySelectorAll('[data-cms-form="' + String(P.forms[i]).replace(/["\\\\]/g, '') + '"]');
-      for (var j = 0; j < nodes.length; j++){ if (!nodes[j].querySelector('[data-cms-privacy-line]')) nodes[j].appendChild(line()); }
+      for (var j = 0; j < nodes.length; j++){ if (!nodes[j].querySelector('[data-cms-privacy-line]') && !(nodes[j].nextElementSibling && nodes[j].nextElementSibling.hasAttribute('data-cms-privacy-line'))){ var pl = line(); if (nodes[j].parentNode) nodes[j].parentNode.insertBefore(pl, nodes[j].nextSibling); else nodes[j].appendChild(pl); } }
     }
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', place); else place();
