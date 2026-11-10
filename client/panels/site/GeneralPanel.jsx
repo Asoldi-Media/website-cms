@@ -1,6 +1,7 @@
 /** Pages and bound forms from the Step 3 seed, plus the inbox. List signups stay under Email. */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ExternalLink, FileText, Inbox, Mail, MailOpen, Trash2 } from 'lucide-react';
+import { t } from '../../i18n/index.js';
 const API = '/api/cms';
 const KIND_LABEL = {
     home: 'Home',
@@ -124,7 +125,7 @@ export function GeneralPanel({ authHeaders, loading, setLoading, siteName = '', 
           <h1 className="text-xl font-semibold text-[#1a1c1e]">{view === 'forms' ? 'Forms' : 'Pages'}</h1>
           <p className="text-gray-400 text-sm mt-1">
             {siteName || site?.site?.name || 'This site'} — pages and the forms wired to this CMS.
-            {site?.generatedAt ? ` Structure from Website Creator, ${new Date(site.generatedAt).toLocaleDateString()}.` : ''}
+            {site?.generatedAt ? ` ${t('copy.pagesStructure', { date: new Date(site.generatedAt).toLocaleDateString('nb-NO') })}` : ''}
           </p>
         </div>
         <div className="flex gap-2">
@@ -174,7 +175,7 @@ export function GeneralPanel({ authHeaders, loading, setLoading, siteName = '', 
               </tbody>
             </table>
             {!pages.length && (<p className="px-4 py-8 text-gray-400 text-center text-sm">
-                No page map yet. It is generated in Website Creator → Step 3 “CMS hookup” and shipped with the next publish.
+                {t('copy.noPageMap')}
               </p>)}
           </div>
         </>)}

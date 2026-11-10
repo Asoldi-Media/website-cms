@@ -14,5 +14,6 @@ export { DataTable, Pagination, FilterChips } from './DataTable.jsx';
 export { KpiTile, Sparkline } from './Kpi.jsx';
 export { Thumbnail } from './Thumbnail.jsx';
 export { Calendar } from './Calendar.jsx';
+export { SupportDisclosure, SupportProvider, useSupport } from './Support.jsx';
 export { notify } from './toast-bus.js';
 export { cx } from './cx.js';

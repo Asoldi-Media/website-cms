@@ -1,8 +1,8 @@
 {
-  "client/panels/analytics/AnalyticsPanel.jsx": 101,
+  "client/panels/analytics/AnalyticsPanel.jsx": 97,
   "client/panels/blog/BlogPanel.jsx": 35,
   "client/panels/marketing/email-editor/EmailVisualEditor.jsx": 1,
-  "client/panels/marketing/EmailMarketingPanel.jsx": 51,
+  "client/panels/marketing/EmailMarketingPanel.jsx": 50,
   "client/panels/orders/OrdersPanel.jsx": 48,
   "client/panels/orders/ShopOrderDrawer.jsx": 51,
   "client/panels/products/product-form.jsx": 18,
@@ -10,8 +10,8 @@
   "client/panels/products/ShopCommerceFields.jsx": 46,
   "client/panels/shared/MediaPanel.jsx": 30,
   "client/panels/shop/ShopMarketingPanels.jsx": 66,
-  "client/panels/site/GeneralPanel.jsx": 44,
+  "client/panels/site/GeneralPanel.jsx": 41,
   "client/panels/site/PagesPanel.jsx": 17,
   "client/panels/site/SiteEditorInspector.jsx": 23,
-  "client/panels/site/SiteEditorPanel.jsx": 12
+  "client/panels/site/SiteEditorPanel.jsx": 11
 }

@@ -1,5 +1,6 @@
 /** Admin blog tab. Author is the signed-in user; posts are draft, scheduled, or published. */
 import { useCallback, useEffect, useState } from 'react';
+import { statusLabel } from '../../i18n/status.js';
 import { MediaPicker } from '../shared/MediaPanel.jsx';
 const API = '/api/cms';
 function publicBody(post) {
@@ -192,7 +193,7 @@ export function BlogPanel({ authHeaders, loading, setLoading, actor }) {
           <tbody>
             {posts.filter((post) => (statusFilter === 'all' || post.status === statusFilter) && (!query.trim() || `${post.title} ${post.slug}`.toLowerCase().includes(query.trim().toLowerCase()))).map((post) => (<tr key={post.id} className="border-b border-[#f1f2f4]">
                 <td className="px-4 py-3 text-white">{post.title}</td>
-                <td className="px-4 py-3 text-gray-400 text-sm">{post.status}</td>
+                <td className="px-4 py-3 text-gray-400 text-sm">{statusLabel('post', post.status)}</td>
                 <td className="px-4 py-3 text-gray-400 text-sm">{post.authorName || '—'}</td>
                 <td className="px-4 py-3 text-gray-400 text-sm">{post.updatedAt ? new Date(post.updatedAt).toLocaleString() : '—'}</td>
                 <td className="px-4 py-3">
