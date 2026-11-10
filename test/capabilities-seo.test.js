@@ -92,7 +92,7 @@ test('checkCmsSeedCompatibility reports redirects only when the seed has them', 
   const twice = checkCmsSeedCompatibility(JSON.parse(JSON.stringify(plain)));
   assert.deepEqual(once, twice);
   assert.equal(once.errors.some((error) => String(error).includes('redirect')), false);
-  const bad = checkCmsSeedCompatibility({ version: 2, seo: { redirects: [{ from: '/old', to: '/new', status: 307 }] } });
+  const bad = checkCmsSeedCompatibility({ version: 2, seo: { version: 1, redirects: [{ from: '/old', to: '/new', status: 307 }] } });
   assert.equal(bad.ok, false);
   assert.equal(bad.errors.includes('seo.redirects[0] status 307 is not 301 or 302'), true);
   const good = checkCmsSeedCompatibility({ version: 2, seo: { redirects: [{ from: '/about-us', to: '/om-oss' }] } });
