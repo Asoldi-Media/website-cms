@@ -12,6 +12,7 @@
 import express from 'express';
 import { join, resolve } from 'path';
 import createCmsRoutes, { mountCmsAdmin } from './routes.js';
+import { mountStorefrontPages } from './shop/storefront.js';
 import { DEFAULT_HUB_URL, readSiteConfig } from './hub-source.js';
 
 export { DEFAULT_HUB_URL, readSiteConfig };
@@ -62,14 +63,16 @@ export function siteSettings({ root = process.cwd(), env = process.env, legacyPr
 export function createSiteApp(settings) {
     const app = express();
     app.use(express.json({ limit: '2mb' }));
-    app.use('/api/cms', createCmsRoutes({
+    const cms = createCmsRoutes({
         hubUrl: settings.hubUrl,
         siteKey: settings.siteKey,
         hubSource: settings.hubSource,
         dataPath: settings.dataPath || undefined,
         siteSeedPath: settings.siteSeedPath,
         publicPath: settings.publicPath,
-    }));
+    });
+    app.use('/api/cms', cms);
+    mountStorefrontPages(app, cms);
     mountCmsAdmin(app, { publicPath: settings.publicPath, siteSeedPath: settings.siteSeedPath });
     app.use(express.static(settings.publicPath, { index: 'index.html' }));
     return app;

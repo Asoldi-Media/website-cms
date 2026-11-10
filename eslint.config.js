@@ -27,6 +27,27 @@ export default [
     },
   },
   {
+    files: [
+      'server/shop/pages.js',
+      'server/shop/fragments.js',
+      'server/shop/storefront.js',
+      'server/shop/account.js',
+      'server/shop/cart.js',
+    ],
+    rules: {
+      'no-restricted-syntax': ['error',
+        {
+          selector: 'Literal[value=/[æøåÆØÅ]|\\b(?:handlekurv(?:en)?|kassen?|bestill\\w*|betal\\w*|levering|frakt|gavekort\\w*|rabatt\\w*|antall|oppdater|fjern|totalt|delsum|takk|ordrenummer|velg|ledige|omtale\\w*|tilbake|abonnement\\w*|avbestill\\w*|skriv|ingen|ikke)\\b/i]',
+          message: 'Storefront text belongs in server/i18n/storefront.nb.json',
+        },
+        {
+          selector: 'TemplateElement[value.raw=/[æøåÆØÅ]|\\b(?:handlekurv(?:en)?|kassen?|bestill\\w*|betal\\w*|levering|frakt|gavekort\\w*|rabatt\\w*|antall|oppdater|fjern|totalt|delsum|takk|ordrenummer|velg|ledige|omtale\\w*|tilbake|abonnement\\w*|avbestill\\w*|skriv|ingen|ikke)\\b/i]',
+          message: 'Storefront text belongs in server/i18n/storefront.nb.json',
+        },
+      ],
+    },
+  },
+  {
     files: ['client/**/*.{js,jsx}'],
     languageOptions: {
       ecmaVersion: 2022,
