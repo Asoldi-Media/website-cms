@@ -60,7 +60,8 @@ function parsePageXml(xml) {
   const out = [];
   const re = /<url\b[^>]*>([\s\S]*?)<\/url>/gi;
   let match;
-  while ((match = re.exec(String(xml || '')))) {
+  const source = String(xml || '').replace(/<!--[sS]*?-->/g, '');
+  while ((match = re.exec(source))) {
     const loc = tagText(match[1], 'loc');
     if (!loc) continue;
     out.push({

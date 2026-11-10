@@ -89,6 +89,18 @@ function samePath(pathname, location) {
   return segmentsOf(pathname).join('/') === segmentsOf(location).join('/');
 }
 
+/** Percent-encode what a header cannot carry (anything outside printable ASCII). */
+function headerSafe(value) {
+  if (!value) return value;
+  return String(value).replace(/[^!-~]/gu, (ch) => {
+    try {
+      return encodeURIComponent(ch);
+    } catch {
+      return '';
+    }
+  });
+}
+
 /**
  * The redirect a request path would get, or null. Pure. Entries `seoRedirectErrors` reports are ignored.
  * The request query is kept unless the target already has one. Never returns a redirect to the same path.
@@ -121,7 +133,7 @@ export function resolveSeoRedirect(seed, { pathname = '/', search = '' } = {}) {
     }
   }
   if (!hit) return null;
-  const location = buildLocation(String(hit.to), params, search);
+  const location = headerSafe(buildLocation(String(hit.to), params, search));
   if (!location || samePath(pathname, location)) return null;
   return { status: hit.status === 302 ? 302 : 301, location };
 }

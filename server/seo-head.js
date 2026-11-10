@@ -452,6 +452,24 @@ function isManaged(el) {
   return false;
 }
 
+/**
+ * A template tag stays when the new head has no value of its own for it: the description family (description,
+ * og:description, twitter:description) when the new description is empty, the image family (og:image,
+ * twitter:image) when there is no image, and twitter:card unless the new head sets one.
+ */
+function keptMeta(head) {
+  const given = new Set((Array.isArray(head.ogTags) ? head.ogTags : []).filter((tag) => tag?.content).map((tag) => String(tag.property || tag.name || '').toLowerCase()));
+  const hasDescription = Boolean(head.description);
+  return (el) => {
+    if (String(el.tag || '').toLowerCase() !== 'meta') return false;
+    const name = String(attr(el, 'name') || attr(el, 'property') || '').toLowerCase();
+    if (['description', 'og:description', 'twitter:description'].includes(name)) return !hasDescription && !given.has(name);
+    if (name === 'og:image' || name === 'twitter:image') return !given.has('og:image') && !given.has(name);
+    if (name === 'twitter:card') return !given.has(name);
+    return false;
+  };
+}
+
 const HEAD_CONTENT = new Set(['title', 'meta', 'link', 'style', 'script', 'base', 'noscript', 'template', 'html', 'head']);
 
 /** Start of the first element that is real body content, when the document has neither head nor body. */
@@ -529,7 +547,8 @@ export function applyHead(html, head) {
   const index = compileHtml(html);
   const headEl = index.find((el) => el.tag === 'head');
   const bodyEl = index.find((el) => el.tag === 'body');
-  const victims = index.findAll((el) => isManaged(el) && inHeadScope(index, el, headEl, bodyEl));
+  const keep = keptMeta(head);
+  const victims = index.findAll((el) => isManaged(el) && !keep(el) && inHeadScope(index, el, headEl, bodyEl));
   const at = insertAt(index);
   const tags = headTags(head);
   const splicer = new Splicer(index);

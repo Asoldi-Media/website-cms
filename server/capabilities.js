@@ -576,6 +576,11 @@ export function seoRedirectErrors(redirects) {
             errors.push(`${at} status ${entry.status} is not 301 or 302`);
         if (typeof entry.from === 'string' && entry.from === entry.to)
             errors.push(`${at} from and to are the same`);
+        if (typeof entry.from === 'string' && typeof entry.to === 'string') {
+            const isBack = (other) => other && other.from === entry.to && other.to === entry.from;
+            if (redirects.some(isBack) && index < redirects.findIndex(isBack))
+                errors.push(`${at} and another redirect send each other round in a loop`);
+        }
         if (typeof entry.from === 'string') {
             if (seen.has(entry.from))
                 errors.push(`${at} from is repeated`);
@@ -693,7 +698,9 @@ export function checkCmsSeedCompatibility(seed, capabilities = cmsCapabilities()
             errors.push(`shop mode "${mode}" is not in this CMS`);
     }
     const seo = seed.seo;
-    if (seo && typeof seo === 'object' && !Array.isArray(seo) && Object.prototype.hasOwnProperty.call(seo, 'redirects'))
+    // Only a seed with an active seo block (seo.version) is held to the redirect rules; a seed without one keeps
+    // whatever redirect list it carries, as before this release.
+    if (seo && typeof seo === 'object' && !Array.isArray(seo) && seo.version != null && Object.prototype.hasOwnProperty.call(seo, 'redirects'))
         errors.push(...seoRedirectErrors(seo.redirects));
     return { ok: errors.length === 0, errors };
 }
