@@ -58,7 +58,7 @@ import { applyFieldMap, consentFlagsToExtra, errorMessageFor, formsRuntimeScript
 import { createHubConfig } from './hub-config.js';
 import { createEventBus } from './events.js';
 import { createScheduler } from './scheduler.js';
-import { featureRegistry } from './features.js';
+import { featureRegistry, shopModeCap } from './features.js';
 import { createFeatureStore, migrateFeatureToggles } from './feature-store.js';
 import { createFeatureBlocks, createFeatureGuard, enforcementMode } from './feature-routes.js';
 import { changedShopSections, createSeedSetupSource, createSettingsSpec, createSiteSettings, registerBuiltInSections, stampOwnerShopEdits } from './settings-spec.js';
@@ -1446,6 +1446,18 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             content: contentCoverage(siteSeed, resolvedPublicPath),
         });
     });
+    // The About page of the settings: versions and the state of the event outbox, no secrets.
+    router.get('/admin/about', adminAuth, (_req, res) => {
+        let outbox = { subscribers: [] };
+        try {
+            const cursors = events.readCursors();
+            outbox = {
+                subscribers: Object.entries(cursors?.subscribers || {}).map(([name, row]) => ({ name, delivered: Number(row?.delivered) || 0, parked: Array.isArray(row?.parked) ? row.parked.length : 0, failing: Boolean(row?.failing) })),
+            };
+        }
+        catch { /* the page shows no subscribers */ }
+        res.json({ packageVersion: PACKAGE_VERSION, packageBuild: PACKAGE_BUILD, contractVersion: cmsCapabilities().contractVersion, outbox });
+    });
     router.get('/capabilities', adminAuth, (_req, res) => {
         res.json(cmsCapabilities());
     });
@@ -1949,6 +1961,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         settingsLock: (fn) => settingsSpec.locked(fn),
         shopMode,
         onModeSaved: () => settingsSpec.stampEdited('shop.mode'),
+        // The highest mode the feature tree allows (features.js shopModeCap): a plan without checkout cannot open the shop.
+        modeCap: () => shopModeCap(featureStore.resolve(hubConfig.current() || configFallback()).resolved),
     });
     mountEmailRoutes(router, { engine: emailEngine, dataPath: resolvedDataPath, adminAuth, ownerAuth: allow(), settingsSpec, clock, emailState, templates: emailTemplates, store, shop, siteOrigin, recovery: emailRecovery, attribution: emailAttribution, testClock: testMode || String(process.env.CMS_EMAIL_TEST_CLOCK || '').trim() === '1' });
     /** The personal-data registry (server/privacy/registry.js): one export and one erase over every store. */

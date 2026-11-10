@@ -155,7 +155,7 @@ export function createDashboard({ dataPath, clock = () => Date.now(), sources = 
             .sort((a, b) => String(b.purchasedAt || '').localeCompare(String(a.purchasedAt || '')))
             .slice(0, RECENT_ORDERS)
             .map((order) => ({ id: order.id, number: order.number, totalMinor: order.totalMinor, currency: order.currency || settings?.currency || 'nok', at: order.purchasedAt || '', paymentStatus: order.paymentStatus || '' }));
-        return { checklist, kpis, todos, recentOrders, dismissed: state.dismissed };
+        return { currency: String(settings?.currency || 'nok').toUpperCase(), checklist, kpis, todos, recentOrders, dismissed: state.dismissed };
     }
 
     /** Hide one checklist item. Returns { ok, dismissed } or { ok: false } for an id that is not an item. */
