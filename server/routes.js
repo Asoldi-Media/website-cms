@@ -12,6 +12,8 @@ import { resolveCmsDataPath } from './data-path.js';
 import { DEFAULT_FEATURES, findPublicProduct, isPublicProduct, normalizeFeatures, publicCategory, publicProduct, queryCatalog, resolveCatalogType, slugifyHandle, validateProductInput, } from './catalog.js';
 import { filterOrders, isReadOnlyOrder, rangeFromPreset, unifiedOrders } from './orders.js';
 import { salesReport } from './shop/reports.js';
+import { createDashboard, lowStockCount } from './dashboard.js';
+import { createGeneralSettings } from './settings-store.js';
 import { createShopMode, modeSells } from './shop-mode.js';
 import { legacyFeaturesOf, specFromSeed } from './setup-source.js';
 import { publicLead } from './leads.js';
@@ -953,6 +955,58 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             return;
         }
         res.json({ lang, saved: true });
+    });
+    // The general settings page and the dashboard (settings-store.js, dashboard.js).
+    const generalSettings = createGeneralSettings({ siteSettings: siteSettingsStore, settingsSpec, clock });
+    router.get('/admin/settings/general', adminAuth, (_req, res) => {
+        res.json(generalSettings.read());
+    });
+    router.put('/admin/settings/general', allow(), (req, res) => {
+        if (!requireOwner(req.actor)) {
+            res.status(403).json({ message: 'Forbidden' });
+            return;
+        }
+        const result = generalSettings.write(req.body?.values, req.body?.rev);
+        res.status(result.status).json(result.body);
+    });
+    const dashboard = createDashboard({
+        dataPath: resolvedDataPath,
+        clock,
+        sources: {
+            shopSettings: () => shop.db.getSettings(),
+            readyProviders: () => shop.readyProviders(),
+            editedAt: () => settingsSpec.readState().editedAt,
+            orders: () => unifiedOrders(store.getAllOrders().filter((o) => !o.test), { settings: shop.db.getSettings() }),
+            allOrders: () => store.getAllOrders(),
+            analytics: () => ({ measurementId: siteSettingsStore.read().integrations?.ga4MeasurementId || store.getAnalytics().measurementId || '' }),
+            pageviews: (from, to) => analyticsEvents.read(from, to),
+            pageviewTotal: () => analyticsEvents.read(clock() - 90 * 86_400_000, clock()).length,
+            reviews: () => siteSettingsStore.read().reviews,
+            social: () => siteSettingsStore.read().social,
+            legal: () => siteSettingsStore.read().legal,
+            posts: () => store.getAllPosts(),
+            passwordPending: () => Boolean(readInitialAdminFile(resolvedDataPath)),
+            todos: () => {
+                const orders = store.getAllOrders().filter((o) => !o.test && o.number);
+                const posts = store.getAllPosts();
+                return {
+                    toShip: orders.filter((o) => ['paid', 'partially_refunded'].includes(o.paymentStatus) && o.fulfillment?.status !== 'fulfilled' && o.status !== 'cancelled').length,
+                    unpaid: orders.filter((o) => o.paymentStatus === 'pending' && o.status !== 'cancelled').length,
+                    unreadMessages: store.querySubmissions({ unread: true }).length,
+                    pendingReviews: shop.db.list('reviews').filter((r) => r.status === 'pending').length,
+                    lowStock: lowStockCount(store.getAllProducts(), shop.db.getSettings()),
+                    scheduledPosts: posts.filter((post) => post.status === 'scheduled').length,
+                };
+            },
+        },
+    });
+    router.get('/admin/dashboard', adminAuth, async (_req, res) => {
+        const config = await hubConfig.get();
+        res.json(await dashboard.build({ effective: (key) => featureStore.isEffective(config, key) }));
+    });
+    router.post('/admin/dashboard/dismiss', adminAuth, (req, res) => {
+        const result = dashboard.dismiss(req.body?.id);
+        res.status(result.ok ? 200 : 400).json(result);
     });
     router.get('/admin/users', adminAuth, (_req, res) => {
         res.json(store.getPublicUsers());
