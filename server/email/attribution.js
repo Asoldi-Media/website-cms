@@ -14,6 +14,7 @@ import { RECOVERY_DEFAULTS } from './recovery.js';
 import { normalizeCustomerEmail } from '../shop/customers.js';
 import { parseCookies, readCart, writeCart } from '../shop/cart.js';
 import { isBuyable } from '../shop/product.js';
+import { setVisitorCookie } from '../consent/cookies.js';
 
 export const ATTR_COOKIE = 'asoldi_em';
 const COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
@@ -113,8 +114,11 @@ export function clickTargetOk(target, origin) {
 export function createAttribution({ dataPath, clock = () => Date.now(), engine, emailState, shop, store, siteOrigin = () => '', log = console } = {}) {
     const warn = (error) => log.warn?.(`[cms] Cart recovery: ${error?.message || error}`);
 
-    /** Set-Cookie for asoldi_em. data: { src, ref, step, at }. */
-    function cookieHeader(data, { secure = false } = {}) {
+    /**
+     * Write asoldi_em through the consent helper (marketing). Nothing is written, and false is
+     * returned, unless the visitor granted marketing. data: { src, ref, step, at }.
+     */
+    function setCookie(res, req, data) {
         const payload = {
             src: clean(data?.src, 40),
             ref: clean(data?.ref, 80),
@@ -122,7 +126,7 @@ export function createAttribution({ dataPath, clock = () => Date.now(), engine, 
             at: clean(data?.at, 40),
         };
         const value = pack(engine.secrets, 'attr', payload);
-        return `${ATTR_COOKIE}=${value}; Path=/; Max-Age=${COOKIE_MAX_AGE}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
+        return setVisitorCookie(res, req, ATTR_COOKIE, value, { category: 'marketing', maxAgeSec: COOKIE_MAX_AGE });
     }
 
     /** The cookie payload, or null when the mac is wrong or it is older than 30 days. */
@@ -230,12 +234,12 @@ export function createAttribution({ dataPath, clock = () => Date.now(), engine, 
             }
         }
         const at = new Date(clock()).toISOString();
-        res.append('Set-Cookie', cookieHeader({
+        setCookie(res, req, {
             src: data.src || '',
             ref: data.ref || '',
             step: Number.isInteger(data.step) ? data.step : null,
             at,
-        }, { secure: origin.startsWith('https:') }));
+        });
         res.redirect(303, data.u);
     }
 
@@ -311,5 +315,5 @@ export function createAttribution({ dataPath, clock = () => Date.now(), engine, 
         };
     }
 
-    return { cookieHeader, readCookie, orderFields, handleClick, report, clickToken: (payload) => clickToken(engine.secrets, payload) };
+    return { setCookie, readCookie, orderFields, handleClick, report, clickToken: (payload) => clickToken(engine.secrets, payload) };
 }
