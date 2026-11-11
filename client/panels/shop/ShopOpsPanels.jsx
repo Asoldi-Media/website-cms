@@ -1,7 +1,10 @@
 /** Shop admin pages: overview, bookings, customers, subscriptions, reviews, abandoned checkouts. */
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useT } from '../../i18n/index.js';
 import { TIME_ZONE } from '../../i18n/fmt.js';
+import { Banner, Button, DataTable, KpiTile, Skeleton, StatusBadge } from '../../ui/index.js';
+import { notify } from '../../ui/toast-bus.js';
+import { engineActive, rowMayContact } from '../shared/email-admin-rules.js';
 import { Badge, Btn, Card, Check, ErrorLine, Field, inputClass, kr, useAction, useLoad, useShopApi, when } from '../shared/shop-ui.jsx';
 import './texts.js';
 
@@ -354,10 +357,8 @@ export function ShopReviewsPanel({ authHeaders, setLoading }) {
   );
 }
 
-/** Abandoned checkouts and whether a reminder was sent. */
-export function ShopAbandonedPanel({ authHeaders }) {
-  const { t } = useT();
-  const api = useShopApi(authHeaders);
+/** The old checkout list, unchanged, for a site whose email engine is off. */
+function CheckoutList({ api, t }) {
   const [status, setStatus] = useState('expired');
   const [rows] = useLoad(api, `/shop/admin/checkouts?status=${status}`, []);
   return (
@@ -384,5 +385,145 @@ export function ShopAbandonedPanel({ authHeaders }) {
         </div>
       ))}
     </Card>
+  );
+}
+
+function pausedLine(t, reason) {
+  const key = `abandoned.paused.${reason || 'other'}`;
+  const text = t(key);
+  return text === key ? t('abandoned.paused.other') : text;
+}
+
+function intentStatusMap(t) {
+  return {
+    open: { label: t('abandoned.statusOpen'), tone: 'info' },
+    abandoned: { label: t('abandoned.statusAbandoned'), tone: 'warning' },
+    in_sequence: { label: t('abandoned.statusSequence'), tone: 'info' },
+    paused: { label: t('abandoned.statusPaused'), tone: 'warning' },
+    done: { label: t('abandoned.statusDone'), tone: 'success' },
+    stopped: { label: t('abandoned.statusStopped'), tone: 'neutral' },
+    exhausted: { label: t('abandoned.statusExhausted'), tone: 'neutral' },
+    recovered: { label: t('abandoned.statusRecovered'), tone: 'success' },
+    converted: { label: t('abandoned.statusConverted'), tone: 'success' },
+  };
+}
+
+function stepsSent(row) {
+  const steps = Array.isArray(row?.steps) ? row.steps : [];
+  const sent = steps.filter((step) => step?.result === 'sent').length;
+  return `${sent} / ${steps.length}`;
+}
+
+function providerLabel(t, provider) {
+  const text = providerText(t, provider);
+  return text && /[a-z]+_[a-z]/.test(text) ? t('shopOps.providerManual') : text;
+}
+
+/** KPI row and intent list while the email engine is on. */
+function AbandonedEngine({ api, status, onLegacy }) {
+  const { t, fmt } = useT();
+  const [report, setReport] = useState(null);
+  const [list, setList] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let live = true;
+    Promise.all([
+      api('GET', '/email/reports'),
+      api('GET', '/email/recovery/intents'),
+    ]).then(([reports, intents]) => {
+      if (!live) return;
+      setReport(reports);
+      setList(intents);
+    }).catch((err) => {
+      if (!live) return;
+      if (/not found/i.test(err?.message || '')) onLegacy();
+      else setError(err?.message || '');
+    });
+    return () => { live = false; };
+  }, [api, onLegacy, t]);
+
+  const recovery = report?.recovery || null;
+  const currency = (list?.items || []).find((row) => row.currency)?.currency || 'nok';
+  const rate = Number(recovery?.recoveryRate) || 0;
+  const copy = async (url) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      notify({ tone: 'success', message: t('abandoned.copied') });
+    }
+    catch {
+      notify({ tone: 'warning', message: t('abandoned.copyFailed') });
+    }
+  };
+  const columns = [
+    { key: 'email', label: t('abandoned.email'), primary: true },
+    { key: 'status', label: t('abandoned.status'), render: (row) => <StatusBadge status={row.status} map={intentStatusMap(t)} /> },
+    { key: 'steps', label: t('abandoned.steps'), render: (row) => stepsSent(row) },
+    { key: 'provider', label: t('abandoned.provider'), render: (row) => providerLabel(t, row.provider) },
+    { key: 'amount', label: t('abandoned.amount'), render: (row) => fmt.money(row.totalMinor || 0, row.currency || currency) },
+    { key: 'when', label: t('abandoned.when'), render: (row) => fmt.dateTime(row.abandonedAt || row.createdAt) || '–' },
+    {
+      key: 'action',
+      label: t('abandoned.actions'),
+      render: (row) => (rowMayContact(row) && row.recoverUrl ? (
+        <Button size="sm" className="max-w-full text-left" style={{ whiteSpace: 'normal', height: 'auto' }} onClick={() => copy(row.recoverUrl)}>{t('abandoned.copyLink')}</Button>
+      ) : null),
+    },
+  ];
+
+  return (
+    <div className="min-w-0 space-y-4 text-fg">
+      {status?.mode === 'paused' ? <Banner tone="warning" title={t('abandoned.pausedTitle')}>{pausedLine(t, status.reason)}</Banner> : null}
+      {error ? <Banner tone="danger">{error}</Banner> : null}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <a href="#/marketing/automations" className="text-sm font-medium text-accent-text underline underline-offset-2">{t('abandoned.settingsLink')}</a>
+      </div>
+      {!recovery ? <Skeleton lines={3} /> : (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
+          <div data-kpi="abandoned" data-value={String(recovery.abandoned)} className="min-w-0"><KpiTile label={t('abandoned.kpiAbandoned')} value={fmt.number(recovery.abandoned)} /></div>
+          <div data-kpi="contactable" data-value={String(recovery.emailable)} className="min-w-0"><KpiTile label={t('abandoned.kpiContactable')} value={fmt.number(recovery.emailable)} /></div>
+          <div data-kpi="contacted" data-value={String(recovery.contacted)} className="min-w-0"><KpiTile label={t('abandoned.kpiContacted')} value={fmt.number(recovery.contacted)} /></div>
+          <div data-kpi="recovered" data-value={String(recovery.recovered)} className="min-w-0"><KpiTile label={t('abandoned.kpiRecovered')} value={fmt.number(recovery.recovered)} /></div>
+          <div data-kpi="revenue" data-value={String(recovery.recoveredRevenueMinor)} className="min-w-0"><KpiTile label={t('abandoned.kpiRevenue')} value={fmt.money(recovery.recoveredRevenueMinor, currency)} /></div>
+          <div data-kpi="rate" data-value={String(recovery.recoveryRate)} className="min-w-0"><KpiTile label={t('abandoned.kpiRate')} value={`${fmt.number(rate * 100, { maximumFractionDigits: 1 })} %`} /></div>
+        </div>
+      )}
+      {!list ? <Skeleton lines={4} /> : (
+        <DataTable
+          label={t('abandoned.list')}
+          columns={columns}
+          rows={list.items || []}
+          empty={<p className="px-4 py-8 text-center text-sm text-muted">{t('abandoned.empty')}</p>}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Abandoned checkouts. With the engine off this is the old list plus a banner and no actions. */
+export function ShopAbandonedPanel({ authHeaders }) {
+  const { t } = useT();
+  const api = useShopApi(authHeaders);
+  const [engineMode, setEngineMode] = useState('pending');
+  const [engineStatus, setEngineStatus] = useState(null);
+  const showLegacy = useCallback(() => setEngineMode('legacy'), []);
+  useEffect(() => {
+    let live = true;
+    api('GET', '/email/status').then((emailStatus) => {
+      if (!live) return;
+      setEngineStatus(emailStatus);
+      setEngineMode(engineActive(emailStatus?.mode) ? 'live' : 'legacy');
+    }).catch(() => {
+      if (live) setEngineMode('legacy');
+    });
+    return () => { live = false; };
+  }, [api]);
+  if (engineMode === 'live') {
+    return <AbandonedEngine api={api} status={engineStatus} onLegacy={showLegacy} />;
+  }
+  return (
+    <>
+      {engineMode === 'legacy' ? <div className="mb-3"><Banner tone="warning" title={t('abandoned.legacyTitle')}>{t('abandoned.legacyText')}</Banner></div> : null}
+      <CheckoutList api={api} t={t} />
+    </>
   );
 }
