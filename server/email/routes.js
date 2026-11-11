@@ -24,6 +24,10 @@
  *   GET  /email/confirm?token=            public: the double opt-in page (changes nothing)
  *   POST /email/confirm { token }         public: confirm the double opt-in
  *   POST /email/signups/resume            owner: let the double opt-in mail go again after a signup surge
+ * Automations and the privacy notice (server/email/automations.js, privacy.js; 404 disabled while the engine is off):
+ *   GET  /email/automations/:key          owner: welcome | winback | reviewRequest -> { key, settings, counts }
+ *   PUT  /email/automations/:key          owner: change that automation's settings (only its own fields)
+ *   GET  /email/privacy-notice?lang=nb|en public: the privacy notice snippet for the privacy page
  * Cart recovery and attribution (server/email/recovery.js, attribution.js; 404 disabled while the engine is off):
  *   GET  /email/recovery/intents?status=&page=   staff: the cart-recovery intents, the address only while contactable
  *   GET  /email/reports?from=&to=                staff: recovery figures from intents and orders, plus the hub's stats
@@ -35,12 +39,15 @@
  */
 import express from 'express';
 import { formatMoney } from '../shop/money.js';
+import { layout } from '../shop/pages.js';
+import { AUTOMATION_FIELDS, AUTOMATION_KEYS } from './automations.js';
+import { privacyLanguage, privacyNoticeHtml } from './privacy.js';
 import { generateSystemTemplate, SYSTEM_TEMPLATES } from './brand-templates.js';
 import { escapeHtml, renderEmail } from './render.js';
 import { hostnameFromHostHeader, isLoopbackOrPrivateHostname } from '../local-open.js';
 import { requireOwner } from '../ranks.js';
 import { EMAIL_SIGNATURE_HEADER } from './key.js';
-import { EMAIL_SPEC_PARTS, normalizeEmailSettings, readEmailSettings, writeEmailSettings } from './settings.js';
+import { EMAIL_SPEC_PARTS, normalizeEmailSettings, normalizeGoogleReviewUrl, readEmailSettings, writeEmailSettings } from './settings.js';
 import { recoveryStepsValid } from './recovery.js';
 
 /** Parts of the settings the owner may change here (evidence and toggles come from elsewhere). */
@@ -90,7 +97,7 @@ function parsedBody(req) {
  * Mount the routes. deps: engine (server/email/index.js), dataPath, adminAuth (staff), ownerAuth
  * (any signed-in rank; the route checks the owner), settingsSpec, clock.
  */
-export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAuth, settingsSpec, clock = () => Date.now(), testClock = false, emailState = null, templates = null, store = null, shop = null, siteOrigin = () => '', recovery = null, attribution = null }) {
+export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAuth, settingsSpec, clock = () => Date.now(), testClock = false, emailState = null, templates = null, store = null, shop = null, siteOrigin = () => '', recovery = null, attribution = null, automations = null, featureCheck = async () => ({ effective: true }) }) {
     const rawText = express.text({ type: () => true, limit: SIGNED_BODY_LIMIT });
 
     function signedByHub(req, res, next) {
@@ -326,22 +333,31 @@ export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAut
             res.status(answer.status || 502).json(answer.body || { ok: false });
         });
 
-        const confirmPage = (title, text, form = '') => `<!doctype html><html lang="nb"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(title)}</title></head><body style="font-family:system-ui,Arial,sans-serif;max-width:480px;margin:48px auto;padding:0 16px;"><h1 style="font-size:1.4rem;">${escapeHtml(title)}</h1><p>${escapeHtml(text)}</p>${form}</body></html>`;
+        /** The confirmation pages in the shop's own storefront look (its name and accent colour); noindex. */
+        async function confirmPage(title, text, form = '') {
+            let siteName = '';
+            try {
+                siteName = String((await shop?.getSiteName?.()) || '');
+            }
+            catch { /* the shop's default name */ }
+            const accent = String(shop?.db?.getSettings?.()?.checkout?.accentColor || '') || undefined;
+            return layout({ title, siteName, accent, body: `<div class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(text)}</p>${form}</div>` });
+        }
 
-        router.get('/email/confirm', (req, res, next) => {
+        router.get('/email/confirm', async (req, res, next) => {
             if (!emailState.active())
                 return next();
             res.set('Cache-Control', 'no-store');
             const token = String(req.query?.token || '').slice(0, 600);
             const read = emailState.readDoiToken(token, clock());
             if (!read.ok) {
-                res.status(400).type('html').send(confirmPage('Lenken virker ikke', read.code === 'expired' ? 'Lenken er for gammel. Meld deg på igjen.' : 'Lenken er ugyldig. Meld deg på igjen.'));
+                res.status(400).type('html').send(await confirmPage('Lenken virker ikke', read.code === 'expired' ? 'Lenken er for gammel. Meld deg på igjen.' : 'Lenken er ugyldig. Meld deg på igjen.'));
                 return;
             }
-            res.type('html').send(confirmPage('Bekreft påmeldingen', 'Trykk på knappen for å bekrefte at du vil motta e-post.', `<form method="post" action="/api/cms/email/confirm"><input type="hidden" name="token" value="${escapeHtml(token)}"><button type="submit" style="padding:12px 20px;font-size:1rem;">Bekreft påmeldingen</button></form>`));
+            res.type('html').send(await confirmPage('Bekreft påmeldingen', 'Trykk på knappen for å bekrefte at du vil motta e-post.', `<form method="post" action="/api/cms/email/confirm"><input type="hidden" name="token" value="${escapeHtml(token)}"><button class="btn block" type="submit">Bekreft påmeldingen</button></form>`));
         });
 
-        router.post('/email/confirm', express.urlencoded({ extended: false, limit: '4kb' }), (req, res, next) => {
+        router.post('/email/confirm', express.urlencoded({ extended: false, limit: '4kb' }), async (req, res, next) => {
             if (!emailState.active())
                 return next();
             res.set('Cache-Control', 'no-store');
@@ -352,7 +368,7 @@ export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAut
                 res.status(result.ok ? 200 : 400).json(result.ok ? { ok: true, already: result.already === true } : { ok: false, code: result.code });
                 return;
             }
-            res.status(result.ok ? 200 : 400).type('html').send(result.ok ? confirmPage('Takk, du er påmeldt', 'Påmeldingen er bekreftet.') : confirmPage('Lenken virker ikke', 'Lenken er ugyldig eller for gammel. Meld deg på igjen.'));
+            res.status(result.ok ? 200 : 400).type('html').send(result.ok ? await confirmPage('Takk, du er påmeldt', 'Påmeldingen er bekreftet.') : await confirmPage('Lenken virker ikke', 'Lenken er ugyldig eller for gammel. Meld deg på igjen.'));
         });
 
         router.post('/email/signups/resume', ownerAuth, owner, (_req, res) => {
@@ -361,6 +377,107 @@ export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAut
                 return;
             }
             res.json(emailState.resumeDoi());
+        });
+
+        router.get('/email/privacy-notice', async (req, res) => {
+            if (!emailState.active()) {
+                res.status(404).json({ message: 'Not found', code: 'disabled' });
+                return;
+            }
+            const ctx = await emailState.renderContext();
+            const lang = privacyLanguage(req.query?.lang, ctx.emailSettings.language);
+            const feature = async (key) => {
+                try {
+                    return (await featureCheck(key))?.effective !== false;
+                }
+                catch {
+                    return false;
+                }
+            };
+            const checkout = ctx.shopSettings?.checkout || {};
+            const parts = {
+                newsletter: await emailState.newsletterEffective(),
+                cartReminders: Boolean(checkout.reminderConsent) && ctx.emailSettings.recovery?.enabled !== false,
+                reviewRequests: ctx.emailSettings.reviewRequest?.enabled !== false && (await feature('email.automations.reviewRequest')),
+            };
+            res.set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' });
+            res.send(privacyNoticeHtml({ lang, identity: ctx.identity, siteName: ctx.name, privacyUrl: emailState.privacyUrl(), parts }));
+        });
+    }
+
+    if (emailState && automations)
+        mountAutomationRoutes();
+
+    function mountAutomationRoutes() {
+        function find(req, res) {
+            res.set('Cache-Control', 'no-store');
+            if (!emailState.active()) {
+                res.status(404).json({ message: 'Not found', code: 'disabled' });
+                return '';
+            }
+            const key = String(req.params.key || '');
+            if (!AUTOMATION_KEYS.includes(key)) {
+                res.status(404).json({ message: 'Unknown automation', code: 'unknown_automation' });
+                return '';
+            }
+            return key;
+        }
+
+        /** The first field of a PUT body that has the wrong type, or ''. */
+        function badField(key, body) {
+            for (const [field, value] of Object.entries(body)) {
+                if (field === 'enabled' && typeof value !== 'boolean')
+                    return field;
+                if (['afterDays', 'maxPerDay', 'repeatAfterDays'].includes(field) && !Number.isInteger(value))
+                    return field;
+                if (field === 'discount' && value !== null && !isPlainObject(value))
+                    return field;
+                if (field === 'googleReviewUrl' && typeof value !== 'string')
+                    return field;
+            }
+            return '';
+        }
+
+        router.get('/email/automations/:key', ownerAuth, owner, (req, res) => {
+            const key = find(req, res);
+            if (key)
+                res.json(automations.view(key));
+        });
+
+        router.put('/email/automations/:key', ownerAuth, owner, (req, res) => {
+            const key = find(req, res);
+            if (!key)
+                return;
+            const body = isPlainObject(req.body) ? req.body : {};
+            const unknown = Object.keys(body).filter((field) => !AUTOMATION_FIELDS[key].includes(field));
+            if (unknown.length) {
+                res.status(400).json({ message: `Unknown fields: ${unknown.join(', ')}`, code: 'unknown_fields', fields: unknown });
+                return;
+            }
+            const bad = badField(key, body);
+            if (bad) {
+                res.status(400).json({ message: `Wrong value for ${bad}`, code: 'bad_value', field: bad });
+                return;
+            }
+            if (key === 'reviewRequest' && body.googleReviewUrl && !normalizeGoogleReviewUrl(body.googleReviewUrl)) {
+                res.status(400).json({ message: 'Lim inn lenken fra Google (search.google.com/local/writereview eller g.page/r/...).', code: 'bad_google_review_url' });
+                return;
+            }
+            const changed = settingsSpec.locked(() => {
+                const current = readEmailSettings(dataPath);
+                const part = { ...current[key], ...body };
+                if (key === 'reviewRequest' && body.googleReviewUrl === '')
+                    delete part.googleReviewUrl;
+                const next = normalizeEmailSettings({ ...current, [key]: part });
+                if (JSON.stringify(next[key]) === JSON.stringify(current[key]))
+                    return false;
+                next.meta = { rev: current.meta.rev + 1, specRev: current.meta.specRev };
+                writeEmailSettings(dataPath, next);
+                settingsSpec.stampEdited(`email.${key}`);
+                return true;
+            });
+            automations.ensureDaily?.();
+            res.json({ ...automations.view(key), changed });
         });
     }
 

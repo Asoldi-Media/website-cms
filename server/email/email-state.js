@@ -29,7 +29,10 @@ import { SIGNUP_DEFAULTS, readEmailSettings } from './settings.js';
 
 export const ELIGIBILITY = Object.freeze(['eligible', 'pending_doi', 'unverified', 'suppressed', 'none']);
 export const STATE_MIGRATION_VERSION = 2;
-export const DOI_TOKEN_MS = 30 * 24 * 60 * 60_000;
+/** The double opt-in link works for 7 days. */
+export const DOI_TOKEN_MS = 7 * 24 * 60 * 60_000;
+/** A contact that never confirmed is kept 30 days after its last confirmation mail (the customers retention rule). */
+export const UNCONFIRMED_KEEP_MS = 30 * 24 * 60 * 60_000;
 export const FORM_TS_MAX_MS = 24 * 60 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const ACTIVE_MODES = new Set(['engine', 'local', 'paused']);
@@ -589,7 +592,7 @@ export function createEmailState({ dataPath, clock = () => Date.now(), customers
             if (eligibility(row) !== 'pending_doi')
                 continue;
             const last = Date.parse(doi.sentAt || row.createdAt || '');
-            if (Number.isFinite(last) && now - last > DOI_TOKEN_MS)
+            if (Number.isFinite(last) && now - last > UNCONFIRMED_KEEP_MS)
                 count += 1;
         }
         return count;

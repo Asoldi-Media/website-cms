@@ -205,7 +205,8 @@ timestamps and ids are dropped; every time is the server's.
 after the confirmation). Turning `consent.doubleOptIn` off waives the confirmation only for a bound form with a consent box; `POST /leads` and an e-mail-only form always confirm. If the hub answers a confirmation mail with `409 duplicate` (it already holds that step), the step moves on, so a later attempt after the cooldown is not refused again. A sole trader without an org number is named by the personal name in the footer (`{{senderPersonalName}}`). Both make the contact `pending_doi` and send the `double-opt-in` mail with a link to
 `GET /api/cms/email/confirm?token=…` (a page with a button, which changes nothing, so mail scanners cannot confirm) and
 `POST /api/cms/email/confirm` (the confirmation). The token is signed with a key derived from the site's email secret and
-valid for 30 days. A site without the `email.newsletter` feature keeps a newsletter form post as an inbox message and
+valid for 7 days (the page is in the shop's storefront look). The welcome, review requests and win-back that follow are in
+[email-automations.md](email-automations.md). A site without the `email.newsletter` feature keeps a newsletter form post as an inbox message and
 an owner notice, never as a list lead.
 
 **Limits** (`signup` in the settings, defaults in brackets): one confirmation mail per address per `cooldownDays` (7), at

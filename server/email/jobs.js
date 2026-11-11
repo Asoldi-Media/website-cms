@@ -19,7 +19,8 @@
  *    429 keeps the step with retryAt; 401, 403, 404 disabled, 503 and an unreachable hub pause the
  *    row and retry on the next tick (never terminal on their own); other refusals fail the step.
  *  - a renderer's feature that is not effective pauses the row (feature_off) without closing it.
- * At most MAX_STEPS_PER_TICK steps go out per tick.
+ * At most MAX_STEPS_PER_TICK steps go out per tick. A renderer may also have sent(intent, step, { at,
+ * messageId }), called after its step was marked sent (a failure there is logged and changes nothing).
  */
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
@@ -30,6 +31,10 @@ import { emailDataDir } from './hub.js';
 export const MAX_STEPS_PER_TICK = 100;
 export const OPEN_STATUSES = Object.freeze(['open', 'abandoned', 'in_sequence', 'paused']);
 const STOP_STATUSES = new Set(['converted', 'recovered', 'stopped', 'exhausted']);
+/** A closed step row that names an address is kept this long after it closed. */
+export const INTENT_CONSENT_KEEP_MS = 90 * 24 * 60 * 60_000;
+/** A closed step row with only a hash of an address is kept this long. */
+export const INTENT_HASH_KEEP_MS = 30 * 24 * 60 * 60_000;
 const PAUSE_STATUSES = new Set([401, 403, 404, 503, 0]);
 
 function clean(value, max = 300) {
@@ -39,6 +44,24 @@ function clean(value, max = 300) {
 /** {dataPath}/cms/email/intents.json */
 export function emailIntentsPath(dataPath) {
     return join(emailDataDir(dataPath), 'intents.json');
+}
+
+/**
+ * True when a step row is past its keep time. An open row never is. A row with an address goes 90
+ * days after it closed. A row with no address but a hash of one goes 30 days after it closed, or
+ * after it was made when the close time cannot be read.
+ */
+export function intentRetentionExpired(row, now) {
+    if (!row || typeof row !== 'object' || OPEN_STATUSES.includes(row.status))
+        return false;
+    const email = clean(row.email, 320);
+    const closed = Date.parse(row.closedAt || '');
+    if (email)
+        return Number.isFinite(closed) && now - closed > INTENT_CONSENT_KEEP_MS;
+    // A hash-only row keeps for the hash window; a row with neither address nor hash holds no
+    // personal data and goes with the same window.
+    const at = Number.isFinite(closed) ? closed : Date.parse(row.createdAt || '');
+    return Number.isFinite(at) && now - at > INTENT_HASH_KEEP_MS;
 }
 
 /** The stored rows ({ version, items }); a missing or damaged file reads as empty. */
@@ -241,6 +264,14 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
                     }
                 });
                 result.sent += 1;
+                if (typeof renderer.sent === 'function') {
+                    try {
+                        await renderer.sent(intent, step, { at, messageId: clean(answer?.body?.messageId, 80) });
+                    }
+                    catch (error) {
+                        log.warn?.(`[cms] Email ${intent.kind} ${intent.id} was sent, but its follow-up failed: ${error?.message || error}`);
+                    }
+                }
             }
             else if (status === 409 && code === 'suppressed') {
                 noteSuppressed(fresh.email);
@@ -308,11 +339,11 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
         });
     }
 
-    /** Remove rows that closed before `before` (retention) under the fence. Returns the count. */
-    function removeClosedBefore(held, before) {
+    /** Remove the rows intentRetentionExpired names, under the fence. Returns the count. */
+    function removeExpired(held, now) {
         return lease.fenced(held, () => {
             const data = readIntents(dataPath);
-            const kept = data.items.filter((row) => OPEN_STATUSES.includes(row?.status) || !(Date.parse(row?.closedAt || '') < before));
+            const kept = data.items.filter((row) => !intentRetentionExpired(row, now));
             const removed = data.items.length - kept.length;
             if (removed)
                 writeJsonAtomic(file, { ...data, items: kept });
@@ -320,7 +351,7 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
         });
     }
 
-    return { run, eraseEmail, removeClosedBefore, updateIntent, isStale: (error) => error instanceof StaleLeaseError };
+    return { run, eraseEmail, removeExpired, updateIntent, isStale: (error) => error instanceof StaleLeaseError };
 }
 
 export const EMAIL_TICK_EVERY_MS = 5 * 60_000;

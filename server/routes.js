@@ -63,17 +63,21 @@ import { createFeatureStore, migrateFeatureToggles } from './feature-store.js';
 import { createFeatureBlocks, createFeatureGuard, enforcementMode } from './feature-routes.js';
 import { changedShopSections, createSeedSetupSource, createSettingsSpec, createSiteSettings, registerBuiltInSections, stampOwnerShopEdits } from './settings-spec.js';
 import { registerEmailSection } from './email/settings.js';
+import { registerPrivacySection } from './privacy/settings.js';
 import { createContentTypesStore } from './content-types-store.js';
 import { createEmailEngine } from './email/index.js';
 import { createEmailState } from './email/email-state.js';
 import { checkEmail } from './email/render.js';
 import { mountEmailRoutes } from './email/routes.js';
+import { createEmailAutomations } from './email/automations.js';
+import { formsPrivacyConfig } from './email/privacy.js';
 import { createRecovery } from './email/recovery.js';
 import { createAttribution } from './email/attribution.js';
 import { createEmailHooks } from './email/hooks.js';
 import { createPrivacyRegistry } from './privacy/registry.js';
 import { registerBuiltInStores } from './privacy/stores.js';
 import { mountPrivacyRoutes } from './privacy/routes.js';
+import { mountCustomerPrivacyRoutes } from './privacy/customers-admin.js';
 import { createPiiHasher } from './privacy/ip-hash.js';
 import { emitStockChanges } from './shop/stock.js';
 export { resolveCmsDataPath } from './data-path.js';
@@ -467,6 +471,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         promotion: { archive: (promotion) => shop.archiveTestData(promotion), clear: (archived, promotion) => shop.clearArchivedTestData(archived, promotion) },
     });
     registerEmailSection(settingsSpec, { dataPath: resolvedDataPath, featureStore, getConfig: () => hubConfig.current() || configFallback() });
+    registerPrivacySection(settingsSpec, { dataPath: resolvedDataPath });
     const featureBlocks = createFeatureBlocks({ dataPath: resolvedDataPath, clock });
     const featureGuard = createFeatureGuard({
         getConfig: () => hubConfig.get(),
@@ -504,6 +509,22 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         siteName: async () => (await hubConfig.get()).name || siteSeed.name || '',
     });
     shop.setEmailState(emailState);
+    /** Welcome, review requests and win-back (server/email/automations.js); idle while the engine is off. */
+    const emailAutomations = createEmailAutomations({
+        dataPath: resolvedDataPath,
+        clock,
+        engine: emailEngine,
+        emailState,
+        customers: shop.customers,
+        store,
+        shop,
+        events,
+        featureCheck: (key) => featureGuard.check(key, { record: false }),
+        fallbackOrigin: () => {
+            const domain = String(siteSeed?.site?.domain || '').trim().toLowerCase();
+            return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain) ? `https://${domain}` : '';
+        },
+    });
     const emailRecovery = createRecovery({ dataPath: resolvedDataPath, clock, engine: emailEngine, emailState, shop, store, events, getSeed: () => siteSeed });
     const emailAttribution = createAttribution({ dataPath: resolvedDataPath, clock, engine: emailEngine, emailState, shop, store, recovery: emailRecovery, siteOrigin });
     shop.setEmailHooks(createEmailHooks({ emailState, recovery: emailRecovery, attribution: emailAttribution }));
@@ -635,6 +656,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
      * the client admin password the change hook applied (the hub then marks that password as synced, so a
      * cached or saved answer must never claim it).
      */
+    // Filled once the personal-data registry exists (it is created after this function).
+    let privacyHeartbeat = () => null;
     function heartbeatBody(config, req) {
         let email;
         try {
@@ -642,6 +665,13 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         }
         catch {
             email = null;
+        }
+        let privacyRetention = null;
+        try {
+            privacyRetention = privacyHeartbeat();
+        }
+        catch {
+            // A failing retention report never blocks the heartbeat.
         }
         return {
             site_key: siteKey,
@@ -657,6 +687,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             featureBlocksDaily: featureBlocks.daily(),
             ...settingsSpec.report(),
             ...(email ? { email } : {}),
+            ...(privacyRetention ? { privacyRetention } : {}),
         };
     }
     /**
@@ -1445,7 +1476,9 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             success[form.id] = successMessageFor(form, siteSeed.site.language);
         res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
         res.setHeader('Cache-Control', 'public, max-age=300');
-        res.send(formsRuntimeScript({ messages: { success, error: errorMessageFor(siteSeed.site.language) }, timeTrap: emailState.active() }));
+        // The privacy line under bound sign-up forms comes only while the email engine is on (server/email/privacy.js).
+        const privacy = emailState.active() ? formsPrivacyConfig({ forms: siteSeed.forms, language: siteSeed.site.language, privacyUrl: emailState.privacyUrl() }) : null;
+        res.send(formsRuntimeScript({ messages: { success, error: errorMessageFor(siteSeed.site.language) }, timeTrap: emailState.active(), privacy }));
     });
     router.get('/site-hydrator.js', (_req, res) => {
         res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
@@ -1918,21 +1951,31 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         shopMode,
         onModeSaved: () => settingsSpec.stampEdited('shop.mode'),
     });
-    mountEmailRoutes(router, { engine: emailEngine, dataPath: resolvedDataPath, adminAuth, ownerAuth: allow(), settingsSpec, clock, emailState, templates: emailTemplates, store, shop, siteOrigin, recovery: emailRecovery, attribution: emailAttribution, testClock: testMode || String(process.env.CMS_EMAIL_TEST_CLOCK || '').trim() === '1' });
+    mountEmailRoutes(router, { engine: emailEngine, dataPath: resolvedDataPath, adminAuth, ownerAuth: allow(), settingsSpec, clock, emailState, templates: emailTemplates, store, shop, siteOrigin, testClock: testMode || String(process.env.CMS_EMAIL_TEST_CLOCK || '').trim() === '1', recovery: emailRecovery, attribution: emailAttribution, automations: emailAutomations, featureCheck: (key) => featureGuard.check(key, { record: false }) });
     /** The personal-data registry (server/privacy/registry.js): one export and one erase over every store. */
     const privacy = createPrivacyRegistry({ dataPath: resolvedDataPath, clock });
+    privacyHeartbeat = () => privacy.retentionHeartbeat();
     registerBuiltInStores(privacy, { store, shop, events, emailEngine, clock });
+    const supportAudit = (entry) => {
+        try {
+            sso.audit(entry);
+        }
+        catch (error) {
+            console.warn(`[cms] A personal-data action by Asoldi support could not be written to the sign-in audit log (${error?.code || 'error'}).`);
+        }
+    };
     mountPrivacyRoutes(router, {
         registry: privacy,
         ownerAuth: allow(),
-        supportAudit: (entry) => {
-            try {
-                sso.audit(entry);
-            }
-            catch (error) {
-                console.warn(`[cms] A personal-data action by Asoldi support could not be written to the sign-in audit log (${error?.code || 'error'}).`);
-            }
-        },
+        supportAudit,
+        accessLog: privacy.accessLog,
+    });
+    mountCustomerPrivacyRoutes(router, {
+        shop,
+        registry: privacy,
+        adminAuth,
+        ownerAuth: allow(),
+        supportAudit,
     });
     // Timed work (scheduler.js): heartbeat, backup prune, event delivery and compaction, the block log, the seed's
     // settings, local posts.
@@ -1978,6 +2021,6 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     }
     scheduler.start({ bootDelayMs });
     // For tests and diagnostics; not part of the HTTP API.
-    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, shop, privacy, shopMode, storefront, store, siteEdits, dataPath: resolvedDataPath }) });
+    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, emailAutomations, shop, privacy, customerAccess: privacy.accessLog, shopMode, storefront, store, siteEdits, dataPath: resolvedDataPath }) });
     return router;
 }

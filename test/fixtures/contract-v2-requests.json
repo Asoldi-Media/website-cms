@@ -931,6 +931,13 @@
       "note": "Recorded after the fact: shipped in the 2.3 train before this registry existed."
     },
     {
+      "name": "data-cms-privacy-line",
+      "kind": "attribute",
+      "since": "2.3.0",
+      "requester": "email",
+      "implementedBy": "email"
+    },
+    {
       "name": "legal.privacyNotice",
       "kind": "slot",
       "since": "2.3.0",
