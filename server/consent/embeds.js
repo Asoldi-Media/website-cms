@@ -79,7 +79,6 @@ function placeholder({ attrs, src, host, lang, cookiesUrl }) {
         if (EMBED_ATTRS.includes(key) && !(key in copied))
             copied[key] = value;
     const w = size(copied.width);
-    const h = size(copied.height);
     // Sized by aspect ratio, not a fixed height, so a template box that sets the frame's height (a padding
     // ratio wrapper with an absolute child) wins and the placeholder never overflows it at phone width.
     const pw = pixels(copied.width);
