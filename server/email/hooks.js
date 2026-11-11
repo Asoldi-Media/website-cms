@@ -57,7 +57,7 @@ export function createEmailHooks({ emailState, recovery, attribution, log = cons
                 return recovery.restore(req, res, {
                     save,
                     secure: Boolean(secure),
-                    cookieHeader: (data) => attribution.cookieHeader(data, { secure: Boolean(secure) }),
+                    setCookie: (data) => attribution.setCookie(res, req, data),
                 }) === true;
             }
             catch (error) {

@@ -149,6 +149,8 @@ export const ROUTE_FEATURES = Object.freeze({
     'GET /analytics/public': 'analytics',
     'GET /analytics/collect.js': 'core',
     'POST /analytics/collect': 'core',
+    'GET /consent-embeds.js': 'core',
+    'POST /consent/embeds': 'core',
     'GET /analytics/overview': 'analytics',
     // Catalog and products.
     'GET /catalog': 'shop',

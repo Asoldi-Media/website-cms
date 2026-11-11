@@ -9,6 +9,7 @@ import { contentKindFromPath, templateRouteForKind } from './content-pages.js';
 import { fallbackHtmlForKind } from './cms-templates.js';
 import { resolveRoutes } from './routes-map.js';
 import { cmsFromApp, createV2Tracker } from './html-tracker-v2.js';
+import { cookiesPageRoute } from './consent/embeds.js';
 /** HTML file in the public dir for a URL path, or null. */
 export function resolvePublicHtml(publicPath, urlPath) {
     let decoded = String(urlPath || '/').split('?')[0];
@@ -40,10 +41,12 @@ export function isSiteEditorRequest(req) {
     return flag === '1' || flag === 'true';
 }
 /** HTML with the public CMS scripts inserted. */
-export function preparePublicHtml(html, { editor = false, analytics = false } = {}) {
+export function preparePublicHtml(html, { editor = false, analytics = false, siteHost = '', cookiesUrl = '' } = {}) {
     return injectSiteRuntimes(html, {
         editor,
         analytics,
+        siteHost,
+        cookiesUrl,
         injectAnalytics: injectAnalyticsTracker,
     });
 }
@@ -129,6 +132,8 @@ export function mountPublicHtmlTracker(app, publicPath, { siteSeed, siteSeedPath
             const html = preparePublicHtml(raw, {
                 editor,
                 analytics: !editor && isPublicAnalyticsEnabled(),
+                siteHost: req.hostname || '',
+                cookiesUrl: cookiesPageRoute(seed()),
             });
             res.setHeader('Content-Type', 'text/html; charset=utf-8');
             res.send(html);
