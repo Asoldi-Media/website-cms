@@ -83,18 +83,20 @@ export function createDashboard({ dataPath, clock = () => Date.now(), sources = 
         const contentTypes = call('contentTypes', []) || [];
         const seller = settings?.seller || {};
         const wants = (feature) => !feature || effective(feature);
+        // A step the admin has no page for stays out unless the caller supplies its data.
+        const has = (name) => typeof sources[name] === 'function';
         const rows = [
             { id: 'seller', feature: 'shop', href: '#/settings/store', done: Boolean(text(seller.legalName) && text(seller.orgNumber) && text(seller.email)) },
             { id: 'payments', feature: 'shop.payments', href: '#/settings/payments', done: providers.length > 0 },
             { id: 'shipping', feature: 'shop.shipping', href: '#/settings/shipping', done: Boolean(editedAt['shop.shipping']), skip: pickupOnly(settings) },
-            { id: 'legal', feature: 'shop', href: '#/settings/legal', done: legal.mode === 'generated' || (legal.mode === 'external' && Boolean(text(legal.termsUrl) && text(legal.privacyUrl) && text(legal.cookiesUrl))) },
+            { id: 'legal', feature: 'shop', href: '#/settings/legal', skip: !has('legal'), done: legal.mode === 'generated' || (legal.mode === 'external' && Boolean(text(legal.termsUrl) && text(legal.privacyUrl) && text(legal.cookiesUrl))) },
             { id: 'testOrder', feature: 'shop.checkout', href: '#/settings/test', done: (call('allOrders', []) || []).some((order) => order?.test) },
             { id: 'analytics', feature: 'analytics', href: '#/analytics', done: Boolean(text(analytics.measurementId)) || (call('pageviewTotal', 0) || 0) > 0 },
-            { id: 'reviewsGoogle', feature: 'reviews', href: '#/reviews', done: Boolean(text((call('reviews', {}) || {}).googlePlaceId)) },
+            { id: 'reviewsGoogle', feature: 'reviews', href: '#/reviews', skip: !has('reviews'), done: Boolean(text((call('reviews', {}) || {}).googlePlaceId)) },
             { id: 'firstPost', feature: 'blog.posts', href: '#/blog', done: posts.some((post) => post?.status === 'published' && !post?.test && !/^test\b/i.test(text(post?.title))) },
-            { id: 'content', feature: 'content', href: '#/content', done: contentTypes.filter((type) => type.enabled).every((type) => (type.entries || 0) > 0), skip: !contentTypes.some((type) => type.enabled) },
+            { id: 'content', feature: 'content', href: '#/settings/features', done: contentTypes.filter((type) => type.enabled).every((type) => (type.entries || 0) > 0), skip: !contentTypes.some((type) => type.enabled) },
             { id: 'password', feature: null, href: '#/settings/staff', done: !call('passwordPending', false) },
-            { id: 'socialProfiles', feature: null, href: '#/settings/general', done: Object.values(social).some((url) => text(url)) },
+            { id: 'socialProfiles', feature: null, href: '#/settings/general', skip: !has('social'), done: Object.values(social).some((url) => text(url)) },
         ];
         return rows.filter((row) => !row.skip && wants(row.feature)).map(({ id, feature, href, done }) => ({ id, done, href, ...(feature ? { feature } : {}) }));
     }

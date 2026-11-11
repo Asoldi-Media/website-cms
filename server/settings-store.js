@@ -40,6 +40,11 @@ export function normalizeGeneral(raw) {
 export function validateGeneral(input) {
     const values = normalizeGeneral(input);
     const errors = {};
+    for (const field of ['siteName', 'contactEmail', 'phone', 'adminAccent']) {
+        const sent = input?.[field];
+        if (sent !== undefined && sent !== null && typeof sent !== 'string')
+            errors[field] = 'text';
+    }
     if (values.contactEmail && !EMAIL.test(values.contactEmail))
         errors.contactEmail = 'email';
     if (clean(input?.adminAccent, 7) && !values.adminAccent)
@@ -72,7 +77,12 @@ export function createGeneralSettings({ siteSettings, settingsSpec, clock = () =
             if (expectedRev !== undefined && String(expectedRev) !== current.rev)
                 return { status: 409, body: { message: 'The settings changed since you opened the page.', ...current } };
             // A field the page does not send keeps its stored value (a spec may carry fields the page has no input for).
-            const merged = { ...current.values, ...checked.values };
+            const sentFields = new Set(Object.keys(input && typeof input === 'object' ? input : {}));
+            const merged = { ...current.values };
+            for (const field of Object.keys(checked.values)) {
+                if (sentFields.has(field))
+                    merged[field] = checked.values[field];
+            }
             siteSettings.write('general', merged, new Date(clock()).toISOString());
             settingsSpec.stampEdited('general');
             return { status: 200, body: { values: merged, rev: rev(merged) } };

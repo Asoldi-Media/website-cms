@@ -186,5 +186,21 @@
   "genPage.error.email": "Enter a valid e-mail address.",
   "genPage.error.color": "Write the colour as #rrggbb.",
   "genPage.error.accentContrast": "The colour is too light. Pick a darker one.",
-  "featPage.planLock": "Not in your plan"
+  "featPage.planLock": "Not in your plan",
+  "genPage.error.text": "Write plain text.",
+  "featPage.type.faq": "FAQ",
+  "featPage.type.partners": "Partners",
+  "shopStatus.title": "Shop status",
+  "shopStatus.saved": "The shop status is saved.",
+  "shopStatus.failed": "Could not save the shop status. Try again.",
+  "shopStatus.ownerOnly": "Only the owner can change the shop status.",
+  "shopStatus.loadFailed": "Could not load the shop status. Try again shortly.",
+  "shopStatus.readOnly": "Only the owner can change the shop status. You can see what it is now.",
+  "shopStatus.mode.sell": "Open",
+  "shopStatus.mode.closed": "Closed – coming soon",
+  "shopStatus.mode.display": "Display only",
+  "shopStatus.modeHint.sell": "Customers can shop and pay.",
+  "shopStatus.modeHint.closed": "The shop is shown, but nobody can buy right now.",
+  "shopStatus.modeHint.display": "Products are shown without cart and payment.",
+  "shopStatus.notInPlan": "Not part of your plan."
 }

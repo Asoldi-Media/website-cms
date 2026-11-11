@@ -186,5 +186,21 @@
   "genPage.error.email": "Skriv en gyldig e-postadresse.",
   "genPage.error.color": "Skriv fargen som #rrggbb.",
   "genPage.error.accentContrast": "Fargen er for lys. Velg en mørkere farge.",
-  "featPage.planLock": "Ikke med i abonnementet ditt"
+  "featPage.planLock": "Ikke med i abonnementet ditt",
+  "genPage.error.text": "Skriv vanlig tekst.",
+  "featPage.type.faq": "Vanlige spørsmål",
+  "featPage.type.partners": "Partnere",
+  "shopStatus.title": "Butikkstatus",
+  "shopStatus.saved": "Butikkstatusen er lagret.",
+  "shopStatus.failed": "Fikk ikke lagret butikkstatusen. Prøv igjen.",
+  "shopStatus.ownerOnly": "Bare eieren kan endre butikkstatusen.",
+  "shopStatus.loadFailed": "Fikk ikke hentet butikkstatusen. Prøv igjen om litt.",
+  "shopStatus.readOnly": "Bare eieren kan endre butikkstatusen. Du kan se hva den er nå.",
+  "shopStatus.mode.sell": "Åpen",
+  "shopStatus.mode.closed": "Stengt – kommer snart",
+  "shopStatus.mode.display": "Kun visning",
+  "shopStatus.modeHint.sell": "Kundene kan handle og betale.",
+  "shopStatus.modeHint.closed": "Butikken vises, men ingen kan handle akkurat nå.",
+  "shopStatus.modeHint.display": "Produktene vises uten handlekurv og betaling.",
+  "shopStatus.notInPlan": "Er ikke med i abonnementet ditt."
 }

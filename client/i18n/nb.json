@@ -223,5 +223,6 @@
   "ui.nextWeek": "Neste uke",
   "ui.nextDay": "Neste dag",
   "ui.freeSlot": "Ledig {day} {time}{resource}",
-  "ui.noEvents": "Ingen avtaler"
+  "ui.noEvents": "Ingen avtaler",
+  "settings.shopStatus": "Butikkstatus"
 }

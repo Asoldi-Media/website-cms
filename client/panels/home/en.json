@@ -18,7 +18,7 @@
   "homePage.check.password": "Change your password",
   "homePage.check.socialProfiles": "Add social profiles",
   "homePage.numbers": "Web orders",
-  "homePage.numbersHint": "Orders placed in the web shop. The numbers match the sales report.",
+  "homePage.numbersHint": "Shop orders, including the ones you logged yourself. The numbers match the sales report.",
   "homePage.ordersToday": "Web orders today",
   "homePage.orders30d": "Web orders, last 30 days",
   "homePage.revenue30d": "Revenue, last 30 days",

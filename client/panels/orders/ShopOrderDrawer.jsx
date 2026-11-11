@@ -66,7 +66,7 @@ export function ShopOrderDrawer({ order: initial, authHeaders, setLoading, isOwn
             <h2 className="text-xl font-bold text-white">Ordre {order.number || order.id}</h2>
             <p className="text-sm text-gray-400">{when(order.purchasedAt)} · {order.paymentProvider || 'manuell'}</p>
             <div className="flex gap-2 mt-2">
-              <Badge tone={PAY_TONE[order.paymentStatus] || 'gray'}>{PAY_LABEL[order.paymentStatus] || order.paymentStatus || 'ukjent'}</Badge>
+              <Badge tone={PAY_TONE[order.paymentStatus] || 'gray'}>{PAY_LABEL[order.paymentStatus] || statusLabel('payment', order.paymentStatus)}</Badge>
               <Badge tone={order.fulfillment?.status === 'fulfilled' ? 'green' : 'yellow'}>{FULFIL_LABEL[order.fulfillment?.status] || '—'}</Badge>
               <Badge>{statusLabel('order', order.status)}</Badge>
             </div>

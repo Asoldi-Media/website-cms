@@ -83,6 +83,14 @@ node scripts/admin-shell-smoke.mjs --cdp http://<browser container>:9222 --publi
 
 `npm run test:admin` runs the same kind of browser pass on eight synthetic sites (a normal shop, one product, a site with no shop, and the other shapes). Presets, the seed command and the options are in [docs/admin-testing.md](docs/admin-testing.md).
 
+## Home, Generelt, Funksjoner and Butikkstatus
+
+- **Home** (`GET /admin/dashboard`): the checklist of setup steps, the shop numbers (orders and revenue of the last 30 days, counted the way the sales report counts them, so manually logged orders are included) and what needs doing today. A checklist step shows only when the admin has a page for it and its feature is on; `legal`, `socialProfiles` and `reviewsGoogle` appear only if the caller gives their data source. The stored orders are read once per request.
+- **Generelt** (`#/settings/general`, `GET/PUT /admin/settings/general`): site name, contact details, languages and admin accent. A save carries the revision it was loaded with (409 when stale). A field the save does not send keeps its stored value; a value that is not text is refused with 400.
+- **Funksjoner** (`#/settings/features`): the feature tree as a hierarchy plus the content-type switches (`GET/PUT /admin/content-types`, owner only). It does not depend on the shop feature. Content type labels from a spec may be a string or a { nb, en } map; the list returns the Norwegian text.
+- **Butikkstatus** (`#/settings/shop-status`, `GET/PUT /shop/admin/mode`): open, closed for now, or display only. `allowed` lists what the plan offers; the others are shown disabled with the reason.
+- `SupportDisclosure` wraps technical detail for support staff; `npm run test:ui-lint` runs the jargon check over JSX text, placeholders and aria labels and skips text inside it.
+
 ## Dev server presets
 
 `CMS_DEV_HUB_CONFIG=<file.json> node dev-server.mjs` takes the site config (name, legacy feature flags, catalog type, plan) from a JSON file shaped like the hub's `GET /api/hub/site-config` answer, served by a stand-in hub on 127.0.0.1 that answers nothing else (it never confirms a sign-in link or a payment). Without it every module is on, as before. It is refused when `NODE_ENV` is `production`.

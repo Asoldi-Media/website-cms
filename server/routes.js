@@ -1005,10 +1005,12 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.status(result.status).json(result.body);
     });
     // The content types the owner can switch on and off on the Funksjoner page (content-types-store.js).
+    // A spec label is a string or a { nb, en } map; the page gets the Norwegian text (or the first one given).
+    const typeLabel = (label) => (label && typeof label === 'object' ? String(label.nb || label.en || Object.values(label).find((v) => typeof v === 'string') || '') : typeof label === 'string' ? label : '');
     const contentTypeRows = () => {
         const defined = contentTypesStore.types();
         const keys = [...new Set([...BUILT_IN_CONTENT_TYPES, ...Object.keys(defined)])];
-        return keys.map((key) => ({ key, label: String(defined[key]?.label || ''), builtIn: BUILT_IN_CONTENT_TYPES.includes(key), enabled: contentTypesStore.isEnabled(key) }));
+        return keys.map((key) => ({ key, label: typeLabel(defined[key]?.label), builtIn: BUILT_IN_CONTENT_TYPES.includes(key), enabled: contentTypesStore.isEnabled(key) }));
     };
     router.get('/admin/content-types', adminAuth, (_req, res) => {
         res.json({ types: contentTypeRows() });
@@ -1031,6 +1033,12 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         });
         res.json({ types: contentTypeRows() });
     });
+    // One dashboard request asks for the stored orders several times; they are read and parsed once per request.
+    let dashOrdersMemo = null;
+    const dashOrders = () => {
+        dashOrdersMemo ??= store.getAllOrders();
+        return dashOrdersMemo;
+    };
     const dashboard = createDashboard({
         dataPath: resolvedDataPath,
         clock,
@@ -1038,18 +1046,15 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             shopSettings: () => shop.db.getSettings(),
             readyProviders: () => shop.readyProviders(),
             editedAt: () => settingsSpec.readState().editedAt,
-            orders: () => unifiedOrders(store.getAllOrders().filter((o) => !o.test), { settings: shop.db.getSettings() }),
-            allOrders: () => store.getAllOrders(),
+            orders: () => unifiedOrders(dashOrders().filter((o) => !o.test), { settings: shop.db.getSettings() }),
+            allOrders: () => dashOrders(),
             analytics: () => ({ measurementId: siteSettingsStore.read().integrations?.ga4MeasurementId || store.getAnalytics().measurementId || '' }),
             pageviews: (from, to) => analyticsEvents.read(from, to),
             pageviewTotal: () => analyticsEvents.read(clock() - 90 * 86_400_000, clock()).length,
-            reviews: () => siteSettingsStore.read().reviews,
-            social: () => siteSettingsStore.read().social,
-            legal: () => siteSettingsStore.read().legal,
             posts: () => store.getAllPosts(),
             passwordPending: () => Boolean(readInitialAdminFile(resolvedDataPath)),
             todos: () => {
-                const orders = store.getAllOrders().filter((o) => !o.test && o.number);
+                const orders = dashOrders().filter((o) => !o.test && o.number);
                 const posts = store.getAllPosts();
                 return {
                     toShip: orders.filter((o) => ['paid', 'partially_refunded'].includes(o.paymentStatus) && o.fulfillment?.status !== 'fulfilled' && o.status !== 'cancelled').length,
@@ -1063,8 +1068,11 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         },
     });
     router.get('/admin/dashboard', adminAuth, async (_req, res) => {
+        dashOrdersMemo = null;
         const config = await hubConfig.get();
-        res.json(await dashboard.build({ effective: (key) => featureStore.isEffective(config, key) }));
+        const body = await dashboard.build({ effective: (key) => featureStore.isEffective(config, key) });
+        dashOrdersMemo = null;
+        res.json(body);
     });
     router.post('/admin/dashboard/dismiss', adminAuth, (req, res) => {
         const result = dashboard.dismiss(req.body?.id);

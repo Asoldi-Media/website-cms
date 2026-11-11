@@ -124,3 +124,41 @@ test('DB-7 HTTP: the dashboard, dismiss and the general page with a stale rev', 
     assert.equal((await api(base, emp, 'PUT', '/admin/settings/general', { values: { siteName: 'X' } })).status, 403, 'only the owner saves');
   });
 });
+
+test('DB-8 a checklist step the admin has no page for stays out unless its data source is given', async () => {
+  const bare = make({ shopSettings: () => normalizeShopSettings({}), readyProviders: async () => [] });
+  const bareIds = ids(await bare.build({ effective: all }));
+  for (const step of ['legal', 'socialProfiles', 'reviewsGoogle']) assert.ok(!bareIds.includes(step), `${step} has no source`);
+  const full = make({ shopSettings: () => normalizeShopSettings({}), readyProviders: async () => [], legal: () => ({}), social: () => ({}), reviews: () => ({}) });
+  const fullIds = ids(await full.build({ effective: all }));
+  for (const step of ['legal', 'socialProfiles', 'reviewsGoogle']) assert.ok(fullIds.includes(step), `negative control: ${step} shows with its source`);
+  for (const item of (await bare.build({ effective: all })).checklist) assert.notEqual(item.href, '#/content', 'no link to a missing page');
+});
+
+test('DB-9 HTTP: the general page keeps fields a save does not send and refuses non-text values', async () => {
+  await withShop(async ({ base, admin }) => {
+    const first = await api(base, admin, 'GET', '/admin/settings/general');
+    const full = await api(base, admin, 'PUT', '/admin/settings/general', { rev: first.data.rev, values: { siteName: 'Eksempel', contactEmail: 'post@example.test', phone: '+4700000000', languages: ['nb'] } });
+    assert.equal(full.status, 200);
+    const partial = await api(base, admin, 'PUT', '/admin/settings/general', { rev: full.data.rev, values: { siteName: 'Nytt navn' } });
+    assert.equal(partial.status, 200);
+    assert.equal(partial.data.values.siteName, 'Nytt navn');
+    assert.equal(partial.data.values.contactEmail, 'post@example.test', 'an unsent field is kept');
+    assert.equal(partial.data.values.phone, '+4700000000');
+    assert.deepEqual(partial.data.values.languages, ['nb']);
+    const bad = await api(base, admin, 'PUT', '/admin/settings/general', { rev: partial.data.rev, values: { siteName: { a: 1 } } });
+    assert.equal(bad.status, 400);
+    assert.equal((await api(base, admin, 'GET', '/admin/settings/general')).data.values.siteName, 'Nytt navn');
+  });
+});
+
+test('DB-10 HTTP: the orders file is read once for one dashboard request', async () => {
+  await withShop(async ({ base, admin, root }) => {
+    seedOrders(root, [webOrder(1, { purchasedAt: new Date(Date.now() - 3_600_000).toISOString() })]);
+    const a = await api(base, admin, 'GET', '/admin/dashboard');
+    seedOrders(root, [webOrder(1, { purchasedAt: new Date(Date.now() - 3_600_000).toISOString() }), webOrder(2, { purchasedAt: new Date(Date.now() - 3_600_000).toISOString() })]);
+    const b = await api(base, admin, 'GET', '/admin/dashboard');
+    assert.equal(a.data.kpis.webOrders30d, 1);
+    assert.equal(b.data.kpis.webOrders30d, 2, 'a later request sees new orders: nothing is kept between requests');
+  });
+});

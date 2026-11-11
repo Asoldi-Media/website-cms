@@ -13,6 +13,7 @@ import { FeaturesPage } from './FeaturesPage.jsx';
 import { GeneralPage } from './GeneralPage.jsx';
 import { PaymentsPanel } from './PaymentsPanel.jsx';
 import { ShopFilesPanel, ShopSettingsPanel } from './ShopSettingsPanel.jsx';
+import { ShopStatusPage } from './ShopStatusPage.jsx';
 import { StaffPanel } from './StaffPanel.jsx';
 
 /**
@@ -92,4 +93,9 @@ export function GeneralScreen({ ctx, route }) {
 /** #/settings/features: the Funksjoner tree. */
 export function FeaturesScreen({ ctx, route }) {
   return (<SettingsFrame ctx={ctx} route={route}><FeaturesPage ctx={ctx} /></SettingsFrame>);
+}
+
+/** #/settings/shop-status: open, closed for now, or display only. */
+export function ShopStatusScreen({ ctx, route }) {
+  return (<SettingsFrame ctx={ctx} route={route}><ShopStatusPage ctx={ctx} /></SettingsFrame>);
 }

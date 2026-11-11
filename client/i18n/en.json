@@ -223,5 +223,6 @@
   "ui.nextWeek": "Next week",
   "ui.nextDay": "Next day",
   "ui.freeSlot": "Free {day} {time}{resource}",
-  "ui.noEvents": "No appointments"
+  "ui.noEvents": "No appointments",
+  "settings.shopStatus": "Shop status"
 }

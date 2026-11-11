@@ -74,3 +74,21 @@ test('SP-4 the owner switches content types on and off, an employee only reads',
     assert.equal((await api(base, emp, 'PUT', '/admin/content-types', { set: { team: false } })).status, 403);
   });
 });
+
+test('SP-5 a content type label given as a { nb, en } map is listed as text, and built-in types have a dictionary label', async () => {
+  const { readFileSync } = await import('node:fs');
+  await withShop(async ({ base, admin, root }) => {
+    const { writeFileSync, mkdirSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    mkdirSync(join(root, 'cms'), { recursive: true });
+    writeFileSync(join(root, 'cms', 'content-types.json'), JSON.stringify({ v: 1, rev: 1, types: { menuItems: { key: 'menuItems', label: { nb: 'Meny', en: 'Menu' }, enabled: true } }, ownerEnabled: {} }));
+    const rows = (await api(base, admin, 'GET', '/admin/content-types')).data.types;
+    assert.equal(rows.find((row) => row.key === 'menuItems').label, 'Meny');
+    assert.ok(rows.every((row) => typeof row.label === 'string'));
+    const nb = JSON.parse(readFileSync(new URL('../client/panels/settings/nb.json', import.meta.url), 'utf8'));
+    const en = JSON.parse(readFileSync(new URL('../client/panels/settings/en.json', import.meta.url), 'utf8'));
+    for (const row of rows.filter((r) => r.builtIn)) {
+      assert.ok(nb[`featPage.type.${row.key}`] && en[`featPage.type.${row.key}`], `${row.key} has a label in both languages`);
+    }
+  });
+});
