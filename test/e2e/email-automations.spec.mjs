@@ -19,7 +19,7 @@ import { loadPreset, seedPreset } from '../../scripts/cms-seed-preset.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const WIDTHS = [1440, 390];
-const ADMIN_PASSWORD = 'automations-check-1';
+const ADMIN_PASSWORD = `check-${Date.now().toString(36)}-${process.pid}`;
 const EXPECTED = {
   abandoned: 4,
   emailable: 3,
