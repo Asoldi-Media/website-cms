@@ -73,7 +73,7 @@ test('the deep links of the admin resolve, with query strings kept for the panel
     ['/home', 'home'], ['/orders', 'orders'], ['/orders/123', 'orders.item'], ['/orders/abandoned', 'orders.abandoned'],
     ['/products', 'products'], ['/products/new', 'products.new'], ['/products/p1', 'products.item'],
     ['/customers/c1', 'customers.item'], ['/bookings', 'bookings'], ['/blog', 'blog'], ['/blog/42', 'blog.item'], ['/reviews', 'reviews'],
-    ['/marketing/email', 'marketing.email'], ['/marketing/email/templates', 'marketing.email.templates'], ['/marketing/email/templates/t1', 'marketing.email.templates'],
+    ['/marketing/email', 'marketing.email'], ['/marketing/automations', 'marketing.automations'], ['/marketing/email/templates', 'marketing.email.templates'], ['/marketing/email/templates/t1', 'marketing.email.templates'],
     ['/site', 'site'], ['/site/pages', 'site.pages'], ['/settings/payments', 'settings.payments'], ['/settings/staff', 'settings.staff'],
   ]) {
     const result = resolvePath(path, ctx);
@@ -132,8 +132,14 @@ test('both email routes use one screen, so switching between lists and templates
   assert.equal(email.screen, templates.screen);
   assert.equal(email.view, 'lists');
   assert.equal(templates.view, 'templates');
+  const automations = ROUTES.find((r) => r.id === 'marketing.automations');
+  assert.equal(automations.screen, 'AutomationsScreen');
+  assert.equal(automations.load, email.load);
+  assert.equal(automations.feature, 'email.automations', 'gated on the automations feature, not the newsletter');
   const source = readFileSync(new URL('../client/panels/marketing/screens.jsx', import.meta.url), 'utf8');
-  assert.deepEqual([...source.matchAll(/^export function (\w+Screen)\b/gm)].map((m) => m[1]), ['EmailScreen'], 'one email screen');
+  assert.match(source, /export function EmailScreen\b/);
+  assert.match(source, /export function AutomationsScreen\b/);
+  assert.equal(email.screen, templates.screen);
 });
 
 test('"Ikke aktivert" links to Funksjoner only for a module the site switched off and a user who may open it', () => {

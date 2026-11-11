@@ -38,7 +38,7 @@ export function effectiveFromLegacy(flags = {}, modules = {}) {
     for (const [module, list] of Object.entries(SHOP_MODULE_KEYS)) if (modules?.[module]) add(...list);
   }
   if (f.blog) add('blog', 'blog.posts');
-  if (f.emailMarketing) add('email', 'email.newsletter', 'email.campaigns');
+  if (f.emailMarketing) add('email', 'email.newsletter', 'email.campaigns', 'email.automations');
   if (f.analytics) add('analytics');
   return keys;
 }

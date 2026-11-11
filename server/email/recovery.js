@@ -1052,6 +1052,20 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
         return OPEN_STATUSES.includes(row.status);
     }
 
+    /**
+     * The recover link for the latest sent step, or '' when none has been sent.
+     * The token is the same HMAC the mail uses, so a copy opens the cart the mail would.
+     */
+    function recoverLink(row) {
+        const sent = (row.steps || []).filter((step) => step?.result === 'sent' && Number.isInteger(step?.i));
+        const step = sent.length ? sent[sent.length - 1] : null;
+        if (!step) return '';
+        const token = createHmac('sha256', engine.secrets.deriveKey('recover')).update(`${row.id}.${step.i}`).digest('base64url');
+        const path = `/api/cms/cart/recover?token=${encodeURIComponent(token)}`;
+        const origin = String(shop.origin?.() || '').replace(/\/+$/, '');
+        return /^https?:\/\//i.test(origin) ? `${origin}${path}` : path;
+    }
+
     /** GET /email/recovery/intents. The address is shown only while the row may be contacted. */
     function list({ status = '', page = 1 } = {}) {
         let rows = ofKind(readIntents(dataPath));
@@ -1067,6 +1081,7 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
             const contactable = mayContact(row, address);
             return {
                 id: row.id,
+                recoverUrl: contactable ? recoverLink(row) : '',
                 status: row.status || '',
                 pausedReason: row.pausedReason || '',
                 closeReason: row.closeReason || '',

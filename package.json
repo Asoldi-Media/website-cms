@@ -26,6 +26,7 @@
     "test:ui-gallery": "node scripts/ui-gallery-smoke.mjs --dist admin-dist",
     "test:ui-lint": "node scripts/i18n-check.mjs && node scripts/jargon-check.mjs",
     "test:admin-shell": "node scripts/admin-shell-smoke.mjs",
+    "test:e2e:email-automations": "node test/e2e/email-automations.spec.mjs",
     "test:admin": "node scripts/admin-smoke.mjs",
     "test:consent": "node scripts/consent-baseline-smoke.mjs"
   },

@@ -6,9 +6,16 @@
  */
 import { navigate } from '../../app/router.js';
 import { LegacyPanel, legacyProps } from '../shared/LegacyPanel.jsx';
+import { AutomationsPanel } from './AutomationsPanel.jsx';
 import { EmailMarketingPanel } from './EmailMarketingPanel.jsx';
+import './texts.js';
 
 const PATHS = { lists: '/marketing/email', templates: '/marketing/email/templates' };
+
+/** #/marketing/automations */
+export function AutomationsScreen({ ctx, title }) {
+  return <AutomationsPanel title={title} isOwner={ctx.isOwner} />;
+}
 
 /** #/marketing/email, #/marketing/email/templates and #/marketing/email/templates/* */
 export function EmailScreen({ ctx, title, route }) {

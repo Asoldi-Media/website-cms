@@ -101,3 +101,23 @@ one use, one use per address, valid `validDays`, combines with nothing). A retry
 The new settings fields (`winback.maxPerDay`, `winback.repeatAfterDays`, `winback.discount`,
 `reviewRequest.googleReviewUrl`) are stored only once set, so a site that never uses them keeps the
 same settings file and the same answers.
+
+## Admin screens
+
+`#/marketing/automations` (Automatiseringer) is the owner's screen for the three automations and the
+abandoned-cart sequence. Each card has an on/off switch (held when its feature is off or not in the
+plan), a link to the template editor (`#/marketing/email/templates`) and, while the engine is on, a
+test send (`POST /api/cms/email/test-send`). The sequence is one to three steps. A delay is entered
+as minutes, hours or days and stored as `delayMinutes` (30 minutes to 30 days). The screen refuses a
+step that does not wait longer than the one before it, which is the same rule as `PUT
+/api/cms/email/settings` (`400` `invalid_steps`). Saving writes `recovery.enabled` and
+`recovery.steps`. Staff can open the page and are told that only the owner can change it.
+
+`#/orders/abandoned` (Forlatte kasser) reads `GET /api/cms/email/status`. While the engine is on
+(`engine`, `local` or `paused`) it shows the recovery figures from `GET /api/cms/email/reports`
+(abandoned, contactable, contacted, recovered, recovered amount, rate) and the carts from `GET
+/api/cms/email/recovery/intents`. A paused engine shows why. A cart whose address may still be mailed
+can copy its recovery link (`recoverUrl` on that row, for the latest sent step). A masked address has
+no contact action. While the engine is off (`legacy` or `unknown`) the page keeps the old checkout
+list, shows that the engine is off, and offers no new actions. The sequence itself is edited from
+Automatiseringer.
