@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { automationLock, delayMinutesFrom, delayParts, engineActive, rowMayContact, stepProblem, stepsPayload } from '../client/panels/shared/email-admin-rules.js';
+import { discountPayload, automationLock, delayMinutesFrom, delayParts, engineActive, rowMayContact, stepProblem, stepsPayload } from '../client/panels/shared/email-admin-rules.js';
 
 test('a delay is stored as whole minutes and shown in the largest fitting unit', () => {
   assert.equal(delayMinutesFrom(1, 'hours'), 60);
@@ -62,4 +62,18 @@ test('the cart screens stay on the old list unless the engine is on', () => {
   assert.equal(engineActive('legacy'), false);
   assert.equal(engineActive('unknown'), false);
   assert.equal(engineActive(''), false);
+});
+
+test('a decimal delay that is a whole number of minutes is accepted', () => {
+  assert.equal(delayMinutesFrom('2,2', 'days'), 3168);
+  assert.equal(delayMinutesFrom('1.1', 'hours'), 66);
+  assert.equal(delayMinutesFrom('2.2', 'days'), 3168);
+  assert.equal(delayMinutesFrom('0.0001', 'days'), null);
+});
+
+test('a percent discount is kept between 1 and 100', () => {
+  assert.equal(discountPayload({ type: 'percent', value: 150, validDays: 7 }).value, 100);
+  assert.equal(discountPayload({ type: 'percent', value: '', validDays: 7 }).value, 1);
+  assert.equal(discountPayload({ type: 'percent', value: 15, validDays: 7 }).value, 15);
+  assert.equal(discountPayload({ type: 'free_shipping', value: 5 }).value, 0);
 });

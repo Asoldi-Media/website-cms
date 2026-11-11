@@ -103,7 +103,7 @@ function writeIntents(dataPath) {
     email,
     name: '',
     consent: { ticked: true, at, source: 'checkout-checkbox', textHash: '' },
-    origin: 'https://example.com',
+    origin: 'checkout',
     provider: 'stripe',
     status,
     pausedReason: '',
@@ -330,6 +330,15 @@ try {
       const fullOla = await page.getByText('ola@example.com').count();
       if (copies === 1 && full > 0 && fullOla > 0 && maskedNora > 0 && maskedHidden > 0) ok(`@${width}: one recovery link, masked rows have none`);
       else fail(`@${width}: copy buttons ${copies}, kari ${full}, ola ${fullOla}, nora ${maskedNora}, hidden ${maskedHidden}`);
+      try {
+        await page.getByRole('button', { name: 'Kopier gjenopprettingslenke' }).first().click();
+        const copied = await page.evaluate(() => navigator.clipboard.readText());
+        if (/^https?:\/\/[^/]+\/api\/cms\/cart\/recover\?token=/.test(copied)) ok(`@${width}: copied recovery link is absolute`);
+        else fail(`@${width}: copied recovery link is not absolute: ${copied}`);
+      }
+      catch (error) {
+        fail(`@${width}: copy link: ${error?.message || error}`);
+      }
       if (await page.getByRole('link', { name: 'Rediger sekvensen' }).count() > 0) ok(`@${width}: link to the sequence settings`);
       else fail(`@${width}: no link to the sequence settings`);
 
@@ -403,6 +412,18 @@ try {
       }
       catch (error) {
         fail(`@${width} engine off: ${error?.message || error}${await failureDetail(page, failed)}`);
+      }
+      try {
+        const before = await authGet(origin, session.token, '/email/settings');
+        await openAdmin(page, origin, '/marketing/automations');
+        await page.getByText('E-postmotoren er av').waitFor({ timeout: 20000 });
+        const mainButtons = await page.locator('main button:visible:enabled, main [role=switch]:visible:enabled').count();
+        const after = await authGet(origin, session.token, '/email/settings');
+        if (mainButtons === 0 && JSON.stringify(before.body) === JSON.stringify(after.body)) ok(`@${width}: engine off shows the banner and no buttons on the automations screen`);
+        else fail(`@${width}: engine off automations buttons=${mainButtons}`);
+      }
+      catch (error) {
+        fail(`@${width} engine off automations: ${error?.message || error}`);
       }
       await context.close();
     }

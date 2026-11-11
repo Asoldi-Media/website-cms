@@ -465,7 +465,7 @@ function AbandonedEngine({ api, status, onLegacy }) {
       key: 'action',
       label: t('abandoned.actions'),
       render: (row) => (rowMayContact(row) && row.recoverUrl ? (
-        <Button size="sm" className="max-w-full text-left" style={{ whiteSpace: 'normal', height: 'auto' }} onClick={() => copy(row.recoverUrl)}>{t('abandoned.copyLink')}</Button>
+        <Button size="sm" className="max-w-full text-left" style={{ whiteSpace: 'normal', height: 'auto' }} onClick={() => copy(row.recoverUrl.startsWith('/') ? `${window.location.origin}${row.recoverUrl}` : row.recoverUrl)}>{t('abandoned.copyLink')}</Button>
       ) : null),
     },
   ];

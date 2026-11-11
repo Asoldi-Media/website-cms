@@ -82,7 +82,7 @@ export const ROUTES = Object.freeze([
   route('/marketing/giftcards', { id: 'marketing.giftcards', group: 'marketing', label: 'nav.giftcards', feature: 'shop.giftcards', tab: 'marketing', nav: true, load: load.shop, screen: 'GiftcardsScreen' }),
   route('/marketing/subscriptions', { id: 'marketing.subscriptions', group: 'marketing', label: 'nav.subscriptions', feature: 'shop.subscriptions', tab: 'marketing', nav: true, load: load.shop, screen: 'SubscriptionsScreen' }),
   route('/marketing/email', { id: 'marketing.email', group: 'marketing', label: 'nav.email', feature: EMAIL, tab: 'marketing', nav: true, load: load.marketing, screen: 'EmailScreen', view: 'lists' }),
-  route('/marketing/automations', { id: 'marketing.automations', group: 'marketing', label: 'nav.automations', feature: EMAIL, tab: 'marketing', nav: true, load: load.marketing, screen: 'AutomationsScreen' }),
+  route('/marketing/automations', { id: 'marketing.automations', group: 'marketing', label: 'nav.automations', feature: 'email.automations', tab: 'marketing', nav: true, load: load.marketing, screen: 'AutomationsScreen' }),
   // The only routes that load the GrapesJS email editor. Both email routes use one screen, so moving
   // between the lists and the templates keeps the panel (and unsaved template work) mounted.
   route('/marketing/email/templates/*', { id: 'marketing.email.templates', group: 'marketing', label: 'nav.email', feature: EMAIL, tab: 'marketing', load: load.marketing, screen: 'EmailScreen', view: 'templates' }),

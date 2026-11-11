@@ -120,7 +120,7 @@ function DiscountFields({ t, step, discount, disabled, onChange }) {
           value={discount.value === '' || discount.value == null ? null : Number(discount.value)}
           disabled={disabled}
           min={0}
-          suffix={type === 'percent' ? '%' : undefined}
+          suffix={type === 'percent' ? '%' : 'kr'}
           onChange={(value) => onChange({ ...discount, value })}
         />
       ) : null}
@@ -286,7 +286,7 @@ export function AutomationsPanel({ title, isOwner = false }) {
 
   return (
     <Page title={title} subtitle={t('automations.intro')}>
-      {isOwner && form ? (
+      {isOwner && active && form ? (
         <SaveBar dirty={dirty} saving={saving} onSave={save} onDiscard={() => { setForm(structuredClone(saved)); setTried(false); setSaveError(''); }} />
       ) : null}
       {!isOwner ? <Banner tone="info" title={t('automations.staffOnly')} /> : null}
@@ -347,7 +347,7 @@ export function AutomationsPanel({ title, isOwner = false }) {
           <Card title={t('automations.recoveryTitle')} actions={header('recovery')}>
             <div className="space-y-4">
               <p className="text-sm text-muted">{t('automations.recoveryHint')}</p>
-              <Toggle label={t('automations.enabled')} checked={form.recovery.enabled} disabled={!isOwner || cardLock('recovery').locked} onChange={(enabled) => patch('recovery', { enabled })} />
+              <Toggle label={t('automations.enabled')} checked={form.recovery.enabled} disabled={!editable('recovery')} onChange={(enabled) => patch('recovery', { enabled })} />
               {form.recovery.steps.map((step, index) => {
                 const n = index + 1;
                 const delayError = showProblem && problem?.index === index ? t(ERROR_KEY[problem.code]) : undefined;
@@ -357,7 +357,7 @@ export function AutomationsPanel({ title, isOwner = false }) {
                       <NumberInput
                         label={t('automations.delay', { step: n })}
                         value={step.amount == null ? null : Number(step.amount)}
-                        disabled={!isOwner || cardLock('recovery').locked}
+                        disabled={!editable('recovery')}
                         min={0}
                         error={delayError}
                         onChange={(amount) => patch('recovery', { steps: form.recovery.steps.map((item, at) => (at === index ? { ...item, amount } : item)) })}
@@ -365,7 +365,7 @@ export function AutomationsPanel({ title, isOwner = false }) {
                       <Select
                         label={t('automations.unit', { step: n })}
                         value={step.unit}
-                        disabled={!isOwner || cardLock('recovery').locked}
+                        disabled={!editable('recovery')}
                         onChange={(unit) => patch('recovery', { steps: form.recovery.steps.map((item, at) => (at === index ? { ...item, unit } : item)) })}
                         options={[
                           { value: 'minutes', label: t('automations.unitMinutes') },
@@ -376,7 +376,7 @@ export function AutomationsPanel({ title, isOwner = false }) {
                       <Select
                         label={t('automations.template', { step: n })}
                         value={step.template}
-                        disabled={!isOwner || cardLock('recovery').locked}
+                        disabled={!editable('recovery')}
                         onChange={(template) => patch('recovery', { steps: form.recovery.steps.map((item, at) => (at === index ? { ...item, template } : item)) })}
                         options={templateOptions(t, templates, step.template)}
                       />
@@ -385,18 +385,18 @@ export function AutomationsPanel({ title, isOwner = false }) {
                       t={t}
                       step={n}
                       discount={step.discount}
-                      disabled={!isOwner || cardLock('recovery').locked}
+                      disabled={!editable('recovery')}
                       onChange={(discount) => patch('recovery', { steps: form.recovery.steps.map((item, at) => (at === index ? { ...item, discount } : item)) })}
                     />
-                    {form.recovery.steps.length > 1 ? (
-                      <Button size="sm" variant="plain" disabled={!isOwner || cardLock('recovery').locked} onClick={() => patch('recovery', { steps: form.recovery.steps.filter((_, at) => at !== index) })}>{t('automations.removeStep', { step: n })}</Button>
+                    {editable('recovery') && form.recovery.steps.length > 1 ? (
+                      <Button size="sm" variant="plain" disabled={!editable('recovery')} onClick={() => patch('recovery', { steps: form.recovery.steps.filter((_, at) => at !== index) })}>{t('automations.removeStep', { step: n })}</Button>
                     ) : null}
                   </div>
                 );
               })}
               {showProblem && problem?.index == null ? <p role="alert" className="text-sm text-danger-text">{t(ERROR_KEY[problem.code])}</p> : null}
-              {form.recovery.steps.length < 3 ? (
-                <Button size="sm" disabled={!isOwner || cardLock('recovery').locked} onClick={() => patch('recovery', { steps: addStep(form.recovery.steps) })}>{t('automations.addStep')}</Button>
+              {editable('recovery') && form.recovery.steps.length < 3 ? (
+                <Button size="sm" disabled={!editable('recovery')} onClick={() => patch('recovery', { steps: addStep(form.recovery.steps) })}>{t('automations.addStep')}</Button>
               ) : null}
             </div>
           </Card>

@@ -1062,7 +1062,7 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
         if (!step) return '';
         const token = createHmac('sha256', engine.secrets.deriveKey('recover')).update(`${row.id}.${step.i}`).digest('base64url');
         const path = `/api/cms/cart/recover?token=${encodeURIComponent(token)}`;
-        const origin = String(row.origin || '').replace(/\/$/, '');
+        const origin = String(shop.origin?.() || '').replace(/\/+$/, '');
         return /^https?:\/\//i.test(origin) ? `${origin}${path}` : path;
     }
 

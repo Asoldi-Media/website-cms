@@ -125,7 +125,7 @@
   "abandoned.kpiRevenue": "Recovered kr",
   "abandoned.kpiRate": "Rate",
   "abandoned.list": "Carts",
-  "abandoned.empty": "No abandoned carts in this period.",
+  "abandoned.empty": "No abandoned carts.",
   "abandoned.email": "Email",
   "abandoned.status": "Status",
   "abandoned.steps": "Steps sent",

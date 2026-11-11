@@ -37,8 +37,10 @@ export function delayMinutesFrom(amount, unit) {
   if (!text) return null;
   const raw = Number(text);
   if (!Number.isFinite(raw)) return null;
-  const minutes = raw * factor;
-  if (!Number.isInteger(minutes)) return null;
+  const product = raw * factor;
+  // 2,2 days is 3168 minutes; a float product can land a hair off a whole number.
+  const minutes = Math.round(product);
+  if (Math.abs(product - minutes) > 1e-9) return null;
   return minutes;
 }
 
@@ -92,7 +94,7 @@ export function discountPayload(discount) {
   const valid = Number(discount.validDays);
   return {
     type,
-    value: Math.max(0, Number(discount.value) || 0),
+    value: type === 'percent' ? Math.min(100, Math.max(1, Math.round(Number(discount.value) || 0))) : type === 'amount' ? Math.max(1, Number(discount.value) || 0) : 0,
     validDays: Number.isInteger(valid) && valid >= 1 ? Math.min(30, valid) : 7,
   };
 }

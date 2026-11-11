@@ -135,7 +135,7 @@ test('both email routes use one screen, so switching between lists and templates
   const automations = ROUTES.find((r) => r.id === 'marketing.automations');
   assert.equal(automations.screen, 'AutomationsScreen');
   assert.equal(automations.load, email.load);
-  assert.deepEqual(automations.feature, email.feature);
+  assert.equal(automations.feature, 'email.automations', 'gated on the automations feature, not the newsletter');
   const source = readFileSync(new URL('../client/panels/marketing/screens.jsx', import.meta.url), 'utf8');
   assert.match(source, /export function EmailScreen\b/);
   assert.match(source, /export function AutomationsScreen\b/);
