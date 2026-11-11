@@ -78,6 +78,50 @@ function normalizeDiscount(raw) {
     return out;
 }
 
+/**
+ * A Google review link the owner may put in review requests: https on search.google.com with the path
+ * /local/writereview, or on g.page with a path under /r/. Anything else gives ''.
+ */
+export function normalizeGoogleReviewUrl(value) {
+    const raw = text(value, 500);
+    if (!raw)
+        return '';
+    let url;
+    try {
+        url = new URL(raw);
+    }
+    catch {
+        return '';
+    }
+    if (url.protocol !== 'https:' || url.username || url.password || url.port)
+        return '';
+    const host = url.hostname.toLowerCase();
+    const ok = (host === 'search.google.com' && url.pathname === '/local/writereview') || (host === 'g.page' && /^\/r\/[^/]+/.test(url.pathname));
+    return ok ? url.href : '';
+}
+
+function own(object, key) {
+    return isPlainObject(object) && Object.prototype.hasOwnProperty.call(object, key) && object[key] !== undefined;
+}
+
+/** The optional win-back fields, present only when set (a site that never set them keeps the same file). */
+function optionalWinbackFields(src) {
+    const out = {};
+    if (own(src, 'maxPerDay') && src.maxPerDay !== null)
+        out.maxPerDay = int(src.maxPerDay, 20, 1, 500);
+    if (own(src, 'repeatAfterDays') && src.repeatAfterDays !== null)
+        out.repeatAfterDays = int(src.repeatAfterDays, 180, 30, 730);
+    if (own(src, 'discount'))
+        out.discount = normalizeDiscount(src.discount);
+    return out;
+}
+
+/** The optional review request field, present only when it holds a valid link. */
+function optionalReviewFields(src) {
+    const url = own(src, 'googleReviewUrl') ? normalizeGoogleReviewUrl(src.googleReviewUrl) : '';
+    return url ? { googleReviewUrl: url } : {};
+}
+
 /** Recovery steps: 1 to 3, delays 30 minutes to 30 days and strictly increasing. */
 export function normalizeRecoverySteps(raw, fallbackDiscount = null) {
     const steps = [];
@@ -131,8 +175,8 @@ export function normalizeEmailSettings(raw = {}) {
         consent: isPlainObject(src.consent) ? { ...base.consent, ...src.consent } : base.consent,
         recovery: { ...base.recovery, enabled: recovery.enabled !== false, idleMinutes: int(recovery.idleMinutes, 60, 15, 1440), steps: steps.length ? steps : base.recovery.steps },
         welcome: { ...base.welcome, enabled: src.welcome?.enabled === true, discount: normalizeDiscount(src.welcome?.discount) },
-        reviewRequest: { ...base.reviewRequest, enabled: src.reviewRequest?.enabled !== false },
-        winback: { ...base.winback, enabled: src.winback?.enabled === true, afterDays: int(src.winback?.afterDays, 90, 14, 730) },
+        reviewRequest: { ...base.reviewRequest, enabled: src.reviewRequest?.enabled !== false, ...optionalReviewFields(src.reviewRequest) },
+        winback: { ...base.winback, enabled: src.winback?.enabled === true, afterDays: int(src.winback?.afterDays, 90, 14, 730), ...optionalWinbackFields(src.winback) },
         campaigns: { enabled: src.campaigns?.enabled !== false },
         ownerNotifications: {
             checkoutStarted: ['off', 'instant', 'digest'].includes(owner.checkoutStarted) ? owner.checkoutStarted : 'off',

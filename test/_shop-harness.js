@@ -162,11 +162,14 @@ export function hubSignedHeaders(key, url, { method = 'POST', body = '', now = D
  *    real hub); anything else gets 401. While `dropConfirmAnswers` is above 0, a confirm that
  *    committed a key closes the connection instead of answering (the answer is lost) and counts down;
  *  - every other route needs x-email-key = the committed key (else 401) and is recorded;
- *  - send dedupes kind:ref:step like the relay (409 duplicate) and answers `sendStatus` when set.
+ *  - send dedupes kind:ref:step like the relay (409 duplicate) and answers `sendStatus` when set;
+ *  - `quota` (null by default: no limit) set to { s, p1, p2 } caps accepted sends per class like the
+ *    relay's daily quota (double-opt-in and welcome are s; cart-recovery, back-in-stock and test are p1;
+ *    the rest p2) with 429 { code: 'quota', class }; `used` counts the accepted sends per class.
  * The returned state is the fake's memory: keys, sends, calls, suppressions, erased.
  */
 export function mountFakeEmailHub(app) {
-  const email = { requireCredential: false, credential: '', offerKey: true, dailyLimit: 3, requestsToday: 0, seq: 0, pendingKey: '', pendingKeyId: '', key: '', keyId: '', previousKey: '', sends: [], calls: [], suppressions: [], erased: [], sendStatus: null, eraseStatus: null, provisionRequests: 0, confirms: 0, dropConfirmAnswers: 0, seen: new Set() };
+  const email = { requireCredential: false, credential: '', offerKey: true, dailyLimit: 3, requestsToday: 0, seq: 0, pendingKey: '', pendingKeyId: '', key: '', keyId: '', previousKey: '', sends: [], calls: [], suppressions: [], erased: [], sendStatus: null, eraseStatus: null, provisionRequests: 0, confirms: 0, dropConfirmAnswers: 0, seen: new Set(), quota: null, used: { p1: 0, s: 0, p2: 0 } };
   const newKey = () => randomBytes(32).toString('base64url');
   app.post('/api/hub/email/provision-request', (req, res) => {
     email.provisionRequests += 1;
@@ -211,6 +214,11 @@ export function mountFakeEmailHub(app) {
     if (email.sendStatus) return res.status(email.sendStatus.status).json(email.sendStatus.body);
     const dedupe = `${body.kind}:${body.ref || ''}:${body.step ?? ''}`;
     if (body.kind !== 'test' && email.seen.has(dedupe)) return res.status(409).json({ ok: false, code: 'duplicate' });
+    if (email.quota) {
+      const cls = ['double-opt-in', 'welcome'].includes(body.kind) ? 's' : ['cart-recovery', 'back-in-stock', 'test'].includes(body.kind) ? 'p1' : 'p2';
+      if (Number.isFinite(email.quota[cls]) && email.used[cls] >= email.quota[cls]) return res.status(429).json({ ok: false, code: 'quota', class: cls });
+      email.used[cls] += 1;
+    }
     email.seen.add(dedupe);
     return res.json({ ok: true, messageId: `em_${email.sends.length}`, quota: { siteRemaining: { p1: 39, s: 10, p23: 30 }, pool: 'ok' } });
   });

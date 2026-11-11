@@ -130,10 +130,16 @@ export const ROUTE_FEATURES = Object.freeze({
     'GET /email/confirm': 'email',
     'POST /email/confirm': 'email',
     'POST /email/signups/resume': 'email',
+    // Automations and the privacy notice (server/email/automations.js, privacy.js).
+    'GET /email/automations/:key': 'email.automations',
+    'PUT /email/automations/:key': 'email.automations',
+    'GET /email/privacy-notice': 'email',
     // Personal data: an export or an erase must work whatever is switched on.
     'GET /admin/privacy/stores': 'retained',
     'POST /admin/privacy/export': 'retained',
     'POST /admin/privacy/erase': 'retained',
+    'GET /admin/privacy/retention': 'retained',
+    'GET /admin/privacy/access-log': 'retained',
     // Blog.
     'GET /posts': 'blog.posts',
     'GET /posts/:slug': 'blog.posts',
@@ -230,6 +236,9 @@ export const ROUTE_FEATURES = Object.freeze({
     'GET /shop/admin/customers': 'retained',
     'GET /shop/admin/customers/export.csv': 'retained',
     'GET /shop/admin/customers/:id': 'retained',
+    'GET /shop/admin/customers/:id/privacy': 'retained',
+    'POST /shop/admin/customers/:id/export': 'retained',
+    'POST /shop/admin/customers/:id/erase': 'retained',
     'PUT /shop/admin/customers/:id': 'shop',
     'GET /shop/admin/bookings': 'retained',
     'POST /shop/admin/bookings': 'shop.bookings',

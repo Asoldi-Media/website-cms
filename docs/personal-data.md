@@ -9,7 +9,7 @@ for the site's privacy page.
 
 `server/privacy/registry.js` is the one implementation of a person's export and erase. Every store
 that holds personal data registers `{ id, owner, path, fields, retention: { days, action },
-export(email), erase(email), applyRetention?(now) }`; `server/privacy/stores.js` registers the
+export(email), erase(email), retentionCandidates?(now), applyRetention?(now) }`; `server/privacy/stores.js` registers the
 built-in ones, and the email engine's store comes with the engine. A test
 (`test/privacy-erase.test.js`) runs every flow that stores an address, erases it, and then scans
 every JSON and JSON-lines file of the data folder: a new store file that holds an address and is not
@@ -20,6 +20,8 @@ registered fails it.
 | `GET /api/cms/admin/privacy/stores` | | every registered store with its fields and retention |
 | `POST /api/cms/admin/privacy/export` | `{ email, reason? }` | one JSON with a section per store |
 | `POST /api/cms/admin/privacy/erase` | `{ email, confirm, reason? }` | `confirm` must repeat the address; `{ ok, email: <hash>, results, failed }` |
+| `GET /api/cms/admin/privacy/retention` | | `{ mode, report }`: the retention mode and the last report (counts per store) |
+| `GET /api/cms/admin/privacy/access-log` | | the API's reads of customer data, newest first (hashes only) |
 
 - An Asoldi support session must give a `reason` (400 without one); it is written to the
   personal-data audit log and the sign-in audit log.
@@ -41,9 +43,9 @@ registered fails it.
 
 | Store | Personal data | Retention | Erase |
 |---|---|---|---|
-| `leads` (`cms/leads.json`) | e-mail, name, phone, message, consent and terms evidence | two years after the last activity, by the owner | delete the rows |
-| `submissions` (`cms/submissions.json`, form inbox) | form answers | two years, by the owner | delete the rows that mention the address |
-| `customers` (`cms/shop/customers.json`) | e-mail, name, phone, address, order totals, tags, note, marketing consent, the email engine's state | while the orders are kept | delete the row |
+| `leads` (`cms/leads.json`) | e-mail, name, phone, message, consent and terms evidence | two years after the last activity; a live subscriber (an eligible contact) is kept | delete the rows |
+| `submissions` (`cms/submissions.json`, form inbox) | form answers | two years after they came in | delete the rows that mention the address |
+| `customers` (`cms/shop/customers.json`) | e-mail, name, phone, address, order totals, tags, note, marketing consent, the email engine's state | while the orders are kept; a sign-up that never confirmed (no order, no opt-out) 30 days after its last confirmation mail; a contact with no order left, no eligible consent and no opt-out two years after its last change | delete the row |
 | `orders` (`cms/orders.json`) | buyer name, e-mail, phone, address, order lines | the bookkeeping period | keep the row for bookkeeping, remove the address, mark `gdprErasedAt` |
 | `checkouts` (`cms/checkouts.json`) | e-mail, name, cart, reminder consent | finished checkouts 90 days after they started (the daily `privacy.retention` job) | delete the rows |
 | `shop` (`cms/shop/*.json`) | bookings, subscriptions, gift cards, reviews, discount use, sign-in links, sessions, downloads, stock holds, the shop audit log (the withdrawal form's row keeps a salted hash of the client address, never the address) | paid items for bookkeeping | sign-in links, sessions, downloads and holds are deleted; bookings, subscriptions, gift cards and reviews keep what bookkeeping needs without the address, name or phone; discount use counts move to a hashed key; the audit rows lose the address and the client address hash |
@@ -51,13 +53,31 @@ registered fails it.
 | `test-archive` (`cms/private/test-archive-*.json`) | what a promotion to production cleared: the test orders and the bookings, customers, leads and form answers they or staging made | 30 days after it was made (the daily `privacy.retention` job) | the rows that name the address are removed |
 | `events` (`cms/private/state/events.jsonl`) | addresses in checkout, customer, lead and review events | 14 days | the address is blanked at once |
 | `backups` (`cms/backups/*`) | copies of the stores | at most 30 days and 10 sets | reached when the backup expires |
+| `customer-access` (`cms/private/state/customer-access.jsonl`) | hashes of the addresses and the customer ids read through the API, the key id, a salted hash of the client address | 400 days | kept (it holds no address); the export lists the rows of the address's hash |
 
 Not personal data: the visit tracker keeps a daily visitor hash, device class and path; the feature
 block log keeps routes and keys; settings hold the business's own contact details.
 
-The `privacy.retention` job (daily at 04:10 Oslo time) runs each store's own rule. In this version
-only finished checkouts, closed email steps and promotion archives are removed automatically; contacts, leads, the form inbox and other customers stay
-until the owner removes them, because removing a business's records on its behalf needs its decision.
+## Retention
+
+The `privacy.retention` job (daily at 04:10 Oslo time, under the scheduler's lock) asks each store for
+the rows past its keep time (`retentionCandidates(now)`; the rules are in the table above). What it
+does with them depends on the site's setting `privacy.retention.mode` (`cms/privacy-settings.json`,
+set through the `privacy` section of the settings spec):
+
+- `report` (the default, on every site after the update): it counts the candidates per store and
+  removes nothing. The report is saved in `cms/private/state/privacy-retention.json`, shown to the
+  owner (`GET /api/cms/admin/privacy/retention`) and sent in the heartbeat as `privacyRetention:
+  { mode, at, candidates: { store: n }, removed: { store: n }, firstDeletion }` (counts only, never an
+  address).
+- `delete`: before the site's first deletion it makes a backup set (`before-retention`, in
+  `cms/backups`; when the backup fails nothing is removed and the report says `backup_failed`), then
+  each store removes exactly its candidates, and one audit row per store goes to
+  `privacy-audit.jsonl`: `{ action: 'retention', store, removed, emails: [<sha256 tombstones>],
+  backupId }`.
+
+A business's records are removed on its behalf only after it has seen its report: a site is switched
+to `delete` on its own, through the settings spec.
 
 ## The customer record
 
@@ -77,6 +97,21 @@ until the owner removes them, because removing a business's records on its behal
   page with them), `GET …/customers/:id`, `PUT …/customers/:id { tags, note }`, and for the owner
   `GET …/customers/export.csv?filter=&sep=semicolon` (every matching customer; UTF-8 with a byte
   order mark; a cell that starts like a formula is quoted).
+- A customer's personal data (`server/privacy/customers-admin.js`):
+  `GET …/customers/:id/privacy` (staff) gives the consent summary read from the email state
+  (eligibility, the marketing consent, the evidence without hashes, the confirmation, the opt-out,
+  the cart reminder choice and the automations sent); `POST …/customers/:id/export` and
+  `POST …/customers/:id/erase { confirm }` (owner; Asoldi support must give a `reason`) run the
+  registry's export and erase for that customer's address.
+
+## The API access log
+
+Every read of customer rows through the API (the coming `/api/cms/v1/customers` with an API key)
+goes through `createCustomersApiReader` (`server/privacy/access-log.js`), which writes one row per
+call to `cms/private/state/customer-access.jsonl`: `{ at, via, actor, keyId, count, customerIds,
+emailHashes, ipHash }`, also for a call that found nothing. The addresses are kept only as SHA-256
+tombstones and the client address as a salted hash. Rows are kept 400 days; the owner reads them with
+`GET /api/cms/admin/privacy/access-log`.
 
 ## Salted hashes
 

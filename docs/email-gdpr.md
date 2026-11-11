@@ -6,11 +6,12 @@ through its hub. The registry of stores, retention and the export and erase rout
 [personal-data.md](personal-data.md).
 
 **What is built today.** The engine core sends owner test mail and holds the opt-out record; the
-purchase documents and owner notices of the shop are sent as before. The kinds below (reminders,
-sign-ups, review requests, win-back, campaigns) are added by later versions, each with the safeguards
-listed for it. Everything marked *(planned: …)* is the rule that version must build; it is not
-active until that version is released, and a site's privacy text must not describe it as active
-before then.
+purchase documents and owner notices of the shop are sent as before. Sign-ups with the confirmation
+mail, the welcome, review requests and win-back are built ([email-automations.md](email-automations.md)),
+each only while the engine and its own switch are on. The other kinds below (reminders, campaigns) are
+added by later versions, each with the safeguards listed for it. Everything marked *(planned: …)* is
+the rule that version must build; it is not active until that version is released, and a site's
+privacy text must not describe it as active before then.
 
 ## Lawful basis per kind of mail
 
@@ -64,14 +65,31 @@ For each processing that does not rest on consent or the contract:
 - Safeguards: the hub and the site keep only scope, source and time; the hub never uses the provider's
   account-wide block for one shop's opt-out.
 
-**Review requests and win-back mail under the existing-customer exception** *(planned: the version
-that adds review requests and win-back mail, with the owner's switch for the exception, off by
-default; until then no such mail is sent)*.
+**Review requests and win-back mail under the existing-customer exception** (only when the owner
+sets `consent.mode = "softOptIn"`; off by default, and then these mails need an eligible consent).
 - Purpose: ask a customer about similar products they bought.
 - Necessity: limited to customers of a paid order who were told at checkout and did not object.
 - Balancing: the customer chose to buy and was offered a simple way to say no at checkout and in
   every mail.
-- Safeguards: never newsletters or campaigns; at most one such mail per order, with frequency limits.
+- Safeguards: never newsletters, campaigns or the welcome; one review request per order, one win-back
+  per customer in `repeatAfterDays` (default 180) and at most `maxPerDay` a day; every send stops on an
+  opt-out. The Google review button never depends on a rating (no review gating).
+
+## Information at collection (Art. 13)
+
+- **The line under the form.** While the engine is on, the forms runtime adds one short line under
+  every bound sign-up form (a list form with the newsletter purpose or a marketing box): "Vi bruker
+  e-postadressen din bare til å sende deg e-posten du ber om, og du kan melde deg av når som helst.
+  Les mer i personvernerklæringen." with a link to the site's privacy page (a `legal` page of the
+  seed). A template that has an empty `legal.privacyNotice` slot gets the line there instead, once; a
+  slot the template filled itself is left alone. Contact forms get no line. The checkout's consent
+  block carries its own privacy line.
+- **The privacy notice.** `GET /api/cms/email/privacy-notice?lang=nb|en` (public, only while the
+  engine is on) is an HTML snippet for the privacy page: the seller from the shop's seller block (legal
+  name, organisation number, contact address), what the newsletter, cart reminders and review requests
+  use the address for (only the ones the site has), every subprocessor of the table below and the
+  person's rights, with a link to the full privacy page. `server/email/privacy.js` lists the
+  subprocessors (`PROCESSORS`); a test keeps it equal to the table below.
 
 **Test sends.**
 - Purpose: let the owner check a template.
@@ -85,7 +103,7 @@ default; until then no such mail is sent)*.
 | step rows with consent (reminders and the like) | 90 days after they close (the daily retention job) |
 | finished checkouts | 90 days after they started (the daily retention job) |
 | rows without consent | a hash only once the cart is left; deleted after 30 days |
-| unconfirmed sign-ups | the confirmation link works for 30 days; the contact stays until the owner removes it (the retention job removes no contacts in this version) |
+| unconfirmed sign-ups | the confirmation link works for 7 days; the contact and its newsletter lead are removed 30 days after the last confirmation mail (in delete mode; report mode only counts them) |
 | the opt-out record | while the site exists (as a hash after an erase) |
 | the hub's message log | *(planned: the hub's daily log pruning)* 400 days, as evidence of what was sent on what basis |
 
@@ -94,7 +112,8 @@ default; until then no such mail is sent)*.
 The binding list of subprocessors is the hub's generated annex to the data processing agreement,
 **version dpa-1** (asoldi-website `docs/databehandleravtale-appendix.md`, made from
 `lib/legal/hosts-register.json`). A change to the list makes a new version there. For the email
-engine the relevant ones are:
+engine the relevant ones are (the privacy notice names each of them, from `PROCESSORS` in
+`server/email/privacy.js`; change both together):
 
 | Subprocessor | Role in the mail |
 |---|---|

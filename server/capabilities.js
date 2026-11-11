@@ -218,6 +218,7 @@ export const CMS_ATTRIBUTES = Object.freeze({
     'data-cms-ssr': Object.freeze({ note: 'set by the server on <html> when it filled the page' }),
     'data-cms-product-id': Object.freeze({ note: 'product id on a product block, read by the visual editor' }),
     'data-cms-injected': Object.freeze({ note: 'wrapper the creator adds around content it inserted; the runtime ignores it' }),
+    'data-cms-privacy-line': Object.freeze({ note: 'privacy line the forms runtime adds to a bound newsletter form, or a slot that holds it' }),
 });
 /** Keys of `cms.site.json` `routes` (and of `funnel`). A key is added only together with its renderer. */
 export const ROUTE_KEYS = Object.freeze([
@@ -360,7 +361,7 @@ export const CONTRACT_HISTORY = Object.freeze([
                     ...CART_SLOTS,
                     ...PAGE_SLOTS,
                 ]),
-                attributes: ATTRIBUTES_2_3,
+                attributes: ATTRIBUTES_2_3.filter((name) => name !== 'data-cms-privacy-line'),
                 commands: CMS_COMMANDS,
                 regions: CMS_REGIONS,
                 whenValues: CMS_WHEN_VALUES,
@@ -372,7 +373,7 @@ export const CONTRACT_HISTORY = Object.freeze([
             commerce: Object.freeze({ slots: Object.freeze(['listing.item.category']) }),
             storefront: Object.freeze({ publicEndpoints: ids(STOREFRONT_ENDPOINTS_2_3) }),
             platform: Object.freeze({ publicEndpoints: ids(PLATFORM_ENDPOINTS_2_3), adminEndpoints: ids(ADMIN_CONTENT_ENDPOINTS_2_3) }),
-            email: Object.freeze({ schemaKeys: Object.freeze(['termsAccept']), slots: LEGAL_SLOTS, publicEndpoints: ids(EMAIL_ENDPOINTS_2_3) }),
+            email: Object.freeze({ schemaKeys: Object.freeze(['termsAccept']), slots: LEGAL_SLOTS, attributes: Object.freeze(['data-cms-privacy-line']), publicEndpoints: ids(EMAIL_ENDPOINTS_2_3) }),
             seo: Object.freeze({ seoFeelers: SEO_FEELERS, publicEndpoints: ids(SEO_ENDPOINTS_2_3) }),
         }),
     }),

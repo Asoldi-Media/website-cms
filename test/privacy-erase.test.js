@@ -284,10 +284,10 @@ test('an apostrophe in the local part is an address: export, erase and the reaso
   });
 });
 
-test('the registry lists every store with its retention; old finished checkouts are removed by the retention job', async () => {
+test('the registry lists every store with its retention; old finished checkouts are counted in report mode and removed in delete mode', async () => {
   await withSeededShop(async ({ base, admin, root, cms }) => {
     const stores = (await api(base, admin, 'GET', '/admin/privacy/stores')).data.stores;
-    assert.deepEqual(stores.map((s) => s.id).sort(), ['backups', 'checkouts', 'customers', 'email', 'events', 'leads', 'orders', 'shop', 'submissions', 'test-archive']);
+    assert.deepEqual(stores.map((s) => s.id).sort(), ['backups', 'checkouts', 'customer-access', 'customers', 'email', 'events', 'leads', 'orders', 'shop', 'submissions', 'test-archive']);
     assert.ok(stores.every((s) => s.retention && s.retention.action));
     assert.equal(JSON.stringify(stores).match(/\bWS\d/), null, 'plain owner names');
     const old = new Date(Date.now() - 91 * 86_400_000).toISOString();
@@ -295,8 +295,12 @@ test('the registry lists every store with its retention; old finished checkouts 
       { ref: 'old', status: 'paid', createdAt: old, email: 'a@example.no' },
       { ref: 'new', status: 'paid', createdAt: new Date().toISOString(), email: 'b@example.no' },
     ]));
-    const result = await cms.privacy.applyRetention(Date.now());
-    assert.deepEqual(result.checkouts, { action: 'delete', removed: 1 });
+    const report = await cms.privacy.applyRetention(Date.now());
+    assert.equal(report.mode, 'report');
+    assert.deepEqual(report.stores.checkouts, { action: 'delete', candidates: 1, removed: 0 });
+    assert.deepEqual(JSON.parse(readFileSync(path.join(root, 'cms', 'checkouts.json'), 'utf8')).map((c) => c.ref), ['old', 'new'], 'report mode removes nothing');
+    const result = await cms.privacy.applyRetention(Date.now(), { mode: 'delete' });
+    assert.deepEqual(result.stores.checkouts, { action: 'delete', candidates: 1, removed: 1 });
     assert.deepEqual(JSON.parse(readFileSync(path.join(root, 'cms', 'checkouts.json'), 'utf8')).map((c) => c.ref), ['new']);
   });
 });
