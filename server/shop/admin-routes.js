@@ -43,7 +43,7 @@ const PRIVATE_EXT = new Set(['.pdf', '.zip', '.epub', '.mp3', '.wav', '.mp4', '.
  * `onSettingsSaved(before, after, patch, req)` is told after each shop settings save; `settingsLock(fn)`
  * runs the save and that call together (the settings spec lock, so no spec lands in between).
  */
-export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privateDir, onSettingsSaved = null, settingsLock = (fn) => fn(), shopMode = null, onModeSaved = null }) {
+export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privateDir, onSettingsSaved = null, settingsLock = (fn) => fn(), shopMode = null, onModeSaved = null, modeCap = null }) {
   const { store, db, giftcards } = shop;
   const bus = shop.events || { emit: () => null };
   const actor = (req) => req.actor?.username || req.actor?.name || 'admin';
@@ -446,10 +446,15 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
   });
 
   // The shop mode (shop-mode.js). The owner's change is stamped, so a later settings spec reports a conflict instead of overwriting it.
+  // `allowed` are the modes the plan offers the owner on the settings page: with checkout all three, without it only the display catalog (the page offers them; a saved value is never refused here).
+  const allowedModes = () => {
+    const cap = typeof modeCap === 'function' ? modeCap() : 'sell';
+    return cap === 'sell' ? ['sell', 'closed', 'display'] : cap === 'display' ? ['display'] : [];
+  };
   router.get('/shop/admin/mode', adminAuth, (_req, res) => {
-    if (!shopMode) return res.json({ mode: 'sell', source: 'default', modes: SHOP_MODE_VALUES });
+    if (!shopMode) return res.json({ mode: 'sell', source: 'default', modes: SHOP_MODE_VALUES, allowed: allowedModes() });
     const resolved = shopMode.resolve();
-    res.json({ ...resolved, canSell: resolved.mode === 'sell', modes: SHOP_MODE_VALUES });
+    res.json({ ...resolved, canSell: resolved.mode === 'sell', modes: SHOP_MODE_VALUES, allowed: allowedModes() });
   });
   router.put('/shop/admin/mode', ownerAuth, (req, res) => {
     if (!shopMode) return res.status(404).json({ message: 'Fant ikke.' });
@@ -460,7 +465,7 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
       onModeSaved?.();
     });
     db.audit({ action: 'shop-mode', by: actor(req), mode });
-    res.json({ ...shopMode.resolve(), canSell: mode === 'sell', modes: SHOP_MODE_VALUES });
+    res.json({ ...shopMode.resolve(), canSell: mode === 'sell', modes: SHOP_MODE_VALUES, allowed: allowedModes() });
   });
   router.get('/shop/admin/audit', ownerAuth, (_req, res) => res.json(db.list('audit').slice(-200).reverse()));
 }

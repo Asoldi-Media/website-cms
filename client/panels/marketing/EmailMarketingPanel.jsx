@@ -1,5 +1,7 @@
 /** Admin email tab: templates, lists, and which website forms feed each list. */
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { t } from '../../i18n/index.js';
+import { SupportDisclosure } from '../../ui/Support.jsx';
 // GrapesJS is large: it loads only when the templates view opens.
 const EmailVisualEditor = lazy(() => import('./email-editor/EmailVisualEditor.jsx').then((m) => ({ default: m.EmailVisualEditor })));
 const API = '/api/cms';
@@ -230,11 +232,13 @@ export function EmailMarketingPanel({ authHeaders, loading, setLoading, view: ro
         </div>)}
 
       {view === 'lists' && (<>
-      <p className="text-gray-400 text-sm mb-6">
+      <p className="text-gray-400 text-sm mb-6">{t('copy.emailListsIntro')}</p>
+
+      <SupportDisclosure>
+      <p className="text-sm mb-2">
         Lists live on this client host. Point any Website Creator form or lead magnet at the endpoint below with{' '}
         <code className="text-gray-300">listSlug</code> or <code className="text-gray-300">listId</code>.
       </p>
-
       <div className="rounded-xl bg-[#2a2a2a] border border-white/10 p-4 mb-6">
         <div className="text-xs text-gray-400 mb-1">Form endpoint</div>
         <div className="flex flex-wrap items-center gap-2">
@@ -256,6 +260,7 @@ export function EmailMarketingPanel({ authHeaders, loading, setLoading, view: ro
         </div>
         {selected && <p className="text-gray-500 text-xs mt-2">Use listSlug: {selected.slug}</p>}
       </div>
+      </SupportDisclosure>
 
       <div className="grid md:grid-cols-[240px_1fr] gap-6">
         <div>
@@ -288,7 +293,7 @@ export function EmailMarketingPanel({ authHeaders, loading, setLoading, view: ro
                         </span>) : null}
                     </li>))}
                 </ul>) : (<p className="text-sm text-gray-400">
-                  No website form is wired to this list yet. Forms are connected in Website Creator → Step 3 “CMS hookup” before publishing.
+                  {t('copy.emailNoForm')}
                 </p>)}
             </div>)}
           <form className="flex flex-wrap gap-2 mb-4" onSubmit={async (e) => {

@@ -1,6 +1,7 @@
 /** Visual editor. Patches are drafted here and published onto the public HTML. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Monitor, Smartphone, Tablet, Undo2, Redo2, Globe } from 'lucide-react';
+import { t } from '../../i18n/index.js';
 import { MediaPicker } from '../shared/MediaPanel.jsx';
 import { SiteEditorInspector } from './SiteEditorInspector.jsx';
 const API = '/api/cms';
@@ -460,7 +461,7 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
         </div>
       </header>
       {markerMissing && (<div className="px-4 py-2 text-sm bg-amber-50 text-amber-900 border-b border-amber-200">
-          Dette nettstedet mangler redigeringsmerker. Publiser på nytt fra Website Creator.
+          {t('copy.markersMissing')}
         </div>)}
       <div className="flex flex-1 min-h-0">
         <aside className="w-52 shrink-0 border-r border-neutral-200 bg-white p-3 overflow-y-auto">

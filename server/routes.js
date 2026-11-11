@@ -12,6 +12,8 @@ import { resolveCmsDataPath } from './data-path.js';
 import { DEFAULT_FEATURES, findPublicProduct, isPublicProduct, normalizeFeatures, publicCategory, publicProduct, queryCatalog, resolveCatalogType, slugifyHandle, validateProductInput, } from './catalog.js';
 import { filterOrders, isReadOnlyOrder, rangeFromPreset, unifiedOrders } from './orders.js';
 import { salesReport } from './shop/reports.js';
+import { createDashboard, lowStockCount } from './dashboard.js';
+import { createGeneralSettings } from './settings-store.js';
 import { createShopMode, modeSells } from './shop-mode.js';
 import { legacyFeaturesOf, specFromSeed } from './setup-source.js';
 import { publicLead } from './leads.js';
@@ -58,13 +60,13 @@ import { applyFieldMap, consentFlagsToExtra, errorMessageFor, formsRuntimeScript
 import { createHubConfig } from './hub-config.js';
 import { createEventBus } from './events.js';
 import { createScheduler } from './scheduler.js';
-import { featureRegistry } from './features.js';
+import { featureRegistry, shopModeCap } from './features.js';
 import { createFeatureStore, migrateFeatureToggles } from './feature-store.js';
 import { createFeatureBlocks, createFeatureGuard, enforcementMode } from './feature-routes.js';
 import { changedShopSections, createSeedSetupSource, createSettingsSpec, createSiteSettings, registerBuiltInSections, stampOwnerShopEdits } from './settings-spec.js';
 import { registerEmailSection } from './email/settings.js';
+import { BUILT_IN_CONTENT_TYPES, createContentTypesStore } from './content-types-store.js';
 import { registerPrivacySection } from './privacy/settings.js';
-import { createContentTypesStore } from './content-types-store.js';
 import { createEmailEngine } from './email/index.js';
 import { createEmailState } from './email/email-state.js';
 import { checkEmail } from './email/render.js';
@@ -460,12 +462,13 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         seedSpec: () => seedSetup.current()?.featureSpec || null,
     });
     const siteSettingsStore = createSiteSettings(resolvedDataPath);
+    const contentTypesStore = createContentTypesStore({ dataPath: resolvedDataPath, onClientEdit: (section) => settingsSpec.stampEdited(section) });
     /** The shop mode (shop-mode.js): its own file, written by the applier and by the owner. */
     const shopMode = createShopMode({ dataPath: resolvedDataPath, seed: () => siteSeed, siteSettings: siteSettingsStore, clock });
     registerBuiltInSections(settingsSpec, {
         shopDb: shop.db,
         siteSettings: siteSettingsStore,
-        contentTypes: createContentTypesStore({ dataPath: resolvedDataPath, onClientEdit: (section) => settingsSpec.stampEdited(section) }),
+        contentTypes: contentTypesStore,
         shopMode,
         // A spec that turns test mode off with a promotion archives the test data first, then clears it (shop/index.js).
         promotion: { archive: (promotion) => shop.archiveTestData(promotion), clear: (archived, promotion) => shop.clearArchivedTestData(archived, promotion) },
@@ -988,6 +991,93 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         }
         res.json({ lang, saved: true });
     });
+    // The general settings page and the dashboard (settings-store.js, dashboard.js).
+    const generalSettings = createGeneralSettings({ siteSettings: siteSettingsStore, settingsSpec, clock });
+    router.get('/admin/settings/general', adminAuth, (_req, res) => {
+        res.json(generalSettings.read());
+    });
+    router.put('/admin/settings/general', allow(), (req, res) => {
+        if (!requireOwner(req.actor)) {
+            res.status(403).json({ message: 'Forbidden' });
+            return;
+        }
+        const result = generalSettings.write(req.body?.values, req.body?.rev);
+        res.status(result.status).json(result.body);
+    });
+    // The content types the owner can switch on and off on the Funksjoner page (content-types-store.js).
+    // A spec label is a string or a { nb, en } map; the page gets the Norwegian text (or the first one given).
+    const typeLabel = (label) => (label && typeof label === 'object' ? String(label.nb || label.en || Object.values(label).find((v) => typeof v === 'string') || '') : typeof label === 'string' ? label : '');
+    const contentTypeRows = () => {
+        const defined = contentTypesStore.types();
+        const keys = [...new Set([...BUILT_IN_CONTENT_TYPES, ...Object.keys(defined)])];
+        return keys.map((key) => ({ key, label: typeLabel(defined[key]?.label), builtIn: BUILT_IN_CONTENT_TYPES.includes(key), enabled: contentTypesStore.isEnabled(key) }));
+    };
+    router.get('/admin/content-types', adminAuth, (_req, res) => {
+        res.json({ types: contentTypeRows() });
+    });
+    router.put('/admin/content-types', allow(), (req, res) => {
+        if (!requireOwner(req.actor)) {
+            res.status(403).json({ message: 'Forbidden' });
+            return;
+        }
+        const known = new Set(contentTypeRows().map((row) => row.key));
+        const set = req.body?.set && typeof req.body.set === 'object' && !Array.isArray(req.body.set) ? req.body.set : null;
+        const entries = set ? Object.entries(set) : [];
+        if (!entries.length || entries.some(([key, value]) => !known.has(key) || typeof value !== 'boolean')) {
+            res.status(400).json({ message: 'Send { set: { type: true|false } } for known content types.' });
+            return;
+        }
+        settingsSpec.locked(() => {
+            for (const [key, value] of entries)
+                contentTypesStore.setEnabled(key, value);
+        });
+        res.json({ types: contentTypeRows() });
+    });
+    // One dashboard request asks for the stored orders several times; they are read and parsed once per request.
+    let dashOrdersMemo = null;
+    const dashOrders = () => {
+        dashOrdersMemo ??= store.getAllOrders();
+        return dashOrdersMemo;
+    };
+    const dashboard = createDashboard({
+        dataPath: resolvedDataPath,
+        clock,
+        sources: {
+            shopSettings: () => shop.db.getSettings(),
+            readyProviders: () => shop.readyProviders(),
+            editedAt: () => settingsSpec.readState().editedAt,
+            orders: () => unifiedOrders(dashOrders().filter((o) => !o.test), { settings: shop.db.getSettings() }),
+            allOrders: () => dashOrders(),
+            analytics: () => ({ measurementId: siteSettingsStore.read().integrations?.ga4MeasurementId || store.getAnalytics().measurementId || '' }),
+            pageviews: (from, to) => analyticsEvents.read(from, to),
+            pageviewTotal: () => analyticsEvents.read(clock() - 90 * 86_400_000, clock()).length,
+            posts: () => store.getAllPosts(),
+            passwordPending: () => Boolean(readInitialAdminFile(resolvedDataPath)),
+            todos: () => {
+                const orders = dashOrders().filter((o) => !o.test && o.number);
+                const posts = store.getAllPosts();
+                return {
+                    toShip: orders.filter((o) => ['paid', 'partially_refunded'].includes(o.paymentStatus) && o.fulfillment?.status !== 'fulfilled' && o.status !== 'cancelled').length,
+                    unpaid: orders.filter((o) => o.paymentStatus === 'pending' && o.status !== 'cancelled').length,
+                    unreadMessages: store.querySubmissions({ unread: true }).length,
+                    pendingReviews: shop.db.list('reviews').filter((r) => r.status === 'pending').length,
+                    lowStock: lowStockCount(store.getAllProducts(), shop.db.getSettings()),
+                    scheduledPosts: posts.filter((post) => post.status === 'scheduled').length,
+                };
+            },
+        },
+    });
+    router.get('/admin/dashboard', adminAuth, async (_req, res) => {
+        dashOrdersMemo = null;
+        const config = await hubConfig.get();
+        const body = await dashboard.build({ effective: (key) => featureStore.isEffective(config, key) });
+        dashOrdersMemo = null;
+        res.json(body);
+    });
+    router.post('/admin/dashboard/dismiss', adminAuth, (req, res) => {
+        const result = dashboard.dismiss(req.body?.id);
+        res.status(result.ok ? 200 : 400).json(result);
+    });
     router.get('/admin/users', adminAuth, (_req, res) => {
         res.json(store.getPublicUsers());
     });
@@ -1425,6 +1515,18 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             pages: siteSeed.pages,
             content: contentCoverage(siteSeed, resolvedPublicPath),
         });
+    });
+    // The About page of the settings: versions and the state of the event outbox, no secrets.
+    router.get('/admin/about', adminAuth, (_req, res) => {
+        let outbox = { subscribers: [] };
+        try {
+            const cursors = events.readCursors();
+            outbox = {
+                subscribers: Object.entries(cursors?.subscribers || {}).map(([name, row]) => ({ name, delivered: Number(row?.delivered) || 0, parked: Array.isArray(row?.parked) ? row.parked.length : 0, failing: Boolean(row?.failing) })),
+            };
+        }
+        catch { /* the page shows no subscribers */ }
+        res.json({ packageVersion: PACKAGE_VERSION, packageBuild: PACKAGE_BUILD, contractVersion: cmsCapabilities().contractVersion, outbox });
     });
     router.get('/capabilities', adminAuth, (_req, res) => {
         res.json(cmsCapabilities());
@@ -1950,6 +2052,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         settingsLock: (fn) => settingsSpec.locked(fn),
         shopMode,
         onModeSaved: () => settingsSpec.stampEdited('shop.mode'),
+        // The highest mode the feature tree allows (features.js shopModeCap): a plan without checkout cannot open the shop.
+        modeCap: () => shopModeCap(featureStore.resolve(hubConfig.current() || configFallback()).resolved),
     });
     mountEmailRoutes(router, { engine: emailEngine, dataPath: resolvedDataPath, adminAuth, ownerAuth: allow(), settingsSpec, clock, emailState, templates: emailTemplates, store, shop, siteOrigin, testClock: testMode || String(process.env.CMS_EMAIL_TEST_CLOCK || '').trim() === '1', recovery: emailRecovery, attribution: emailAttribution, automations: emailAutomations, featureCheck: (key) => featureGuard.check(key, { record: false }) });
     /** The personal-data registry (server/privacy/registry.js): one export and one erase over every store. */

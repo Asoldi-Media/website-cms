@@ -2,6 +2,7 @@
 import { useMemo, useState } from 'react';
 import { useT } from '../../i18n/index.js';
 import { TIME_ZONE } from '../../i18n/fmt.js';
+import { statusLabel } from '../../i18n/status.js';
 import { Badge, Btn, Card, Check, ErrorLine, Field, inputClass, kr, useAction, useLoad, useShopApi, when } from '../shared/shop-ui.jsx';
 import './texts.js';
 
@@ -266,7 +267,7 @@ export function ShopCustomersPanel({ authHeaders, setLoading }) {
           <Field label={t('shopOps.note')} className="mt-3"><textarea rows={3} className={inputClass} value={open.note} onChange={(e) => setOpen((o) => ({ ...o, note: e.target.value }))} /></Field>
           <Btn className="mt-3" onClick={save}>{t('common.save')}</Btn>
           <h4 className="text-sm text-gray-400 mt-5 mb-2">{t('shopOps.orders')}</h4>
-          {open.orders.map((o) => <div key={o.id} className="text-sm text-gray-200">{o.number || o.id} · {when(o.purchasedAt, false)} · {kr(o.totalMinor ?? Math.round((o.amount || 0) * 100))} · {o.paymentStatus}</div>)}
+          {open.orders.map((o) => <div key={o.id} className="text-sm text-gray-200">{o.number || o.id} · {when(o.purchasedAt, false)} · {kr(o.totalMinor ?? Math.round((o.amount || 0) * 100))} · {statusLabel('payment', o.paymentStatus)}</div>)}
           {open.bookings.length > 0 && <h4 className="text-sm text-gray-400 mt-4 mb-2">{t('shopOps.bookings')}</h4>}
           {open.bookings.map((b) => <div key={b.id} className="text-sm text-gray-200">{when(b.start)} · {b.productName} · {bookingStatus(t, b.status)}</div>)}
           {open.subscriptions.length > 0 && <h4 className="text-sm text-gray-400 mt-4 mb-2">{t('shopOps.subscriptions')}</h4>}

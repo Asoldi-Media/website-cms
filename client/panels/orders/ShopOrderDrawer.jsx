@@ -1,12 +1,12 @@
 /** Order detail drawer: lines, payment, shipping with tracking, refunds and documents. */
 import { useState } from 'react';
+import { statusLabel } from '../../i18n/status.js';
 import { Badge, Btn, Check, Field, inputClass, kr, useAction, useShopApi, when } from '../shared/shop-ui.jsx';
 
 const CARRIERS = ['', 'Posten', 'Bring', 'PostNord', 'Helthjem', 'DHL', 'UPS', 'FedEx', 'GLS', 'Annet'];
 const PAY_TONE = { paid: 'green', partially_refunded: 'yellow', refunded: 'red', pending: 'yellow', unpaid: 'gray' };
 const PAY_LABEL = { paid: 'Betalt', partially_refunded: 'Delvis refundert', refunded: 'Refundert', pending: 'Venter på betaling' };
 const FULFIL_LABEL = { unfulfilled: 'Ikke sendt', partial: 'Delvis sendt', fulfilled: 'Sendt' };
-const STATUS_LABEL = { new: 'Ny', confirmed: 'Bekreftet', packed: 'Pakket', shipped: 'Sendt', completed: 'Fullført', cancelled: 'Kansellert' };
 
 function lineLabel(l) {
   return `${l.name}${l.variantLabel ? ` – ${l.variantLabel}` : ''}`;
@@ -66,9 +66,9 @@ export function ShopOrderDrawer({ order: initial, authHeaders, setLoading, isOwn
             <h2 className="text-xl font-bold text-white">Ordre {order.number || order.id}</h2>
             <p className="text-sm text-gray-400">{when(order.purchasedAt)} · {order.paymentProvider || 'manuell'}</p>
             <div className="flex gap-2 mt-2">
-              <Badge tone={PAY_TONE[order.paymentStatus] || 'gray'}>{PAY_LABEL[order.paymentStatus] || order.paymentStatus || 'ukjent'}</Badge>
+              <Badge tone={PAY_TONE[order.paymentStatus] || 'gray'}>{PAY_LABEL[order.paymentStatus] || statusLabel('payment', order.paymentStatus)}</Badge>
               <Badge tone={order.fulfillment?.status === 'fulfilled' ? 'green' : 'yellow'}>{FULFIL_LABEL[order.fulfillment?.status] || '—'}</Badge>
-              <Badge>{STATUS_LABEL[order.status] || order.status}</Badge>
+              <Badge>{statusLabel('order', order.status)}</Badge>
             </div>
           </div>
           <Btn kind="ghost" onClick={onClose}>Lukk</Btn>

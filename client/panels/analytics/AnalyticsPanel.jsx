@@ -1,5 +1,7 @@
 /** Admin analytics tab: traffic, CTA, store funnel, and optional GA4 DNS. */
 import { useCallback, useEffect, useState } from 'react';
+import { t } from '../../i18n/index.js';
+import { SupportDisclosure } from '../../ui/Support.jsx';
 import { ArrowDownRight, ArrowUpRight, Clock, MapPin, MousePointerClick, ShoppingBag, Smartphone, TrendingUp } from 'lucide-react';
 const API = '/api/cms';
 const RANGES = [
@@ -257,7 +259,7 @@ export function AnalyticsPanel({ authHeaders, loading, setLoading }) {
                 <div><p className="text-xs text-gray-500">Andel av alle besøk</p><p className="text-xl text-white">{pct(cta.rate)}</p></div>
               </div>
             </div>) : (<div className="rounded-2xl border border-dashed border-white/15 p-4 text-sm text-gray-400">
-              Sett hovedhandling og valgfri URL i Website Maker (klientdetaljer) for å måle hvor mange som kommer til den siden.
+              {t('copy.ctaMissing')}
             </div>)}
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="rounded-2xl border border-white/10 bg-[#222] p-4">
@@ -334,8 +336,11 @@ export function AnalyticsPanel({ authHeaders, loading, setLoading }) {
               <div>
                 <h3 className="text-white font-semibold flex items-center gap-2"><MapPin size={16} className="text-[#FF5B00]"/> Lokal Google Maps-pakke</h3>
                 <p className="text-xs text-gray-500 mt-1">
-                  DataForSEO Google Maps SERP · søkeord fra nøkkelordplanen i Website Maker · {data.subject?.address || 'kundekort-adresse'} · neste kjøring {maps.nextRunAt ? new Date(maps.nextRunAt).toLocaleDateString('nb-NO') : 'når adressen er satt'}
+                  {t('copy.mapsNote', { address: data.subject?.address || t('copy.mapsNoAddress'), next: maps.nextRunAt ? new Date(maps.nextRunAt).toLocaleDateString('nb-NO') : '–' })}
                 </p>
+                <SupportDisclosure>
+                  <p>Google Maps SERP via DataForSEO. Keywords come from the keyword plan in Website Maker.</p>
+                </SupportDisclosure>
               </div>
               <span className="text-xs text-gray-500">{maps.lastRunAt ? `Sist: ${new Date(maps.lastRunAt).toLocaleString('nb-NO')}` : 'Ikke kjørt ennå'}</span>
             </div>

@@ -101,7 +101,7 @@ test('negative control: a new literal, a grown pending count or a stale entry fa
 
 test('npm run test:ui-lint runs the check and exits 0', () => {
   const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.scripts['test:ui-lint'], 'node scripts/i18n-check.mjs');
+  assert.equal(pkg.scripts['test:ui-lint'], 'node scripts/i18n-check.mjs && node scripts/jargon-check.mjs');
   const out = execFileSync(process.execPath, [path.join(ROOT, 'scripts/i18n-check.mjs')], { cwd: ROOT, encoding: 'utf8' });
   assert.match(out, /i18n-check: 0 violation\(s\) in \d+ checked file\(s\)/);
   assert.match(out, /en covers 100\.0% of \d+ nb keys in \d+ dictionaries/);

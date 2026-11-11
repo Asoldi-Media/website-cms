@@ -1,9 +1,10 @@
 /** Side inspector for the selected visual-editor element. */
 import { useEffect, useState } from 'react';
 import { Image as ImageIcon, X } from 'lucide-react';
+import { t } from '../../i18n/index.js';
 function lockCopy(lock) {
     if (lock?.reason === 'menu-unbound')
-        return 'Denne prisen hentes fra produkter. Koble feltet på nytt ved neste publisering fra Website Creator.';
+        return t('copy.priceUnbound');
     if (lock?.reason === 'cms-slot' || lock?.reason === 'template') {
         return lock.tab === 'blog'
             ? 'Dette feltet styres av bloggen, ikke av sideinnholdet.'

@@ -12,6 +12,7 @@ import { LockBadge } from '../ui/Badge.jsx';
 import { Button, IconButton } from '../ui/Button.jsx';
 import { Banner, EmptyState, Skeleton } from '../ui/Feedback.jsx';
 import { Page } from '../ui/Layout.jsx';
+import { SupportProvider } from '../ui/Support.jsx';
 import { Drawer, Menu, useConfirm } from '../ui/Overlay.jsx';
 import { cx } from '../ui/cx.js';
 import { featuresAfterError, featuresFromLegacy, featuresFromResponse, navGroups, resolvePath, screenLock, settingsSections, switchOnPath } from './access.js';
@@ -365,7 +366,9 @@ export function Shell({ actor, config, onSignOut }) {
           </div>
         </div>
       </Drawer>
-      <div className="min-w-0 lg:pl-60">{content}</div>
+      <SupportProvider value={actor.support}>
+        <div className="min-w-0 lg:pl-60">{content}</div>
+      </SupportProvider>
       <PasswordDialog open={passwordOpen} onClose={() => setPasswordOpen(false)} />
       {confirmElement}
     </div>
