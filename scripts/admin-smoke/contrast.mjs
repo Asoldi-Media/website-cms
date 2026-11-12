@@ -4,7 +4,7 @@
  * both colour and background is that one pair (white on a button is not checked on the canvas).
  */
 import { readFileSync } from 'node:fs';
-import { contrastRatio } from '../../client/ui/color.js';
+import { contrastRatio } from '../../server/ui/color.js';
 
 const tokensCss = readFileSync(new URL('../../client/ui/tokens.css', import.meta.url), 'utf8');
 const shopUi = readFileSync(new URL('../../client/panels/shared/shop-ui.jsx', import.meta.url), 'utf8');

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { contrastRatio } from '../client/ui/color.js';
+import { contrastRatio } from '../server/ui/color.js';
 import { coveredSlots } from '../client/ui/calendar-model.js';
 import { contrastProblems, shopUiPairs } from '../scripts/admin-smoke/contrast.mjs';
 import { loadUi } from './_jsx.js';

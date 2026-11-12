@@ -23,6 +23,7 @@ import { ClientCMS } from '@damianhch/client-cms/ClientCMS';
 
 - `server/` is the API and the scripts injected into public HTML.
 - `client/` is the React admin UI. JSX stays in `.jsx` files.
+- A client site gets `server/`, `admin-dist/` and `scripts/` but not `client/`, `docs/` or `test/`, and installs only `dependencies`. So a file under `server/` never imports from `client/`: code both sides need lives under `server/` and the admin imports it from there (`server/ranks.js`, `server/ui/color.js`). `test/server-ships-alone.test.js` checks this.
 - `admin-dist/` is the Vite build of `client/admin-main.jsx`. Generated. Do not edit.
 - `test/` is node:test against `server/` and the admin modules (JSX is bundled with esbuild in `test/_jsx.js`).
 

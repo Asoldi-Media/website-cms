@@ -11,7 +11,7 @@
  * conflict instead of overwriting it.
  */
 import { sectionHash } from './settings-spec.js';
-import { contrastRatio } from '../client/ui/color.js';
+import { contrastRatio } from './ui/color.js';
 
 export const GENERAL_LANGUAGES = Object.freeze(['nb', 'en']);
 const ACCENT_MIN_CONTRAST = 4.5;

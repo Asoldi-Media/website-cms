@@ -1,4 +1,8 @@
-/** Colour contrast helpers (WCAG 2.x) for the admin tokens and the brand accent override. */
+/**
+ * Colour contrast helpers (WCAG 2.x) for the admin tokens and the brand accent override. The file lives under
+ * server/ because the server checks a saved accent colour with it and a client site ships no client/ folder;
+ * admin code that needs it imports it from here.
+ */
 
 /** '#ff5b00' or '#f50' -> [r, g, b] (0-255), or null. */
 export function parseHex(hex) {

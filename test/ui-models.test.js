@@ -7,7 +7,7 @@ import { confirmLeave, hasUnsavedWork, holdBeforeUnload, isDirty, registerLeaveG
 import { comboboxKey, rovingIndex } from '../client/ui/keys.js';
 import { FOCUSABLE_SELECTOR, getFocusable, trapTab } from '../client/ui/focus.js';
 import { makeToast, notify, subscribeToasts } from '../client/ui/toast-bus.js';
-import { accentTokens, contrastRatio, parseHex, relativeLuminance } from '../client/ui/color.js';
+import { accentTokens, contrastRatio, parseHex, relativeLuminance } from '../server/ui/color.js';
 
 const NB = '\u00a0';
 

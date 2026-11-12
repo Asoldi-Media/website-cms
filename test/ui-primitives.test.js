@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { loadUi } from './_jsx.js';
-import { contrastRatio } from '../client/ui/color.js';
+import { contrastRatio } from '../server/ui/color.js';
 
 const ui = await loadUi();
 const { h, renderToStaticMarkup: render } = ui;
@@ -102,7 +102,7 @@ test('tokens: text and tone pairs reach 4.5:1, input edges and the focus ring 3:
 
 test('client/ui uses tokens only: no hex colour classes, no uncontrolled inputs, no alert/confirm', () => {
   for (const name of readdirSync(UI_DIR)) {
-    if (!/\.(jsx?|css)$/.test(name) || name === 'tokens.css' || name === 'color.js') continue;
+    if (!/\.(jsx?|css)$/.test(name) || name === 'tokens.css') continue;
     // Code only: comments may name what the primitives replace (alert, confirm, defaultValue).
     const src = read(name).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
     // Hex colours as Tailwind arbitrary classes (bg-[#fff]) or inline style values.

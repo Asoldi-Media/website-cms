@@ -17,7 +17,7 @@ Every admin panel is built from the primitives in `client/ui/` and talks to the 
 | `rounded-cms`, `rounded-cms-sm`, `shadow-cms`, `font-cms` | shape and type |
 | `cms-focus` | the shared 2 px focus ring (keyboard focus only) |
 
-The brand orange `#ff5b00` reaches only 3.1:1 with white text, so filled buttons use `--cms-accent-strong`. A site's own accent (settings `general.adminAccent`) goes through `accentTokens()` in `client/ui/color.js`, which keeps the same contrast rules or returns null (default accent).
+The brand orange `#ff5b00` reaches only 3.1:1 with white text, so filled buttons use `--cms-accent-strong`. A site's own accent (settings `general.adminAccent`) goes through `accentTokens()` in `server/ui/color.js` (under `server/` because the server checks a saved accent with it), which keeps the same contrast rules or returns null (default accent).
 
 ## Primitives
 
@@ -30,7 +30,7 @@ Import from `client/ui/index.js`:
 - **Feedback:** `ToastProvider` + `useToast()` (instead of `alert()`), `Banner`, `EmptyState`, `Skeleton`, `SaveBar` + `useDirty(initial, current)` (leave guard for the router and the browser)
 - **Data:** `DataTable` (search, filter chips, sortable headers, server pagination, row selection with a bulk bar, cards below 768 px), `Pagination`, `FilterChips`, `StatusBadge` (never shows a raw enum), `Badge`, `LockBadge`, `KpiTile`, `Sparkline`, `Thumbnail`, `Calendar` (day and week, resource columns, list below 768 px)
 
-Pure helpers behind them are tested on their own: `money.js`, `table-model.js`, `calendar-model.js`, `dirty.js`, `keys.js`, `focus.js`, `toast-bus.js`, `color.js`.
+Pure helpers behind them are tested on their own: `money.js`, `table-model.js`, `calendar-model.js`, `dirty.js`, `keys.js`, `focus.js`, `toast-bus.js`, and `server/ui/color.js`.
 
 Built-in texts of the primitives (close buttons, pagination, empty tables, calendar controls) come from `client/i18n`, so they follow the admin language; Norwegian is the default. The shell, routes and language are described in [admin-shell.md](admin-shell.md).
 
