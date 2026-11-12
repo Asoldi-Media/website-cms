@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.1 (unreleased)
+
+- Visit statistics are kept 26 months. The daily retention job reports the day files past that (store `analytics-events`) and removes them only on a site in `delete` mode, after the `before-retention` backup. An export or erase of an address now also covers visit rows whose page address holds it, as written or encoded (`%40`).
+
 ## 2.3.0 (unreleased)
 
 - Version 2 request flow (seeds with `routes`): product, category, post and listing pages are filled on the server on the localized routes, in the template page or the site shell; an unknown slug and an unknown address are a 404 in the shell (`startSite`; a custom server.js keeps the Express default); old `/products/...` and `/blog/...` addresses and `routes.aliases` redirect with 301, also when a template file exists; extensionless files, `.well-known` and directory index pages are served unchanged; HEAD answers like GET; pages carry a weak ETag. A page that cannot be built answers 503 with `Retry-After` and `noindex` (a static page falls back to its original HTML) and `GET /api/cms/health` reports `ssr.errors24h`. The SEO redirects, robots, sitemap and host guard run ahead of it, and product and post pages get the SEO head. Version 1 seeds answer byte for byte as before. See [docs/rendering.md](docs/rendering.md).

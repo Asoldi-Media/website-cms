@@ -16,7 +16,8 @@
  *   store and saves the report (cms/private/state/privacy-retention.json, also in the heartbeat). In
  *   `delete` mode it first makes a backup set before the site's first deletion (none is removed when
  *   the backup fails), then removes, and writes one audit row per store with the tombstones of the
- *   removed addresses.
+ *   removed addresses. The set holds the usual CMS JSON plus, under extra/, the e-mail step rows, the
+ *   customer access log, the test archives and the visit day files past their keep time.
  * The backups and the event outbox are registered from their own modules' descriptors
  * (BACKUP_PERSONAL_DATA_STORE in server/backup.js, EVENTS_PERSONAL_DATA_STORE in server/events.js):
  * an erasure reaches a backup when the backup expires, and blanks the address in the outbox at once.
@@ -24,6 +25,7 @@
 import { createHash } from 'crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
+import { createAnalyticsEventStore } from '../analytics-events.js';
 import { writeJsonAtomic } from '../atomic-write.js';
 import { BACKUP_PERSONAL_DATA_STORE, backupDataDir, pinBackup } from '../backup.js';
 import { createJsonlFile } from '../jsonl-file.js';
@@ -36,8 +38,9 @@ import { readPrivacySettings } from './settings.js';
 export const RETENTION_AUDIT_EMAILS_MAX = 500;
 /**
  * The backup set before the first deletion: the usual CMS JSON, plus the e-mail step rows, the
- * customer access log and the test archives (the stores the same run removes from), kept under
- * extra/ in the set. The set is pinned so the backup prune keeps it.
+ * customer access log, the test archives and the visit day files past their keep time (the stores
+ * the same run removes from), kept under extra/ in the set. The set is pinned so the backup prune
+ * keeps it.
  */
 function retentionBackup(dataPath, now) {
     const set = backupDataDir(dataPath, RETENTION_BACKUP_LABEL, { now: new Date(now) });
@@ -47,6 +50,8 @@ function retentionBackup(dataPath, now) {
         for (const name of readdirSync(privateDir))
             if (/^test-archive-.+.json$/.test(name))
                 extras.push(join('cms', 'private', name));
+    for (const day of createAnalyticsEventStore(dataPath).expiredDays(now))
+        extras.push(join('cms', 'analytics-events', `${day}.jsonl`));
     for (const rel of extras) {
         const from = join(dataPath, rel);
         if (!existsSync(from))

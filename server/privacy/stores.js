@@ -19,6 +19,7 @@
  *                    cleared (cms/private/test-archive-*)   the file goes 30 days after it was made
  *   events           the event outbox                        the address is blanked at once
  *   backups          copies of the stores                    reached when the backup expires (30 days)
+ *   analytics-events visit statistics, one file per day      the address is replaced in the rows that hold it
  *
  * Retention (the daily job; report or delete per server/privacy/settings.js): each store with a rule
  * has retentionCandidates(now) and an applyRetention(now) that removes exactly those rows.
@@ -29,10 +30,12 @@
  *   checkouts        finished checkouts 90 days after they started
  *   email            step rows 90 days after they closed; rows without an address 30 days
  *   test-archive     30 days after it was made
+ *   analytics-events 26 months after the day of the visit, whole day files
  */
 import { createHash } from 'crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'fs';
 import { join } from 'path';
+import { ANALYTICS_KEEP_MONTHS } from '../analytics-events.js';
 import { writeJsonAtomic } from '../atomic-write.js';
 import { UNCONFIRMED_KEEP_MS, eligibility } from '../email/email-state.js';
 import { EVENTS_PERSONAL_DATA_STORE } from '../events.js';
@@ -203,9 +206,9 @@ function anonymize(row, address, at) {
 
 /**
  * Register the built-in stores. deps: store (server/store.js), shop (server/shop/index.js), events
- * (the bus), emailEngine (server/email/index.js), clock.
+ * (the bus), emailEngine (server/email/index.js), analyticsEvents (server/analytics-events.js), clock.
  */
-export function registerBuiltInStores(registry, { store, shop, events, emailEngine, clock = () => Date.now() }) {
+export function registerBuiltInStores(registry, { store, shop, events, emailEngine, analyticsEvents, clock = () => Date.now() }) {
     const iso = () => new Date(clock()).toISOString();
     const lower = (value) => String(value ?? '').trim().toLowerCase();
 
@@ -484,4 +487,82 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
             return { action: 'redact', changed: Number(result?.changed) || 0 };
         },
     });
+
+    // Visit statistics, one file per UTC day. A page address can hold what a visitor typed, as
+    // written (an@example.no) or the way a browser encodes it in an address (an%40example.no).
+    const urlForms = (address) => [...new Set([address, encodeURIComponent(address)])].map((form) => addressMatcher(form));
+    const mentionsAny = (value, forms) => forms.some((form) => mentions(value, form));
+    if (analyticsEvents) {
+        registry.register({
+            id: 'analytics-events',
+            owner: 'analytics',
+            path: 'cms/analytics-events/*.jsonl',
+            fields: ['daily visitor and session keys (made on the server, new every day)', 'device class', 'page path with its query string', 'link target', 'referrer', 'host'],
+            retention: { days: null, months: ANALYTICS_KEEP_MONTHS, action: 'delete', note: '26 months after the day of the visit; whole day files' },
+            retentionCandidates: (now) => analyticsEvents.expiredDays(now).map((day) => ({ ref: day, email: '' })),
+            applyRetention(now) {
+                return { action: 'delete', removed: analyticsEvents.removeDays(analyticsEvents.expiredDays(now)) };
+            },
+            export(address) {
+                const out = [];
+                const forms = urlForms(address);
+                for (const day of analyticsEvents.days()) {
+                    const text = analyticsEvents.dayText(day);
+                    if (!mentionsAny(text, forms))
+                        continue;
+                    for (const line of text.split('\n')) {
+                        if (!line.trim())
+                            continue;
+                        let row;
+                        try {
+                            row = JSON.parse(line);
+                        }
+                        catch {
+                            continue;
+                        }
+                        if (mentionsAny(row, forms))
+                            out.push(row);
+                    }
+                }
+                return out;
+            },
+            erase(address) {
+                let changed = 0;
+                const forms = urlForms(address);
+                for (const day of analyticsEvents.days()) {
+                    const text = analyticsEvents.dayText(day);
+                    if (!mentionsAny(text, forms))
+                        continue;
+                    let fileChanged = 0;
+                    const next = text.split('\n').map((line) => {
+                        if (!line || !mentionsAny(line, forms))
+                            return line;
+                        let row;
+                        try {
+                            row = JSON.parse(line);
+                        }
+                        catch {
+                            return line;
+                        }
+                        let out = row;
+                        let hit = false;
+                        for (const form of forms) {
+                            const [next, did] = scrub(out, form);
+                            out = next;
+                            hit = hit || did;
+                        }
+                        if (!hit)
+                            return line;
+                        fileChanged += 1;
+                        return JSON.stringify(out);
+                    });
+                    if (!fileChanged)
+                        continue;
+                    analyticsEvents.writeDayText(day, next.join('\n'));
+                    changed += fileChanged;
+                }
+                return { action: 'redact', changed };
+            },
+        });
+    }
 }

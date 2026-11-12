@@ -54,9 +54,11 @@ registered fails it.
 | `events` (`cms/private/state/events.jsonl`) | addresses in checkout, customer, lead and review events | 14 days | the address is blanked at once |
 | `backups` (`cms/backups/*`) | copies of the stores | at most 30 days and 10 sets | reached when the backup expires |
 | `customer-access` (`cms/private/state/customer-access.jsonl`) | hashes of the addresses and the customer ids read through the API, the key id, a salted hash of the client address | 400 days | kept (it holds no address); the export lists the rows of the address's hash |
+| `analytics-events` (`cms/analytics-events/*.jsonl`) | daily visitor and session keys (made on the server, new every day), device class, page path with its query string, link target, referrer, host | 26 months after the day of the visit, whole day files (the daily `privacy.retention` job) | the address is replaced in the rows that hold it, as written or as a browser encodes it in a page address (`an%40example.no`) |
 
-Not personal data: the visit tracker keeps a daily visitor hash, device class and path; the feature
-block log keeps routes and keys; settings hold the business's own contact details.
+Not personal data: the feature block log keeps routes and keys, and settings hold the business's
+own contact details. The visit tracker keeps no cookie and no stable id. Its rows are in the
+inventory above, because a page address can carry what a visitor typed.
 
 ## Retention
 
@@ -75,6 +77,9 @@ set through the `privacy` section of the settings spec):
   each store removes exactly its candidates, and one audit row per store goes to
   `privacy-audit.jsonl`: `{ action: 'retention', store, removed, emails: [<sha256 tombstones>],
   backupId }`.
+
+For `analytics-events` the report counts day files. The `before-retention` backup also holds the
+day files the first deletion removes.
 
 A business's records are removed on its behalf only after it has seen its report: a site is switched
 to `delete` on its own, through the settings spec.
