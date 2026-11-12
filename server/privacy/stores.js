@@ -39,7 +39,7 @@ import { ANALYTICS_KEEP_MONTHS } from '../analytics-events.js';
 import { writeJsonAtomic } from '../atomic-write.js';
 import { UNCONFIRMED_KEEP_MS, eligibility } from '../email/email-state.js';
 import { EVENTS_PERSONAL_DATA_STORE } from '../events.js';
-import { addressMatcher } from './match.js';
+import { addressMatcher, urlAddressMatcher } from './match.js';
 
 export const CHECKOUT_KEEP_DAYS = 90;
 /** Leads, form answers and contacts without orders are kept this long after their last activity. */
@@ -489,9 +489,10 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
     });
 
     // Visit statistics, one file per UTC day. A page address can hold what a visitor typed, as
-    // written (an@example.no) or the way a browser encodes it in an address (an%40example.no).
-    const urlForms = (address) => [...new Set([address, encodeURIComponent(address)])].map((form) => addressMatcher(form));
-    const mentionsAny = (value, forms) => forms.some((form) => mentions(value, form));
+    // written (an@example.no) or percent-encoded (an%40example.no, also encoded twice). It counts
+    // only as a whole address after the neighbours are decoded. The store asks for a copy of the
+    // expired day files before the first time they are removed, even when the site has already
+    // deleted other stores.
     if (analyticsEvents) {
         registry.register({
             id: 'analytics-events',
@@ -499,19 +500,20 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
             path: 'cms/analytics-events/*.jsonl',
             fields: ['daily visitor and session keys (made on the server, new every day)', 'device class', 'page path with its query string', 'link target', 'referrer', 'host'],
             retention: { days: null, months: ANALYTICS_KEEP_MONTHS, action: 'delete', note: '26 months after the day of the visit; whole day files' },
+            backupBeforeFirstDeletion: true,
             retentionCandidates: (now) => analyticsEvents.expiredDays(now).map((day) => ({ ref: day, email: '' })),
             applyRetention(now) {
                 return { action: 'delete', removed: analyticsEvents.removeDays(analyticsEvents.expiredDays(now)) };
             },
             export(address) {
+                const match = urlAddressMatcher(address);
                 const out = [];
-                const forms = urlForms(address);
                 for (const day of analyticsEvents.days()) {
                     const text = analyticsEvents.dayText(day);
-                    if (!mentionsAny(text, forms))
+                    if (!match.loose(text))
                         continue;
                     for (const line of text.split('\n')) {
-                        if (!line.trim())
+                        if (!line.trim() || !match.loose(line))
                             continue;
                         let row;
                         try {
@@ -520,7 +522,7 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
                         catch {
                             continue;
                         }
-                        if (mentionsAny(row, forms))
+                        if (mentions(row, match))
                             out.push(row);
                     }
                 }
@@ -528,14 +530,14 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
             },
             erase(address) {
                 let changed = 0;
-                const forms = urlForms(address);
+                const match = urlAddressMatcher(address);
                 for (const day of analyticsEvents.days()) {
                     const text = analyticsEvents.dayText(day);
-                    if (!mentionsAny(text, forms))
+                    if (!match.loose(text))
                         continue;
                     let fileChanged = 0;
                     const next = text.split('\n').map((line) => {
-                        if (!line || !mentionsAny(line, forms))
+                        if (!line || !match.loose(line))
                             return line;
                         let row;
                         try {
@@ -544,13 +546,7 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
                         catch {
                             return line;
                         }
-                        let out = row;
-                        let hit = false;
-                        for (const form of forms) {
-                            const [next, did] = scrub(out, form);
-                            out = next;
-                            hit = hit || did;
-                        }
+                        const [out, hit] = scrub(row, match);
                         if (!hit)
                             return line;
                         fileChanged += 1;

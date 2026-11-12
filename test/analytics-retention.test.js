@@ -9,7 +9,7 @@ import path from 'node:path';
 import { SEED, withEmailSite } from './_email-site.js';
 import { listBackups } from '../server/backup.js';
 import { createAnalyticsEventStore, analyticsCutoffDay, ANALYTICS_KEEP_MONTHS } from '../server/analytics-events.js';
-import { createPrivacyRegistry, privacyAuditPath } from '../server/privacy/registry.js';
+import { createPrivacyRegistry, privacyAuditPath, privacyRetentionPath } from '../server/privacy/registry.js';
 import { mentions, registerBuiltInStores } from '../server/privacy/stores.js';
 
 const NOW = Date.parse('2026-11-12T12:00:00Z');
@@ -142,6 +142,8 @@ test('delete mode removes the two expired day files after a backup of only those
     assert.deepEqual(again.stores['analytics-events'], { action: 'delete', candidates: 0, removed: 0 });
     assert.equal(retentionBackups(dataPath).length, 1);
     assert.equal(again.firstDeletion.backupId, sets[0].id);
+    assert.equal(report.storeFirstDeletion['analytics-events'].backupId, report.firstDeletion.backupId);
+    assert.equal(again.storeFirstDeletion['analytics-events'].backupId, sets[0].id);
   }, { mode: 'local', siteSeed: SEED, seedData });
 });
 
@@ -213,4 +215,188 @@ test('export lists the visit row whose page holds the address; erase redacts tha
     assert.equal(mentions(after[0], 'an@example.no'), false);
     assert.deepEqual({ text: readFileSync(quiet), mtimeMs: statSync(quiet).mtimeMs }, quietBefore);
   }, { mode: 'local', siteSeed: SEED });
+});
+
+function writePriorReport(dataPath) {
+  const file = privacyRetentionPath(dataPath);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify({
+    version: 1,
+    mode: 'delete',
+    at: '2026-10-01T00:00:00.000Z',
+    stores: {},
+    totals: { candidates: 0, removed: 0 },
+    firstDeletion: { backupId: 'earlier-set', at: '2026-10-01T00:00:00.000Z' },
+  })}\n`);
+}
+
+function openRegistry(dataPath, { mode = 'delete', backup } = {}) {
+  const analyticsEvents = createAnalyticsEventStore(dataPath);
+  const registry = createPrivacyRegistry({
+    dataPath,
+    retentionMode: () => mode,
+    log: { warn() {} },
+    ...(backup ? { backup } : {}),
+  });
+  registerBuiltInStores(registry, { ...standIns(dataPath), analyticsEvents });
+  return { registry, analyticsEvents };
+}
+
+test('delete mode copies expired day files before removing them, also when the site has deleted before', async () => {
+  const dataPath = mkdtempSync(path.join(tmpdir(), 'asoldi-analytics-again-'));
+  try {
+    seedData(dataPath);
+    writePriorReport(dataPath);
+    const before = snapshot(eventsDir(dataPath));
+    const { registry } = openRegistry(dataPath);
+    const report = await registry.applyRetention(NOW);
+    const dir = eventsDir(dataPath);
+    for (const day of EXPIRED) assert.equal(existsSync(path.join(dir, `${day}.jsonl`)), false, day);
+    const sets = retentionBackups(dataPath);
+    assert.equal(sets.length, 1);
+    const extra = path.join(sets[0].dir, 'extra', 'cms', 'analytics-events');
+    assert.deepEqual(readdirSync(extra).sort(), EXPIRED.map((day) => `${day}.jsonl`));
+    for (const day of EXPIRED) assert.deepEqual(readFileSync(path.join(extra, `${day}.jsonl`)), before[`${day}.jsonl`].text);
+    assert.equal(report.firstDeletion.backupId, 'earlier-set');
+    assert.equal(report.storeFirstDeletion['analytics-events'].backupId, sets[0].id);
+    const audit = readFileSync(privacyAuditPath(dataPath), 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((entry) => entry.action === 'retention' && entry.store === 'analytics-events');
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0].backupId, sets[0].id);
+    const marker = report.storeFirstDeletion['analytics-events'];
+    writeFileSync(path.join(dir, '2024-01-01.jsonl'), `${JSON.stringify(row('2024-01-01'))}\n`);
+    const again = await registry.applyRetention(NOW);
+    assert.equal(existsSync(path.join(dir, '2024-01-01.jsonl')), false);
+    assert.equal(retentionBackups(dataPath).length, 1);
+    assert.deepEqual(again.storeFirstDeletion['analytics-events'], marker);
+    assert.equal(again.firstDeletion.backupId, 'earlier-set');
+  } finally {
+    rmSync(dataPath, { recursive: true, force: true });
+  }
+});
+
+test('a failing backup before the first removal of day files removes nothing and writes no marker', async () => {
+  const dataPath = mkdtempSync(path.join(tmpdir(), 'asoldi-analytics-again-fail-'));
+  try {
+    seedData(dataPath);
+    writePriorReport(dataPath);
+    const before = snapshot(eventsDir(dataPath));
+    const { registry } = openRegistry(dataPath, { backup: () => { throw new Error('disk full'); } });
+    const report = await registry.applyRetention(NOW);
+    assert.equal(report.error, 'backup_failed');
+    assert.deepEqual(snapshot(eventsDir(dataPath)), before);
+    assert.equal(Object.hasOwn(report.storeFirstDeletion, 'analytics-events'), false);
+  } finally {
+    rmSync(dataPath, { recursive: true, force: true });
+  }
+});
+
+test('report mode with an earlier deletion removes nothing and records no day-file marker', async () => {
+  const dataPath = mkdtempSync(path.join(tmpdir(), 'asoldi-analytics-report-prior-'));
+  try {
+    seedData(dataPath);
+    writePriorReport(dataPath);
+    const before = snapshot(eventsDir(dataPath));
+    const { registry } = openRegistry(dataPath, { mode: 'report' });
+    const report = await registry.applyRetention(NOW);
+    assert.deepEqual(snapshot(eventsDir(dataPath)), before);
+    assert.equal(retentionBackups(dataPath).length, 0);
+    assert.deepEqual(report.storeFirstDeletion, {});
+  } finally {
+    rmSync(dataPath, { recursive: true, force: true });
+  }
+});
+
+test('a directory named like a day file is not listed and does not block deletion', async () => {
+  const dataPath = mkdtempSync(path.join(tmpdir(), 'asoldi-analytics-dir-'));
+  try {
+    seedData(dataPath);
+    const dir = eventsDir(dataPath);
+    const nested = path.join(dir, '2022-01-01.jsonl');
+    mkdirSync(nested);
+    writeFileSync(path.join(nested, 'inside.txt'), 'keep\n');
+    const { registry, analyticsEvents } = openRegistry(dataPath);
+    assert.ok(!analyticsEvents.days().includes('2022-01-01'));
+    assert.ok(!analyticsEvents.expiredDays(NOW).includes('2022-01-01'));
+    assert.equal(analyticsEvents.removeDays(['2022-01-01']), 0);
+    const report = await registry.applyRetention(NOW);
+    assert.equal(report.error, undefined);
+    assert.equal(report.stores['analytics-events'].removed, 2);
+    for (const day of EXPIRED) assert.equal(existsSync(path.join(dir, `${day}.jsonl`)), false, day);
+    assert.equal(readFileSync(path.join(nested, 'inside.txt'), 'utf8'), 'keep\n');
+  } finally {
+    rmSync(dataPath, { recursive: true, force: true });
+  }
+});
+
+test('export and erase find a percent-encoded address in a page address, and leave the other rows', async () => {
+  await withEmailSite(async ({ cms, dataPath }) => {
+    const dir = path.join(dataPath, 'cms', 'analytics-events');
+    mkdirSync(dir, { recursive: true });
+    const matching = [
+      { type: 'pageview', path: '/s?q=%20an%40example.no', at: '2026-11-01T12:00:00.000Z', expect: { path: '/s?q=%20[slettet]' } },
+      { type: 'pageview', path: '/s?q=ola+an%40example.no', at: '2026-11-01T12:01:00.000Z', expect: { path: '/s?q=ola+[slettet]' } },
+      { type: 'pageview', path: '/r?to=mailto%3Aan%40example.no', at: '2026-11-01T12:02:00.000Z', expect: { path: '/r?to=mailto%3A[slettet]' } },
+      { type: 'pageview', path: '/r?next=%2Fk%3Femail%3Dan%2540example.no', at: '2026-11-01T12:03:00.000Z', expect: { path: '/r?next=%2Fk%3Femail%3D[slettet]' } },
+      { type: 'pageview', path: '/takk?email=an%40example.no%20takk', at: '2026-11-01T12:04:00.000Z', expect: { path: '/takk?email=[slettet]%20takk' } },
+      { type: 'pageview', path: '/takk?email=AN%40Example.NO', at: '2026-11-01T12:05:00.000Z', expect: { path: '/takk?email=[slettet]' } },
+      { type: 'pageview', referrer: 'https://example.test/s?q=ola+an%40example.no', at: '2026-11-01T12:06:00.000Z', expect: { referrer: 'https://example.test/s?q=ola+[slettet]' } },
+    ];
+    const kept = [
+      { type: 'pageview', path: 'jan%40example.no', at: '2026-11-01T12:07:00.000Z' },
+      { type: 'pageview', path: 'j%2Ean%40example.no', at: '2026-11-01T12:08:00.000Z' },
+      { type: 'pageview', path: '%C3%A5an%40example.no', at: '2026-11-01T12:09:00.000Z' },
+      { type: 'pageview', path: 'an%40example.no%2Eshop.example', at: '2026-11-01T12:10:00.000Z' },
+      { type: 'pageview', path: 'an%40example.noshop', at: '2026-11-01T12:11:00.000Z' },
+      { type: 'pageview', path: '/s?q=ola+an@example.no', at: '2026-11-01T12:12:00.000Z' },
+      { type: 'pageview', path: '/ola+an%40example.no', at: '2026-11-01T12:13:00.000Z' },
+    ];
+    const ordered = [
+      matching[0], kept[0], matching[1], kept[1], matching[2], kept[2], matching[3], kept[3],
+      matching[4], kept[4], matching[5], kept[5], matching[6], kept[6],
+    ];
+    const lines = ordered.map((entry) => JSON.stringify({ type: entry.type, ...(entry.path ? { path: entry.path } : {}), ...(entry.referrer ? { referrer: entry.referrer } : {}), at: entry.at }));
+    writeFileSync(path.join(dir, '2026-11-01.jsonl'), `${lines.join('\n')}\n`);
+
+    const exported = await cms.privacy.exportFor('an@example.no');
+    assert.deepEqual(exported.stores['analytics-events'], matching.map((entry) => JSON.parse(lines[ordered.indexOf(entry)])));
+
+    const erased = await cms.privacy.erase('an@example.no', { actor: 'test', reason: 'test' });
+    assert.deepEqual(erased.results['analytics-events'], { action: 'redact', changed: matching.length });
+    const after = readFileSync(path.join(dir, '2026-11-01.jsonl'), 'utf8').split('\n');
+    assert.equal(after.length, lines.length + 1);
+    assert.equal(after.at(-1), '');
+    ordered.forEach((entry, index) => {
+      if (!entry.expect) {
+        assert.equal(after[index], lines[index]);
+        return;
+      }
+      const row = JSON.parse(after[index]);
+      const before = JSON.parse(lines[index]);
+      assert.deepEqual(row, { ...before, ...entry.expect });
+    });
+  }, { mode: 'local', siteSeed: SEED });
+});
+
+test('day files that cannot be listed are still copied before a first removal on a site that has deleted before', async () => {
+  const dataPath = mkdtempSync(path.join(tmpdir(), 'asoldi-analytics-unlisted-'));
+  try {
+    seedData(dataPath);
+    writePriorReport(dataPath);
+    const real = createAnalyticsEventStore(dataPath);
+    let listings = 0;
+    // The first listing (the count for the report) fails; the removal itself then works.
+    const analyticsEvents = { ...real, expiredDays: (now) => { listings += 1; if (listings === 1) throw new Error('busy'); return real.expiredDays(now); } };
+    const registry = createPrivacyRegistry({ dataPath, retentionMode: () => 'delete', log: { warn() {} } });
+    registerBuiltInStores(registry, { ...standIns(dataPath), analyticsEvents });
+    const before = snapshot(eventsDir(dataPath));
+    const report = await registry.applyRetention(NOW);
+    assert.equal(report.stores['analytics-events'].removed, 2);
+    const sets = retentionBackups(dataPath);
+    assert.equal(sets.length, 1);
+    const extra = path.join(sets[0].dir, 'extra', 'cms', 'analytics-events');
+    for (const day of EXPIRED) assert.deepEqual(readFileSync(path.join(extra, `${day}.jsonl`)), before[`${day}.jsonl`].text);
+    assert.equal(report.storeFirstDeletion['analytics-events'].backupId, sets[0].id);
+  } finally {
+    rmSync(dataPath, { recursive: true, force: true });
+  }
 });

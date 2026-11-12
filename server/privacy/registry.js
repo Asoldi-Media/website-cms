@@ -14,8 +14,10 @@
  *   the rows past their keep time ([{ ref, email }]); its applyRetention(now) removes exactly those.
  *   In `report` mode (the default; server/privacy/settings.js) the job only counts the candidates per
  *   store and saves the report (cms/private/state/privacy-retention.json, also in the heartbeat). In
- *   `delete` mode it first makes a backup set before the site's first deletion (none is removed when
- *   the backup fails), then removes, and writes one audit row per store with the tombstones of the
+ *   `delete` mode it first makes one backup set before it removes anything: before the site's first
+ *   deletion, and again before the first time a store that asks for it loses rows (the visit day
+ *   files), even when the site has already deleted from other stores. Nothing is removed when the
+ *   backup fails. It then removes, and writes one audit row per store with the tombstones of the
  *   removed addresses. The set holds the usual CMS JSON plus, under extra/, the e-mail step rows, the
  *   customer access log, the test archives and the visit day files past their keep time.
  * The backups and the event outbox are registered from their own modules' descriptors
@@ -37,10 +39,11 @@ import { readPrivacySettings } from './settings.js';
 /** At most this many address tombstones go into one retention audit row. */
 export const RETENTION_AUDIT_EMAILS_MAX = 500;
 /**
- * The backup set before the first deletion: the usual CMS JSON, plus the e-mail step rows, the
- * customer access log, the test archives and the visit day files past their keep time (the stores
- * the same run removes from), kept under extra/ in the set. The set is pinned so the backup prune
- * keeps it.
+ * One backup set before a deletion this site has not made before: the usual CMS JSON, plus the
+ * e-mail step rows, the customer access log, the test archives and the visit day files past their
+ * keep time (the stores the same run removes from), kept under extra/ in the set. The same set is
+ * made before the first removal of visit day files even when other stores were deleted earlier.
+ * The set is pinned so the backup prune keeps it.
  */
 function retentionBackup(dataPath, now) {
     const set = backupDataDir(dataPath, RETENTION_BACKUP_LABEL, { now: new Date(now) });
@@ -73,6 +76,13 @@ const RETENTION_ACTIONS = new Set(['delete', 'pseudonymize', 'redact', 'expire',
 
 function clean(value, max = 300) {
     return String(value ?? '').trim().slice(0, max);
+}
+
+/** A plain object from a saved report, or {}. Anything else (a list, a string) counts as {}. */
+function carriedObject(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+        return {};
+    return { ...value };
 }
 
 /** The trimmed, lower-case address, or '' when it is not one. */
@@ -228,15 +238,18 @@ export function createPrivacyRegistry({ dataPath, clock = () => Date.now(), log 
 
     /**
      * The daily retention job. `mode` defaults to the site's setting: `report` counts each store's
-     * candidates and removes nothing; `delete` backs up before the site's first deletion and then
-     * removes them, with one audit row per store. Saves and resolves the report: { version, mode, at,
-     * stores: { id: { action, candidates, removed } }, totals: { candidates, removed }, firstDeletion,
-     * error? }.
+     * candidates and removes nothing; `delete` makes one backup before the site's first deletion,
+     * and before the first deletion from a store that asks for its own copy (the visit day files),
+     * even when the site has deleted from other stores before, then removes the candidates. One
+     * audit row per store. Saves and resolves the report: { version, mode, at, stores: { id:
+     * { action, candidates, removed } }, totals: { candidates, removed }, firstDeletion,
+     * storeFirstDeletion, error? }.
      */
     async function applyRetention(now = clock(), { mode: wanted = '' } = {}) {
         const mode = wanted === 'delete' || wanted === 'report' ? wanted : currentMode();
         const at = new Date(now).toISOString();
-        const report = { version: 1, mode, at, stores: {}, totals: { candidates: 0, removed: 0 }, firstDeletion: retentionReport()?.firstDeletion || null };
+        const previous = retentionReport();
+        const report = { version: 1, mode, at, stores: {}, totals: { candidates: 0, removed: 0 }, firstDeletion: previous?.firstDeletion || null, storeFirstDeletion: carriedObject(previous?.storeFirstDeletion) };
         const found = new Map();
         for (const store of stores.values()) {
             const action = clean(store.retention?.action, 20) || 'delete';
@@ -258,10 +271,16 @@ export function createPrivacyRegistry({ dataPath, clock = () => Date.now(), log 
         }
         if (mode === 'delete') {
             const unknown = [...stores.values()].some((store) => typeof store.applyRetention === 'function' && !found.has(store.id));
-            if (!report.firstDeletion && (report.totals.candidates > 0 || unknown)) {
+            // A store that asks for its own copy and has rows to lose (or could not list them) for the first time.
+            const firstForStore = [...stores.values()].filter((store) => store.backupBeforeFirstDeletion && typeof store.applyRetention === 'function' && !report.storeFirstDeletion[store.id] && (!found.has(store.id) || found.get(store.id).length > 0));
+            if ((!report.firstDeletion && (report.totals.candidates > 0 || unknown)) || firstForStore.length) {
                 try {
                     const set = await backup(now);
-                    report.firstDeletion = { backupId: clean(set?.id, 200), at };
+                    const backupId = clean(set?.id, 200);
+                    if (!report.firstDeletion)
+                        report.firstDeletion = { backupId, at };
+                    for (const store of firstForStore)
+                        report.storeFirstDeletion[store.id] = { backupId, at };
                 }
                 catch (error) {
                     log.warn?.(`[cms] The backup before the first retention deletion failed (${error?.code || error?.message || 'error'}); nothing was removed.`);
@@ -282,7 +301,7 @@ export function createPrivacyRegistry({ dataPath, clock = () => Date.now(), log 
                     report.totals.removed += removed;
                     if (removed) {
                         try {
-                            audit.append(JSON.stringify({ at, action: 'retention', store: store.id, removed, emails: tombstones(list), backupId: report.firstDeletion?.backupId || '' }));
+                            audit.append(JSON.stringify({ at, action: 'retention', store: store.id, removed, emails: tombstones(list), backupId: report.storeFirstDeletion[store.id]?.backupId || report.firstDeletion?.backupId || '' }));
                         }
                         catch (error) {
                             log.warn?.(`[cms] The retention audit row could not be written (${error?.code || 'error'}).`);

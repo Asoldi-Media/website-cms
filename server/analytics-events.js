@@ -1,5 +1,5 @@
 /** First-party analytics events, one JSON-lines file per UTC day, stored next to the other CMS JSON. */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'fs';
 import { createHmac, randomBytes } from 'crypto';
 import { join } from 'path';
 import { writeFileAtomic, writeJsonAtomic } from './atomic-write.js';
@@ -191,13 +191,15 @@ export function createAnalyticsEventStore(dataPath) {
         }
         return out;
     }
-    /** Day keys of files named exactly YYYY-MM-DD.jsonl, oldest first. An absent folder is []. */
+    /** Day keys of regular files named exactly YYYY-MM-DD.jsonl, oldest first. An absent folder is []. */
     function days() {
         if (!existsSync(dir))
             return [];
         const found = [];
-        for (const name of readdirSync(dir)) {
-            const hit = DAY_FILE.exec(name);
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            if (!entry.isFile())
+                continue;
+            const hit = DAY_FILE.exec(entry.name);
             if (hit)
                 found.push(hit[1]);
         }
@@ -216,7 +218,14 @@ export function createAnalyticsEventStore(dataPath) {
             if (!isDay(day))
                 continue;
             const file = join(dir, `${day}.jsonl`);
-            if (!existsSync(file))
+            let info;
+            try {
+                info = lstatSync(file);
+            }
+            catch {
+                continue;
+            }
+            if (!info.isFile())
                 continue;
             rmSync(file);
             removed += 1;

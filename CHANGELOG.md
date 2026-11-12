@@ -2,7 +2,7 @@
 
 ## 2.3.1 (unreleased)
 
-- Visit statistics are kept 26 months. The daily retention job reports the day files past that (store `analytics-events`) and removes them only on a site in `delete` mode, after the `before-retention` backup. An export or erase of an address now also covers visit rows whose page address holds it, as written or encoded (`%40`).
+- Visit statistics are kept 26 months. The daily retention job reports the day files past that (store `analytics-events`) and removes them only in `delete` mode. A `before-retention` backup holding the expired day files is made before the first removal of day files on a site, also on a site that has deleted before. Export and erase cover visit rows whose page address holds the address as written or percent-encoded.
 
 ## 2.3.0 (unreleased)
 
