@@ -148,9 +148,11 @@ test('release notes list migrations, feature changes and canary evidence', () =>
 
 test('CLI: check reports the train state; canary exits non-zero on a failing site', () => {
   const check = spawnSync(process.execPath, [SCRIPT, 'check', '2.3.0', '--from', 'v2.2.0'], { encoding: 'utf8' });
-  assert.equal(check.status, 1, 'not releasable yet: package.json is still 2.2.0 and the hub has no copy');
+  assert.equal(check.status, 1, 'not releasable from this call alone: the hub copy is not shown');
   assert.match(check.stdout, /ok {3}2\.3\.0 is a planned train - Platform/);
-  assert.match(check.stdout, /TODO package\.json is 2\.3\.0/);
+  // The version line follows package.json: a to-do before the version is set, ok once it is.
+  const packageVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+  assert.match(check.stdout, packageVersion === '2.3.0' ? /ok {3}package\.json is 2\.3\.0/ : /TODO package\.json is 2\.3\.0/);
   assert.match(check.stdout, /ok {3}feature registry is append-only since v2\.2\.0/);
   assert.match(check.stdout, /TODO hub registry sync ships first/);
   assert.match(check.stdout, /5 migration\(s\) ship in 2\.3\.0 - 2\.3\.0-remove-stale-temp-files, 2\.3\.0-features-client-toggles, 2\.3\.0-settings-owner-edits, 2\.3\.0-orders-manual-numbers, 2\.3\.0-products-v2/);

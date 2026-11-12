@@ -28,7 +28,7 @@ test('LG-1 CMS 1.8.1 data loads: old orders list and open, old products sell thr
       assert.equal(old.amount, 900);
       assert.equal(old.productName, 'Herreklipp');
       assert.deepEqual(old.lines, []);
-      assert.equal(old.number, '');
+      assert.equal(old.number, 'M-1', 'the first start numbers the sale the owner logged by hand');
       assert.equal((await api(base, admin, 'GET', '/orders/o-old')).data.customerEmail, 'kari@example.com');
       assert.equal((await api(base, admin, 'GET', '/orders/stats?range=all')).status, 200);
 
