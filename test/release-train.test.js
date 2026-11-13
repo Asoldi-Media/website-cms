@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TRAINS, appendOnlyErrors, evaluateCanary, hubPairStatus, hubSyncStatus, missingRequiredMigrations, registryDiff, releaseNotes, trainMigrations } from '../scripts/release-train.mjs';
+import { TRAINS, appendOnlyErrors, evaluateCanary, hubPairStatus, hubSyncStatus, missingRequiredMigrations, missingTrainFeatureKeys, registryDiff, releaseNotes, trainMigrations } from '../scripts/release-train.mjs';
 import { MIGRATIONS } from '../server/migrations.js';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/release-train.mjs', import.meta.url));
@@ -16,6 +16,27 @@ const NOW = Date.parse('2026-11-10T12:00:00Z');
 test('the three trains of the plan', () => {
   assert.deepEqual(Object.keys(TRAINS), ['2.3.0', '2.4.0', '2.5.0']);
   assert.deepEqual(TRAINS['2.5.0'].canaryStages, ['local-golden', 'canary-site', 'three-clients-72h', 'fleet']);
+});
+
+test('the 2.4.0 train names the feature keys it gives code to, and the check fails when one is missing', () => {
+  const keys = TRAINS['2.4.0'].featureKeys;
+  assert.deepEqual(keys, ['forms.wizard', 'changeRequests', 'reviews', 'reviews.onsite', 'reviews.google', 'site.media', 'site.consent', 'integrations.scripts', 'site.legalPages']);
+  const tree = JSON.parse(readFileSync(new URL('../server/feature-tree.json', import.meta.url), 'utf8'));
+  assert.deepEqual(missingTrainFeatureKeys('2.4.0', tree), [], 'every key is in the registry');
+  // Each key is in the registry since 2.3.0: the train adds no key for them.
+  const byKey = new Map(tree.nodes.map((node) => [node.key, node]));
+  for (const key of keys) assert.equal(byKey.get(key)?.since, '2.3.0', key);
+  // Control: a registry without one of the keys is reported.
+  const without = { ...tree, nodes: tree.nodes.filter((node) => node.key !== 'forms.wizard') };
+  assert.deepEqual(missingTrainFeatureKeys('2.4.0', without), ['forms.wizard']);
+  assert.deepEqual(missingTrainFeatureKeys('2.3.0', tree), [], 'a train without a key list has nothing to miss');
+  // The command prints the line, finds the changelog section, and leaves the version as a to-do until the release.
+  const check = spawnSync(process.execPath, [SCRIPT, 'check', '2.4.0', '--from', 'v2.3.0'], { encoding: 'utf8' });
+  assert.match(check.stdout, /ok {3}2\.4\.0 is a planned train - Commerce and content/);
+  assert.match(check.stdout, /ok {3}the 9 feature keys of 2\.4\.0 are in the registry - forms\.wizard, changeRequests, /);
+  assert.match(check.stdout, /ok {3}CHANGELOG\.md has a 2\.4\.0 section/);
+  const packageVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+  assert.match(check.stdout, packageVersion === '2.4.0' ? /ok {3}package\.json is 2\.4\.0/ : /TODO package\.json is 2\.4\.0/);
 });
 
 test('registry diff: the first registry only adds; removals, retyping and lost enum values are append-only errors', () => {

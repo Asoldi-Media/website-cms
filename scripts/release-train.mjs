@@ -10,6 +10,7 @@
  *   node scripts/release-train.mjs canary --version 2.3.0 <snapshot.json> [...]
  *
  * check: append-only feature registry (no key removed, renamed or retyped, no enum value lost),
+ *        the feature keys a train gives code to (TRAINS[v].featureKeys) are in the registry,
  *        the train's required data migrations (requiredMigrations / provides),
  *        the hub-registry-sync-first rule when keys were added, the train's migrations, the
  *        changelog section and the version in package.json.
@@ -42,7 +43,14 @@ export const TRAINS = Object.freeze({
       { provides: 'features.existing-site-email-defaults', why: 'first-boot features.json migration: existing sites get email.automations.welcome, email.automations.winback and email.notifications.checkoutStarted written off, so the registry default (welcome on) never starts new email on a live site' },
     ],
   },
-  '2.4.0': { name: 'Commerce and content', gate: 'Local golden runs + canary site + 3 low-traffic live clients for 72 h', canaryStages: ['local-golden', 'canary-site', 'three-clients-72h'] },
+  '2.4.0': {
+    name: 'Commerce and content',
+    gate: 'Local golden runs + canary site + 3 low-traffic live clients for 72 h',
+    canaryStages: ['local-golden', 'canary-site', 'three-clients-72h'],
+    // Feature keys that get their code in this train. Each is in the registry since 2.3.0, so the train adds
+    // no key and needs no hub registry sync for them; the check fails when one is missing or renamed.
+    featureKeys: ['forms.wizard', 'changeRequests', 'reviews', 'reviews.onsite', 'reviews.google', 'site.media', 'site.consent', 'integrations.scripts', 'site.legalPages'],
+  },
   '2.5.0': { name: 'Integrations and growth', gate: 'Local golden runs + canary site + staged fleet rollout', canaryStages: ['local-golden', 'canary-site', 'three-clients-72h', 'fleet'] },
 });
 
@@ -217,6 +225,12 @@ export function missingRequiredMigrations(version, migrations = MIGRATIONS) {
   return (TRAINS[version]?.requiredMigrations || []).filter((r) => !provided.has(r.provides));
 }
 
+/** Feature keys a train gives code to (TRAINS[v].featureKeys) that the registry does not hold. */
+export function missingTrainFeatureKeys(version, tree) {
+  const keys = new Set((Array.isArray(tree?.nodes) ? tree.nodes : []).map((node) => node.key));
+  return (TRAINS[version]?.featureKeys || []).filter((key) => !keys.has(key));
+}
+
 /** Markdown release note for a train. */
 export function releaseNotes({ version, diff, migrations = trainMigrations(version), canary = [] }) {
   const train = TRAINS[version];
@@ -307,6 +321,11 @@ function main(argv) {
   add(changelogState(changelog, version) === 'ok', `CHANGELOG.md has a ${version} section`);
   const appendErrors = appendOnlyErrors(diff);
   add(appendErrors.length === 0, `feature registry is append-only since ${from || '(no earlier registry)'}`, appendErrors.join('; '));
+  const trainKeys = TRAINS[version]?.featureKeys || [];
+  if (trainKeys.length) {
+    const missingKeys = missingTrainFeatureKeys(version, cmsTree);
+    add(missingKeys.length === 0, `the ${trainKeys.length} feature keys of ${version} are in the registry`, missingKeys.length ? `missing: ${missingKeys.join(', ')}` : trainKeys.join(', '));
+  }
   const hubTreeFile = flags.hub ? path.join(path.resolve(flags.hub), 'data', 'cms-feature-tree.json') : null;
   const hubTree = hubTreeFile && existsSync(hubTreeFile) ? readJsonFile(hubTreeFile) : null;
   if (flags.hub && !hubTree) add(false, 'hub copy found', `${hubTreeFile} does not exist yet (hub sync)`);

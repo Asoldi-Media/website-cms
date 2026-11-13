@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.4.0 (unreleased)
+
+- The 2.4 train is open. Its work lands here as it merges and reaches no client site before the 2.4.0 release: website forms with the service-picker wizard (`forms.wizard`) and change requests (`changeRequests`), reviews (`reviews`, `reviews.onsite`, `reviews.google`) and media details (`site.media`), the consent banner (`site.consent`, `integrations.scripts`) and legal pages (`site.legalPages`). The feature keys are already in the registry since 2.3.0; this train gives them their code. `node scripts/release-train.mjs check 2.4.0` lists the keys and fails when one is missing from the registry.
+
 ## 2.3.1 (unreleased)
 
 - Visit statistics are kept 26 months. The daily retention job reports the day files past that (store `analytics-events`) and removes them only in `delete` mode. A `before-retention` backup holding the expired day files is made before the first removal of day files on a site, also on a site that has deleted before. Export and erase cover visit rows whose page address holds the address as written or percent-encoded. The stored event type is cut to 40 characters.

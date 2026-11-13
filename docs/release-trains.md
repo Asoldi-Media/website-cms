@@ -10,6 +10,27 @@ The CMS ships in three trains. Each train is released, canaried and rolled out a
 
 `scripts/release-train.mjs` holds the same table (`TRAINS`).
 
+## 2.4.0 is open
+
+The 2.4 train is being built. Nothing in it reaches a client site before the 2.4.0 release, and its migrations are
+named `2.4.0-...`. These feature keys get their code in this train. Each is in the registry since 2.3.0, so the
+train adds no key for them and needs no hub registry sync on their account:
+
+| Feature key | What the train builds behind it |
+|---|---|
+| `forms.wizard` | The service-picker wizard on website forms |
+| `changeRequests` | Change requests from the admin to Asoldi |
+| `reviews`, `reviews.onsite`, `reviews.google` | Reviews: moderation, on-site display and Google reviews |
+| `site.media` | Media details (alt text, captions, usage) |
+| `site.consent`, `integrations.scripts` | The consent banner and the scripts it controls |
+| `site.legalPages` | Legal pages (terms, privacy, cookies) |
+
+`TRAINS['2.4.0'].featureKeys` holds the same list. `node scripts/release-train.mjs check 2.4.0 --from v2.3.0` prints
+it and fails when a key is missing from the registry. Until the release, its `package.json is 2.4.0` line is a
+to-do: the version is set by `node scripts/release.mjs 2.4.0` at step 3 of the checklist. A feature key the train
+turns out to need is added to `server/feature-tree.json` by the integrator, never inside a work branch, and then the
+hub registry sync ships first (step 2).
+
 ## Checklist for one train
 
 Nothing here changes a Hostinger environment variable. Pushes are done by a developer, never by an automated agent.

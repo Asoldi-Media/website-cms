@@ -1,0 +1,619 @@
+{
+  "$comment": "Synthetic fixture for the wizard shapes (version 1). Invented clients, sites and texts only: .test and .example hosts, reserved numbers, no real run. Neutral copy: no plan ids, no private file names. Committed in the client CMS as test/fixtures/contracts/wizard.json; the shapes and rules are in wizard.md next to this folder.",
+  "name": "wizard",
+  "version": 1,
+  "provenance": {
+    "scope": "file",
+    "kind": "contract-rule",
+    "source": "wizard.md (neutral copy of the shapes and rules)"
+  },
+  "validationNote": "expect.code must be among the codes the validator reports; a validator may report more than one",
+  "idRules": {
+    "wizard": "^[a-z0-9][a-z0-9_-]{0,59}$",
+    "step": "^[a-z0-9][a-z0-9_-]{0,39}$",
+    "option": "^[a-z0-9][a-z0-9_-]{0,39}$",
+    "reserved": [
+      "final"
+    ],
+    "hostBlock": "data-asoldi-bind=\"cms:form.wizard/<wizard id>\"",
+    "cmsSlot": "data-cms-slot=\"form.wizard\" data-cms-wizard=\"<wizard id>\""
+  },
+  "canonical": {
+    "id": "canonical-branching",
+    "wizard": {
+      "id": "wz_1",
+      "title": "Hva trenger du hjelp med?",
+      "steps": [
+        {
+          "id": "s1",
+          "question": "Hva gjelder det?",
+          "type": "single",
+          "options": [
+            {
+              "id": "o1",
+              "label": "Klipp",
+              "next": "s2",
+              "tag": "klipp"
+            },
+            {
+              "id": "o2",
+              "label": "Farge",
+              "next": "s3",
+              "tag": "farge"
+            }
+          ]
+        },
+        {
+          "id": "s2",
+          "question": "Hvem er timen for?",
+          "type": "single",
+          "options": [
+            {
+              "id": "o1",
+              "label": "Voksen",
+              "next": "final",
+              "tag": "voksen"
+            },
+            {
+              "id": "o2",
+              "label": "Barn",
+              "next": "final",
+              "tag": "barn"
+            }
+          ]
+        },
+        {
+          "id": "s3",
+          "question": "Beskriv ønsket kort",
+          "type": "text",
+          "next": "final"
+        }
+      ],
+      "final": {
+        "fields": [
+          "name",
+          "email",
+          "phone",
+          "message"
+        ],
+        "destination": {
+          "type": "inbox",
+          "listId": ""
+        },
+        "submitText": "Send"
+      }
+    },
+    "expect": {
+      "valid": true,
+      "normalizedEqualsInput": true
+    }
+  },
+  "fieldList": {
+    "id": "brief-spec-field-list",
+    "wizard": {
+      "id": "request",
+      "title": "Forespørsel",
+      "steps": [
+        {
+          "id": "need",
+          "title": "Hva trenger du?",
+          "fields": [
+            {
+              "key": "service",
+              "type": "select",
+              "options": [
+                "Klipp",
+                "Farge"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "details",
+          "title": "Fortell mer",
+          "fields": [
+            {
+              "key": "message",
+              "type": "textarea"
+            }
+          ]
+        },
+        {
+          "id": "contact",
+          "title": "Kontaktinformasjon",
+          "fields": [
+            {
+              "key": "name",
+              "type": "text"
+            },
+            {
+              "key": "email",
+              "type": "email"
+            },
+            {
+              "key": "phone",
+              "type": "text"
+            }
+          ]
+        }
+      ]
+    },
+    "expectNormalized": {
+      "id": "request",
+      "title": "Forespørsel",
+      "steps": [
+        {
+          "id": "need-service",
+          "question": "Hva trenger du?",
+          "type": "single",
+          "options": [
+            {
+              "id": "o1",
+              "label": "Klipp",
+              "tag": "klipp"
+            },
+            {
+              "id": "o2",
+              "label": "Farge",
+              "tag": "farge"
+            }
+          ]
+        }
+      ],
+      "final": {
+        "fields": [
+          "message",
+          "name",
+          "email",
+          "phone"
+        ],
+        "destination": {
+          "type": "inbox",
+          "listId": ""
+        },
+        "submitText": "Send"
+      }
+    }
+  },
+  "idempotence": {
+    "id": "normalize-twice",
+    "input": "brief-spec-field-list",
+    "expect": "normalize(normalize(x)) deep-equals normalize(x)"
+  },
+  "publicView": {
+    "id": "public-get",
+    "wizardId": "wz_1",
+    "expectAbsentPaths": [
+      "final.destination"
+    ]
+  },
+  "submissions": [
+    {
+      "id": "branch-klipp-barn",
+      "wizardId": "wz_1",
+      "body": {
+        "answers": [
+          {
+            "stepId": "s1",
+            "optionIds": [
+              "o1"
+            ]
+          },
+          {
+            "stepId": "s2",
+            "optionIds": [
+              "o2"
+            ]
+          }
+        ],
+        "fields": {
+          "name": "Test Person",
+          "email": "kunde@salon.test",
+          "phone": "+47 00 00 00 00",
+          "message": ""
+        },
+        "hp": ""
+      },
+      "expect": {
+        "status": 200,
+        "summary": [
+          {
+            "step": "s1",
+            "question": "Hva gjelder det?",
+            "value": "Klipp",
+            "tags": [
+              "klipp"
+            ]
+          },
+          {
+            "step": "s2",
+            "question": "Hvem er timen for?",
+            "value": "Barn",
+            "tags": [
+              "barn"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "branch-farge-text",
+      "wizardId": "wz_1",
+      "body": {
+        "answers": [
+          {
+            "stepId": "s1",
+            "optionIds": [
+              "o2"
+            ]
+          },
+          {
+            "stepId": "s3",
+            "text": "Kobberbrun"
+          }
+        ],
+        "fields": {
+          "name": "Test Person",
+          "email": "kunde@salon.test",
+          "message": ""
+        },
+        "hp": ""
+      },
+      "expect": {
+        "status": 200
+      }
+    },
+    {
+      "id": "honeypot",
+      "wizardId": "wz_1",
+      "body": {
+        "answers": [
+          {
+            "stepId": "s1",
+            "optionIds": [
+              "o1"
+            ]
+          },
+          {
+            "stepId": "s2",
+            "optionIds": [
+              "o1"
+            ]
+          }
+        ],
+        "fields": {
+          "name": "Bot",
+          "email": "bot@spam.test"
+        },
+        "hp": "filled"
+      },
+      "expect": {
+        "status": 400,
+        "code": "rejected",
+        "stored": 0
+      }
+    },
+    {
+      "id": "impossible-path",
+      "wizardId": "wz_1",
+      "body": {
+        "answers": [
+          {
+            "stepId": "s1",
+            "optionIds": [
+              "o1"
+            ]
+          },
+          {
+            "stepId": "s3",
+            "text": "x"
+          }
+        ],
+        "fields": {
+          "email": "kunde@salon.test"
+        },
+        "hp": ""
+      },
+      "expect": {
+        "status": 400,
+        "code": "bad-path"
+      }
+    },
+    {
+      "id": "feature-off",
+      "wizardId": "wz_1",
+      "note": "forms.wizard off",
+      "expect": {
+        "status": 404,
+        "code": "disabled"
+      }
+    }
+  ],
+  "invalidWizards": [
+    {
+      "id": "cycle",
+      "wizard": {
+        "id": "wz_2",
+        "title": "Hva trenger du hjelp med?",
+        "steps": [
+          {
+            "id": "s1",
+            "question": "Hva gjelder det?",
+            "type": "single",
+            "options": [
+              {
+                "id": "o1",
+                "label": "Klipp",
+                "next": "s2",
+                "tag": "klipp"
+              },
+              {
+                "id": "o2",
+                "label": "Farge",
+                "next": "s3",
+                "tag": "farge"
+              }
+            ]
+          },
+          {
+            "id": "s2",
+            "question": "Hvem er timen for?",
+            "type": "single",
+            "options": [
+              {
+                "id": "o1",
+                "label": "Voksen",
+                "next": "s1"
+              }
+            ]
+          },
+          {
+            "id": "s3",
+            "question": "Beskriv ønsket kort",
+            "type": "text",
+            "next": "final"
+          }
+        ],
+        "final": {
+          "fields": [
+            "name",
+            "email",
+            "phone",
+            "message"
+          ],
+          "destination": {
+            "type": "inbox",
+            "listId": ""
+          },
+          "submitText": "Send"
+        }
+      },
+      "expect": {
+        "code": "wizard-cycle"
+      }
+    },
+    {
+      "id": "unknown-next",
+      "wizard": {
+        "id": "wz_3",
+        "title": "Hva trenger du hjelp med?",
+        "steps": [
+          {
+            "id": "s1",
+            "question": "Hva gjelder det?",
+            "type": "single",
+            "options": [
+              {
+                "id": "o1",
+                "label": "Klipp",
+                "next": "s9"
+              }
+            ]
+          }
+        ],
+        "final": {
+          "fields": [
+            "name",
+            "email",
+            "phone",
+            "message"
+          ],
+          "destination": {
+            "type": "inbox",
+            "listId": ""
+          },
+          "submitText": "Send"
+        }
+      },
+      "expect": {
+        "code": "wizard-unknown-next"
+      }
+    },
+    {
+      "id": "bad-id",
+      "wizard": {
+        "id": "Wz 4",
+        "title": "Hva trenger du hjelp med?",
+        "steps": [
+          {
+            "id": "s1",
+            "question": "Hva gjelder det?",
+            "type": "single",
+            "options": [
+              {
+                "id": "o1",
+                "label": "Klipp",
+                "next": "s2",
+                "tag": "klipp"
+              },
+              {
+                "id": "o2",
+                "label": "Farge",
+                "next": "s3",
+                "tag": "farge"
+              }
+            ]
+          },
+          {
+            "id": "s2",
+            "question": "Hvem er timen for?",
+            "type": "single",
+            "options": [
+              {
+                "id": "o1",
+                "label": "Voksen",
+                "next": "final",
+                "tag": "voksen"
+              },
+              {
+                "id": "o2",
+                "label": "Barn",
+                "next": "final",
+                "tag": "barn"
+              }
+            ]
+          },
+          {
+            "id": "s3",
+            "question": "Beskriv ønsket kort",
+            "type": "text",
+            "next": "final"
+          }
+        ],
+        "final": {
+          "fields": [
+            "name",
+            "email",
+            "phone",
+            "message"
+          ],
+          "destination": {
+            "type": "inbox",
+            "listId": ""
+          },
+          "submitText": "Send"
+        }
+      },
+      "expect": {
+        "code": "wizard-bad-id"
+      }
+    },
+    {
+      "id": "duplicate-step",
+      "wizard": {
+        "id": "wz_5",
+        "title": "Hva trenger du hjelp med?",
+        "steps": [
+          {
+            "id": "s1",
+            "question": "Hva gjelder det?",
+            "type": "single",
+            "options": [
+              {
+                "id": "o1",
+                "label": "Klipp",
+                "next": "s2",
+                "tag": "klipp"
+              },
+              {
+                "id": "o2",
+                "label": "Farge",
+                "next": "s3",
+                "tag": "farge"
+              }
+            ]
+          },
+          {
+            "id": "s1",
+            "question": "Beskriv ønsket kort",
+            "type": "text",
+            "next": "final"
+          }
+        ],
+        "final": {
+          "fields": [
+            "name",
+            "email",
+            "phone",
+            "message"
+          ],
+          "destination": {
+            "type": "inbox",
+            "listId": ""
+          },
+          "submitText": "Send"
+        }
+      },
+      "expect": {
+        "code": "wizard-duplicate-step"
+      }
+    },
+    {
+      "id": "no-contact-field",
+      "wizard": {
+        "id": "wz_6",
+        "title": "Hva trenger du hjelp med?",
+        "steps": [
+          {
+            "id": "s1",
+            "question": "Hva gjelder det?",
+            "type": "single",
+            "options": [
+              {
+                "id": "o1",
+                "label": "Klipp",
+                "next": "s2",
+                "tag": "klipp"
+              },
+              {
+                "id": "o2",
+                "label": "Farge",
+                "next": "s3",
+                "tag": "farge"
+              }
+            ]
+          },
+          {
+            "id": "s2",
+            "question": "Hvem er timen for?",
+            "type": "single",
+            "options": [
+              {
+                "id": "o1",
+                "label": "Voksen",
+                "next": "final",
+                "tag": "voksen"
+              },
+              {
+                "id": "o2",
+                "label": "Barn",
+                "next": "final",
+                "tag": "barn"
+              }
+            ]
+          },
+          {
+            "id": "s3",
+            "question": "Beskriv ønsket kort",
+            "type": "text",
+            "next": "final"
+          }
+        ],
+        "final": {
+          "fields": [
+            "name",
+            "message"
+          ],
+          "destination": {
+            "type": "inbox",
+            "listId": ""
+          },
+          "submitText": "Send"
+        }
+      },
+      "expect": {
+        "code": "wizard-no-contact-field"
+      }
+    }
+  ]
+}
