@@ -144,7 +144,7 @@ export function createAnalyticsEventStore(dataPath) {
             if (!groups.has(day))
                 groups.set(day, []);
             groups.get(day).push({
-                type: String(event.type || 'pageview'),
+                type: String(event.type || 'pageview').slice(0, 40),
                 visitorId: String(event.visitorId || '').slice(0, 80),
                 sessionId: String(event.sessionId || '').slice(0, 80),
                 device: DEVICE_CLASSES.includes(event.device) ? event.device : event.ua ? deviceClassOf(event.ua) : '',

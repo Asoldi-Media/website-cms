@@ -2,6 +2,7 @@
 // span in the raw text and only counts it when the decoded neighbours are a whole address.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
 import { addressMatcher, urlAddressMatcher } from '../server/privacy/match.js';
 
 const ADDRESS = 'an@example.no';
@@ -90,4 +91,76 @@ test('without a percent escape near the address, the written form matches addres
     assert.equal(match.test(text), plain.test(text), text);
     assert.equal(match.replace(text, '[slettet]'), plain.replace(text, '[slettet]'), text);
   }
+});
+
+test('many whole addresses in one long value are all replaced in under a second', { timeout: 20000 }, () => {
+  const text = 'an%40example.no '.repeat(20000);
+  const started = performance.now();
+  const hit = match.test(text);
+  const replaced = match.replace(text, '[slettet]');
+  const elapsed = performance.now() - started;
+  assert.equal(hit, true);
+  assert.equal(replaced, '[slettet] '.repeat(20000));
+  assert.ok(elapsed < 1000, elapsed);
+});
+
+test('many addresses that continue a longer local part are left unchanged in under a second', { timeout: 20000 }, () => {
+  const text = 'jan%40example.no '.repeat(20000);
+  const started = performance.now();
+  const hit = match.test(text);
+  const replaced = match.replace(text, '[slettet]');
+  const elapsed = performance.now() - started;
+  assert.equal(hit, false);
+  assert.equal(replaced, text);
+  assert.ok(elapsed < 1000, elapsed);
+});
+
+test('a plus on each side of many addresses in a query is a space and every span is replaced', { timeout: 20000 }, () => {
+  const text = `/s?q=${'x+an%40example.no+'.repeat(20000)}`;
+  const started = performance.now();
+  const hit = match.test(text);
+  const replaced = match.replace(text, '[slettet]');
+  const elapsed = performance.now() - started;
+  assert.equal(hit, true);
+  assert.equal(replaced, `/s?q=${'x+[slettet]+'.repeat(20000)}`);
+  assert.ok(elapsed < 1000, elapsed);
+});
+
+test('neighbours past a short window still count the same as on the whole value', () => {
+  const pad = 'a'.repeat(5000);
+  assert.equal(match.test(`${pad}%20an%40example.no%20${pad}`), true);
+  assert.equal(match.test(`${pad}jan%40example.no`), false);
+  assert.equal(match.test(`an%40example.no%2Eshop${pad}`), false);
+  assert.equal(match.test(`an%40example.no%2E ${pad}`), true);
+  assert.equal(match.test(`${pad}%252520an%40example.no`), true);
+  const thrice = (ch) => encodeURIComponent(encodeURIComponent(encodeURIComponent(ch)));
+  const encodedPad = '%25'.repeat(3000);
+  // U+1D482 is a letter, so it continues the local part. An emoji does not.
+  assert.equal(match.test(`${encodedPad}${thrice('\u{1D482}')}an%40example.no`), false);
+  assert.equal(match.test(`${encodedPad}${thrice('\u{1F600}')}an%40example.no`), true);
+  assert.equal(match.test(`/s?q=${pad}+an%40example.no`), true);
+  assert.equal(match.test(`/${pad}+an%40example.no`), false);
+});
+
+test('an escape that only forms in a later round is still decoded next to the address', () => {
+  // %25%32c is %2c after one round and a comma after two; %2%3541 is %2541, then %41, then A.
+  assert.equal(match.test('/k/%25%32can%40example.no'), true);
+  assert.equal(match.replace('/k/%25%32can%40example.no', '[slettet]'), '/k/%25%32c[slettet]');
+  assert.equal(match.test('/k/an%40example.no%2%3541'), false);
+  assert.equal(match.test('/k/%2541an%40example.no'), false);
+  assert.equal(match.test("/k/o%27an%40example.no"), false);
+  assert.equal(match.test("/k/%20'an%40example.no"), true);
+  assert.equal(match.test('/k/an%40example.no.%41'), false);
+  assert.equal(match.test('/k/an%40example.no.%20'), true);
+});
+
+test('an encoded space before each of many addresses is decoded in under a second', { timeout: 20000 }, () => {
+  const text = '%20an%40example.no'.repeat(5000);
+  const started = performance.now();
+  const hit = match.test(text);
+  const replaced = match.replace(text, '[slettet]');
+  const elapsed = performance.now() - started;
+  assert.equal(hit, true);
+  assert.equal(replaced, '%20[slettet]'.repeat(5000));
+  assert.ok(elapsed < 1000, elapsed);
 });

@@ -3,6 +3,7 @@
 // the before-retention backup has copied them. The cutoff day itself stays.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -396,6 +397,50 @@ test('day files that cannot be listed are still copied before a first removal on
     const extra = path.join(sets[0].dir, 'extra', 'cms', 'analytics-events');
     for (const day of EXPIRED) assert.deepEqual(readFileSync(path.join(extra, `${day}.jsonl`)), before[`${day}.jsonl`].text);
     assert.equal(report.storeFirstDeletion['analytics-events'].backupId, sets[0].id);
+  } finally {
+    rmSync(dataPath, { recursive: true, force: true });
+  }
+});
+
+test('append cuts the stored event type to 40 characters', () => {
+  const dataPath = mkdtempSync(path.join(tmpdir(), 'asoldi-analytics-type-'));
+  try {
+    const store = createAnalyticsEventStore(dataPath);
+    const at = '2026-11-01T12:00:00.000Z';
+    store.append([
+      { type: 'x'.repeat(5000), at },
+      { type: 'cta', at },
+      { path: '/om', at },
+    ]);
+    const rows = store.read(Date.parse(at), Date.parse(at));
+    assert.equal(rows.length, 3);
+    assert.equal(rows[0].type.length, 40);
+    assert.equal(rows[0].type, 'x'.repeat(40));
+    assert.equal(rows[1].type, 'cta');
+    assert.equal(rows[2].type, 'pageview');
+  } finally {
+    rmSync(dataPath, { recursive: true, force: true });
+  }
+});
+
+test('export and erase redact an address repeated through a long page address', { timeout: 20000 }, async () => {
+  const dataPath = mkdtempSync(path.join(tmpdir(), 'asoldi-analytics-long-'));
+  try {
+    const dir = eventsDir(dataPath);
+    mkdirSync(dir, { recursive: true });
+    const page = `/s?q=${'an%40example.no '.repeat(20000)}`;
+    const row = { type: 'pageview', path: page, at: '2026-11-01T12:00:00.000Z' };
+    writeFileSync(path.join(dir, '2026-11-01.jsonl'), `${JSON.stringify(row)}\n`);
+    const { registry } = openRegistry(dataPath);
+    const started = performance.now();
+    const exported = await registry.exportFor('an@example.no');
+    const erased = await registry.erase('an@example.no', { actor: 'test', reason: 'test' });
+    const elapsed = performance.now() - started;
+    assert.deepEqual(exported.stores['analytics-events'], [row]);
+    assert.deepEqual(erased.results['analytics-events'], { action: 'redact', changed: 1 });
+    const stored = JSON.parse(readFileSync(path.join(dir, '2026-11-01.jsonl'), 'utf8'));
+    assert.equal(stored.path, `/s?q=${'[slettet] '.repeat(20000)}`);
+    assert.ok(elapsed < 3000, elapsed);
   } finally {
     rmSync(dataPath, { recursive: true, force: true });
   }
