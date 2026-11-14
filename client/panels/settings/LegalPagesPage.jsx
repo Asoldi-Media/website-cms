@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from '../../api.js';
-import { fmt, useT } from '../../i18n/index.js';
+import { useT } from '../../i18n/index.js';
 import { Banner, Skeleton } from '../../ui/Feedback.jsx';
 import { Input, Select, Textarea } from '../../ui/Field.jsx';
 import { Card } from '../../ui/Layout.jsx';
@@ -68,7 +68,7 @@ export function LegalPagesPage({ ctx }) {
       {owner ? null : <p className="text-sm text-muted">{t('legalPage.readOnly')}</p>}
       {state.enabled ? null : <Banner tone="warning">{t('legalPage.featureOff')}</Banner>}
       {check.status === 'pass' ? null : (
-        <Banner tone={check.blocking ? 'danger' : 'warning'}>{fmt(t('legalPage.check.missing'), { pages: check.missing.concat(check.unreachable).map((kind) => t(KIND_LABEL[kind])).join(', ') })}</Banner>
+        <Banner tone={check.blocking ? 'danger' : 'warning'}>{t('legalPage.check.missing', { pages: check.missing.concat(check.unreachable).map((kind) => t(KIND_LABEL[kind])).join(', ') })}</Banner>
       )}
       {state.sellerMissing.length ? <Banner tone="warning">{t('legalPage.sellerMissing')}</Banner> : null}
       <Card title={t('legalPage.title')}>
@@ -88,7 +88,7 @@ export function LegalPagesPage({ ctx }) {
               <Input label={t('legalPage.externalUrl')} value={form.settings[URL_FIELD[row.kind]]} disabled={!owner} onChange={(value) => setSetting({ [URL_FIELD[row.kind]]: value })} />
             ) : row.applicable ? (
               <>
-                <p className="text-sm">{fmt(t('legalPage.version'), { version: row.version, path: row.path })}</p>
+                <p className="text-sm">{t('legalPage.version', { version: row.version, path: row.path })}</p>
                 <Textarea label={t('legalPage.extra')} hint={t('legalPage.extraHint')} value={form.extra[row.kind]} disabled={!owner} onChange={(value) => setExtra({ [row.kind]: value })} />
               </>
             ) : (
