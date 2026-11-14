@@ -40,13 +40,24 @@ export function isSiteEditorRequest(req) {
     const flag = req?.query?.['asoldi-edit'];
     return flag === '1' || flag === 'true';
 }
-/** HTML with the public CMS scripts inserted. */
-export function preparePublicHtml(html, { editor = false, analytics = false, siteHost = '', cookiesUrl = '' } = {}) {
+function wizardEnabled(cms) {
+    try {
+        if (!cms?.featureStore?.isEffective)
+            return false;
+        return cms.featureStore.isEffective(cms.hubConfig?.current?.() || {}, 'forms.wizard') === true;
+    }
+    catch {
+        return false;
+    }
+}
+/** HTML with the public CMS scripts inserted. The wizard script is added only where a slot exists and the feature is on. */
+export function preparePublicHtml(html, { editor = false, analytics = false, siteHost = '', cookiesUrl = '', wizard = false } = {}) {
     return injectSiteRuntimes(html, {
         editor,
         analytics,
         siteHost,
         cookiesUrl,
+        wizard,
         injectAnalytics: injectAnalyticsTracker,
     });
 }
@@ -86,7 +97,7 @@ function v2TrackerFor(app, publicPath, cms) {
         publicPath,
         getCms: () => cms || cmsFromApp(app),
         resolvePublicHtml,
-        preparePublicHtml,
+        preparePublicHtml: (html, opts) => preparePublicHtml(html, { ...opts, wizard: wizardEnabled(cms || cmsFromApp(app)) }),
         isSiteEditorRequest,
     });
 }
@@ -134,6 +145,7 @@ export function mountPublicHtmlTracker(app, publicPath, { siteSeed, siteSeedPath
                 analytics: !editor && isPublicAnalyticsEnabled(),
                 siteHost: req.hostname || '',
                 cookiesUrl: cookiesPageRoute(seed()),
+                wizard: wizardEnabled(cms || cmsFromApp(app)),
             });
             res.setHeader('Content-Type', 'text/html; charset=utf-8');
             res.send(html);

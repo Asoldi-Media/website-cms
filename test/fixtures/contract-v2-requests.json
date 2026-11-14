@@ -1214,7 +1214,7 @@
     {
       "name": "form.wizard",
       "kind": "slot",
-      "since": "2.5.0",
+      "since": "2.3.0",
       "requester": "platform",
       "implementedBy": "platform"
     },
@@ -1228,7 +1228,7 @@
     {
       "name": "data-cms-wizard",
       "kind": "attribute",
-      "since": "2.5.0",
+      "since": "2.3.0",
       "requester": "platform",
       "implementedBy": "platform"
     },

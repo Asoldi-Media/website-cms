@@ -512,3 +512,80 @@ export function sectionPromptLines(names = SECTION_NAMES) {
   }
   return out;
 }
+
+const WIZARD_CONTACT_KEYS = ['name', 'email', 'phone', 'message'];
+
+function wizardClone(value) {
+  return value && typeof value === 'object' ? JSON.parse(JSON.stringify(value)) : value;
+}
+
+function wizardStepId(value) {
+  return String(value || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+}
+
+function wizardTag(label) {
+  return String(label || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+}
+
+function wizardFieldType(type) {
+  const name = String(type || '').toLowerCase();
+  if (name === 'select' || name === 'radio') return 'single';
+  if (name === 'multiselect' || name === 'checkbox') return 'multi';
+  return 'text';
+}
+
+/**
+ * Canonical wizard shape. A wizard whose steps carry `fields` becomes one question per
+ * non-contact field, in order; name, email, phone and message go to `final.fields` and
+ * never become questions. A wizard that is already canonical is returned unchanged.
+ * Normalising twice is the same as normalising once.
+ * @param {object} input
+ * @returns {object}
+ */
+export function normalizeWizard(input) {
+  const wizard = input && typeof input === 'object' ? input : {};
+  const steps = Array.isArray(wizard.steps) ? wizard.steps : [];
+  if (!steps.some((step) => Array.isArray(step?.fields))) return wizardClone(wizard);
+  const questions = [];
+  const finalFields = [];
+  for (const step of steps) {
+    const fields = Array.isArray(step?.fields) ? step.fields : [];
+    fields.forEach((field, index) => {
+      const key = String(field?.key || '');
+      if (WIZARD_CONTACT_KEYS.includes(key)) {
+        if (!finalFields.includes(key)) finalFields.push(key);
+        return;
+      }
+      const type = wizardFieldType(field?.type);
+      const row = {
+        id: wizardStepId(`${step?.id || ''}-${key}`),
+        question: String(field?.label || '').trim() || (index === 0 ? String(step?.title || '') : '') || key,
+        type,
+      };
+      if (type === 'single' || type === 'multi') {
+        row.options = (Array.isArray(field?.options) ? field.options : []).map((label, i) => {
+          const text = String(label);
+          const option = { id: `o${i + 1}`, label: text };
+          const tag = wizardTag(text);
+          if (tag) option.tag = tag;
+          return option;
+        });
+      }
+      questions.push(row);
+    });
+  }
+  const sourceFinal = wizard.final && typeof wizard.final === 'object' ? wizard.final : {};
+  const destination = sourceFinal.destination && typeof sourceFinal.destination === 'object'
+    ? { type: sourceFinal.destination.type === 'list' ? 'list' : 'inbox', listId: String(sourceFinal.destination.listId || '') }
+    : { type: 'inbox', listId: '' };
+  return {
+    id: wizard.id,
+    title: wizard.title,
+    steps: questions,
+    final: {
+      fields: finalFields.length ? finalFields : ['name', 'email', 'phone', 'message'],
+      destination,
+      submitText: sourceFinal.submitText || 'Send',
+    },
+  };
+}

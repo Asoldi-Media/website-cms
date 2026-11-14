@@ -35,6 +35,7 @@ import { createCustomerAccessLog, customerAccessStore } from './access-log.js';
 import { createPiiHasher } from './ip-hash.js';
 import { addressMatcher } from './match.js';
 import { readPrivacySettings } from './settings.js';
+import { changeRequestOutboxStore } from '../change-requests.js';
 
 /** At most this many address tombstones go into one retention audit row. */
 export const RETENTION_AUDIT_EMAILS_MAX = 500;
@@ -358,5 +359,6 @@ export function createPrivacyRegistry({ dataPath, clock = () => Date.now(), log 
 
     register({ ...BACKUPS_STORE, owner: 'platform' });
     register(customerAccessStore(accessLog));
+    register(changeRequestOutboxStore(dataPath));
     return { register, list, exportFor, erase, applyRetention, retentionReport, retentionHeartbeat, retentionMode: currentMode, auditRows, noteExport, accessLog, has: (id) => stores.has(id) };
 }

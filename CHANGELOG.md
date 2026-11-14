@@ -3,6 +3,8 @@
 ## 2.4.0 (unreleased)
 
 - The 2.4 train is open. Its work lands here as it merges and reaches no client site before the 2.4.0 release: website forms with the service-picker wizard (`forms.wizard`) and change requests (`changeRequests`), reviews (`reviews`, `reviews.onsite`, `reviews.google`) and media details (`site.media`), the consent banner (`site.consent`, `integrations.scripts`) and legal pages (`site.legalPages`). The feature keys are already in the registry since 2.3.0; this train gives them their code. `node scripts/release-train.mjs check 2.4.0` lists the keys and fails when one is missing from the registry.
+- Change requests: the admin can send one to the hub and read the list back (`/api/cms/change-requests`). A hub that cannot be reached keeps the request in a local outbox and retries it; the monthly meter only displays the hub's quota.
+- Service-picker wizard (`forms.wizard`, off until it is switched on): a canonical wizard is stored, a field list is normalised on read, the public wizard omits its destination, and a submission lands in the inbox or a list. The browser runtime is added only where a wizard slot exists.
 
 ## 2.3.1 (unreleased)
 
