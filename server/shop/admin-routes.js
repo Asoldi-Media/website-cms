@@ -21,6 +21,7 @@ import { isSignInFileName } from '../secret.js';
 import { isReadOnlyOrder, listUnifiedOrders, toUnifiedOrder, unifiedOrders } from '../orders.js';
 import { importOrders, parseImportInput } from '../orders-import.js';
 import { SHOP_MODE_VALUES } from '../shop-mode.js';
+import { adminReview, moderateReview } from '../reviews.js';
 
 /** What the bulk order endpoint does. */
 const BULK_ACTIONS = Object.freeze(['ship', 'label', 'cancel', 'print', 'export']);
@@ -242,13 +243,13 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
     }
   });
 
-  router.get('/shop/admin/reviews', adminAuth, (_req, res) => res.json(db.list('reviews').reverse()));
+  router.get('/shop/admin/reviews', adminAuth, (_req, res) => res.json(db.list('reviews').reverse().map(adminReview)));
   router.put('/shop/admin/reviews/:id', adminAuth, (req, res) => {
     const row = db.find('reviews', (r) => r.id === req.params.id);
     if (!row) return res.status(404).json({ message: 'Fant ikke omtalen.' });
-    if (['approved', 'rejected', 'pending'].includes(req.body?.status)) row.status = req.body.status;
-    if (req.body?.reply !== undefined) row.reply = clean(req.body.reply, 1000);
-    res.json(db.upsert('reviews', row));
+    const result = moderateReview(row, req.body || {});
+    if (!result.ok) return res.status(result.status || 400).json({ message: result.message });
+    res.json(db.upsert('reviews', result.review));
   });
   router.delete('/shop/admin/reviews/:id', adminAuth, (req, res) => res.status(db.remove('reviews', req.params.id) ? 200 : 404).json({ ok: true }));
 

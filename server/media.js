@@ -1,8 +1,11 @@
 /** Uploads on the Hostinger disk (`cms/uploads`), served at `/api/cms/uploads/<name>`. */
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync } from 'fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, unlinkSync } from 'fs';
 import { writeJsonAtomic } from './atomic-write.js';
+import { imageSize } from './image-size.js';
 import { basename, extname, join, resolve } from 'path';
 const INDEX_FILE = 'media-index.json';
+const MEDIA_SOURCES = new Set(['upload', 'client', 'stock', 'generated']);
+const HEAD_BYTES = 65536;
 const EXTENSIONS = {
     image: ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.avif'],
     video: ['.mp4', '.webm', '.mov', '.m4v'],
@@ -43,6 +46,22 @@ export function isAllowedMediaName(name = '') {
 /** MIME type for an upload name, or application/octet-stream. */
 export function mediaMimeForName(name = '') {
     return MIME_BY_EXT[extname(String(name || '')).toLowerCase()] || 'application/octet-stream';
+}
+/** Width and height from the first 64KB, or null when the header is incomplete. */
+function readDimensions(filePath) {
+    let fd;
+    try {
+        fd = openSync(filePath, 'r');
+        const buf = Buffer.alloc(HEAD_BYTES);
+        const n = readSync(fd, buf, 0, HEAD_BYTES, 0);
+        return imageSize(buf.subarray(0, n));
+    } catch {
+        return null;
+    } finally {
+        if (fd !== undefined) {
+            try { closeSync(fd); } catch { /* gone between open and close */ }
+        }
+    }
 }
 /** Upload cap in bytes. `CMS_UPLOAD_MAX_MB` (default 25). */
 export function readUploadMaxBytes(env = process.env) {
@@ -167,6 +186,12 @@ export function createMediaLibrary(uploadsDir) {
             alt: String(meta.alt || ''),
             uploadedBy: String(meta.uploadedBy || ''),
             createdAt: meta.createdAt || stat.birthtime?.toISOString?.() || stat.mtime.toISOString(),
+            credit: String(meta.credit || ''),
+            caption: String(meta.caption || ''),
+            source: MEDIA_SOURCES.has(meta.source) ? meta.source : '',
+            rightsConfirmed: meta.rightsConfirmed && meta.rightsConfirmed.by ? { by: String(meta.rightsConfirmed.by), at: String(meta.rightsConfirmed.at || '') } : null,
+            width: Number.isInteger(meta.width) ? meta.width : null,
+            height: Number.isInteger(meta.height) ? meta.height : null,
         };
     }
     return {
@@ -197,12 +222,26 @@ export function createMediaLibrary(uploadsDir) {
         get(name, baseUrl = '/api/cms') {
             return itemFor(basename(String(name || '')), readIndex(), baseUrl);
         },
-        register(name, { uploadedBy = '', alt = '' } = {}) {
+        register(name, fields = {}) {
             const index = readIndex();
-            index[name] = { ...(index[name] || {}), uploadedBy: String(uploadedBy || ''), alt: String(alt || ''), createdAt: new Date().toISOString() };
+            const prev = index[name] || {};
+            const size = readDimensions(safePath(name));
+            const source = MEDIA_SOURCES.has(fields.source) ? fields.source : (MEDIA_SOURCES.has(prev.source) ? prev.source : 'upload');
+            index[name] = {
+                ...prev,
+                uploadedBy: String(fields.uploadedBy || ''),
+                alt: String(fields.alt || ''),
+                credit: String(fields.credit || ''),
+                caption: String(fields.caption || ''),
+                source,
+                rightsConfirmed: fields.rightsConfirmed && fields.rightsConfirmed.by ? { by: String(fields.rightsConfirmed.by), at: String(fields.rightsConfirmed.at || '') } : null,
+                width: size?.width ?? null,
+                height: size?.height ?? null,
+                createdAt: new Date().toISOString(),
+            };
             writeIndex(index);
         },
-        update(name, { alt, rename } = {}) {
+        update(name, { alt, rename, credit, caption, source, rightsConfirmed } = {}, actor = {}) {
             const current = safePath(name);
             if (!current || !existsSync(current))
                 return { ok: false, reason: 'not-found' };
@@ -224,8 +263,14 @@ export function createMediaLibrary(uploadsDir) {
                     finalName = next;
                 }
             }
-            if (alt !== undefined)
-                index[finalName] = { ...(index[finalName] || {}), alt: String(alt || '') };
+            const row = { ...(index[finalName] || {}) };
+            if (alt !== undefined) row.alt = String(alt || '');
+            if (credit !== undefined) row.credit = String(credit || '');
+            if (caption !== undefined) row.caption = String(caption || '');
+            if (MEDIA_SOURCES.has(source)) row.source = source;
+            if (rightsConfirmed === true) row.rightsConfirmed = { by: String(actor.by || ''), at: new Date().toISOString() };
+            if (rightsConfirmed === false) row.rightsConfirmed = null;
+            index[finalName] = row;
             writeIndex(index);
             return { ok: true, name: finalName };
         },

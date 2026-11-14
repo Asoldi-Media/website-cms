@@ -222,6 +222,7 @@ export const ROUTE_FEATURES = Object.freeze({
     'GET /angreskjema': 'core',
     'POST /angreskjema': 'core',
     'POST /reviews': 'reviews.onsite',
+    'GET /reviews': 'reviews.onsite',
     // Shop admin.
     'GET /shop/admin/overview': 'shop',
     'GET /shop/admin/settings': 'shop',

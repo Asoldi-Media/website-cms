@@ -31,10 +31,18 @@ export function BlogPanel({ authHeaders, loading, setLoading, actor }) {
     const [coverPicker, setCoverPicker] = useState(false);
     const [query, setQuery] = useState('');
     const [statusFilter, setStatusFilter] = useState('all');
-    const setBlockImage = (index, url, alt) => {
+    const setBlockImage = (index, url, alt, extra = {}) => {
         setEditing((current) => {
             const blocks = [...(current.blocks || [])];
-            blocks[index] = { ...blocks[index], type: 'image', url, alt: alt ?? blocks[index]?.alt ?? '' };
+            blocks[index] = {
+                ...blocks[index],
+                type: 'image',
+                url,
+                alt: alt ?? blocks[index]?.alt ?? '',
+                credit: extra.credit || '',
+                width: extra.width ?? null,
+                height: extra.height ?? null,
+            };
             return { ...current, blocks };
         });
     };
@@ -92,7 +100,7 @@ export function BlogPanel({ authHeaders, loading, setLoading, actor }) {
     return (<div className="max-w-5xl">
       <MediaPicker authHeaders={authHeaders} open={pickerFor !== null} onClose={() => setPickerFor(null)} onPick={(item) => {
             if (pickerFor !== null)
-                setBlockImage(pickerFor, item.url, item.alt || undefined);
+                setBlockImage(pickerFor, item.url, item.alt || undefined, { credit: item.credit, width: item.width, height: item.height });
         }} kind="image"/>
       <MediaPicker authHeaders={authHeaders} open={coverPicker} onClose={() => setCoverPicker(false)} onPick={(item) => setEditing((p) => ({ ...p, featuredImage: item.url }))} kind="image"/>
       <div className="flex items-center justify-between mb-6">
