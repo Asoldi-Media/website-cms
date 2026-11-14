@@ -2,7 +2,7 @@
  * First and last touch for a visitor who granted analytics.
  * The cookie is cms_attr, written only through setVisitorCookie, and it lasts 30 days.
  */
-import { consentGranted, parseCookieHeader, setVisitorCookie } from './consent/cookies.js';
+import { clearVisitorCookie, consentGranted, parseCookieHeader, setVisitorCookie } from './consent/cookies.js';
 
 export const ATTR_COOKIE = 'cms_attr';
 export const ATTR_MAX_AGE_SEC = 30 * 24 * 60 * 60;
@@ -30,7 +30,7 @@ function hostOf(value) {
 
 /** Expire the touch cookie, for a visitor who withdrew analytics consent. */
 export function clearTouch(res) {
-    res.append('Set-Cookie', `${ATTR_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly`);
+    clearVisitorCookie(res, ATTR_COOKIE);
 }
 
 /** The stored touch, or null when the cookie is missing or damaged. */

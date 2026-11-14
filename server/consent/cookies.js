@@ -117,3 +117,11 @@ export function saveConsent(res, req, change = {}) {
 
 /** Cookie names the site may write without a choice by the visitor (the shop and the choice itself). */
 export const NECESSARY_COOKIES = Object.freeze([CONSENT_COOKIE, 'asoldi_cart', 'asoldi_cart_count', 'asoldi_account', 'cms_order_ref']);
+
+/** Expire a first-party cookie the visitor no longer allows. Only names that match the cookie name rule. */
+export function clearVisitorCookie(res, name, { path = '/', sameSite = 'Lax', httpOnly = true } = {}) {
+    if (!NAME_RE.test(String(name || '')))
+        return false;
+    res.append('Set-Cookie', [`${name}=`, `Path=${path}`, 'Max-Age=0', `SameSite=${sameSite}`, ...(httpOnly ? ['HttpOnly'] : [])].join('; '));
+    return true;
+}
