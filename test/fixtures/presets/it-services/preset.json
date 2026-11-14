@@ -51,7 +51,8 @@
     "navGroups": [
       "home",
       "content",
-      "site"
+      "site",
+      "requests"
     ]
   },
   "id": "it-services",
