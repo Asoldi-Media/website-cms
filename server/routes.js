@@ -25,7 +25,7 @@ import { embedRuntimeScript } from './consent/embeds.js';
 import { CONSENT_COOKIE, CONSENT_MAX_AGE_SEC, readConsent, saveConsent, setVisitorCookie } from './consent/cookies.js';
 import { consentRuntimeScript } from './integrations/consent-runtime.js';
 import { createIntegrationSettings, integrationView, setIntegrationsProvider } from './integrations/scripts.js';
-import { rememberTouch } from './attribution.js';
+import { clearTouch, rememberTouch } from './attribution.js';
 import { analyticsTrackerScript, rangeFromPreset as analyticsRangeFromPreset, summarizeTrafficEvents } from './analytics-tracker.js';
 import { summarizeCta, summarizeEcommerceFunnel, summarizeShopifyCommerce, normalizeAnalyticsPath } from './analytics-insights.js';
 import { setPublicAnalyticsEnabled } from './analytics-flag.js';
@@ -1973,6 +1973,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         const current = readConsent(req);
         const next = { v: version, analytics: body.analytics === true, marketing: body.marketing === true, embeds: current.embeds };
         const ok = setVisitorCookie(res, req, CONSENT_COOKIE, JSON.stringify(next), { category: 'necessary', maxAgeSec: CONSENT_MAX_AGE_SEC, httpOnly: false });
+        if (ok && !next.analytics)
+            clearTouch(res);
         res.json({ ok: Boolean(ok) });
     });
     router.post('/attribution', (req, res) => {

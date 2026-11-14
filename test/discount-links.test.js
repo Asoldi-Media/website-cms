@@ -49,3 +49,22 @@ test('a product page opened with ?code= hands off to the discount route', async 
     assert.equal(hop.location, `/api/cms/discount/SOMMER?next=/produkter/${product.id}`);
   });
 });
+
+test('a backslash or control character in next is refused, and a discount link keeps its utm query', async () => {
+  await withStorefrontSite(async ({ base, origin, admin }) => {
+    await api(base, admin, 'POST', '/shop/admin/discounts', { method: 'code', code: 'SOMMER', type: 'percent', value: 10 });
+    const v = browser(origin);
+    const bs = String.fromCharCode(92);
+    for (const next of [`/${bs}evil.example`, `/${bs}/evil.example`, `/a${bs}b`]) {
+      const hit = await v.get(`/api/cms/discount/SOMMER?next=${encodeURIComponent(next)}`);
+      assert.equal(hit.location, '/handlekurv', JSON.stringify(next));
+      const bad = await v.get(`/api/cms/discount/NOPE?next=${encodeURIComponent(next)}`);
+      assert.equal(bad.location, '/handlekurv?cms_discount=invalid', JSON.stringify(next));
+    }
+    const product = await createProduct(base, admin, { name: 'Lampe', price: 100, stockQty: 5, kind: 'digital' });
+    const hop = await v.get(`/produkter/${product.id}?code=SOMMER&utm_source=nl&utm_campaign=x`);
+    assert.equal(hop.location, `/api/cms/discount/SOMMER?next=/produkter/${product.id}%3Futm_source%3Dnl%26utm_campaign%3Dx`);
+    const back = await v.get(hop.location);
+    assert.equal(back.location, `/produkter/${product.id}?utm_source=nl&utm_campaign=x`);
+  });
+});

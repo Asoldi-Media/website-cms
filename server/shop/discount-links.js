@@ -13,7 +13,12 @@ import { safeReturnPath } from '../forms.js';
 export function discountHandoff(req, res, nextPath) {
     const code = normalizeCode(req.query?.code);
     if (!code) return false;
-    const next = safeReturnPath(nextPath, '/');
+    // Keep the rest of the query (utm_*, gclid) so the page tracker still sees it after the hop.
+    const rest = new URL(req.originalUrl || req.url || '/', 'http://local').searchParams;
+    rest.delete('code');
+    rest.delete('next');
+    const tail = rest.toString();
+    const next = safeReturnPath(tail ? `${nextPath}${String(nextPath).includes('?') ? '&' : '?'}${tail}` : nextPath, '/');
     res.redirect(302, `/api/cms/discount/${encodeURIComponent(code)}?next=${encodeURIComponent(next).replace(/%2F/g, '/')}`);
     return true;
 }

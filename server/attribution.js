@@ -9,13 +9,28 @@ export const ATTR_MAX_AGE_SEC = 30 * 24 * 60 * 60;
 const KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid', 'landing', 'referrer'];
 
 /** The touch fields of one request, or {}. */
-export function touchFromInput(input = {}) {
+export function touchFromInput(input = {}, cap = 300) {
     const out = {};
     for (const key of KEYS) {
         const value = input?.[key];
-        if (typeof value === 'string' && value.trim()) out[key] = value.trim().slice(0, 300);
+        if (typeof value === 'string' && value.trim()) out[key] = value.trim().slice(0, cap);
     }
     return out;
+}
+
+const CAMPAIGN_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid'];
+
+function hostOf(value) {
+    try {
+        return new URL(String(value || '')).host.toLowerCase();
+    } catch {
+        return '';
+    }
+}
+
+/** Expire the touch cookie, for a visitor who withdrew analytics consent. */
+export function clearTouch(res) {
+    res.append('Set-Cookie', `${ATTR_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly`);
 }
 
 /** The stored touch, or null when the cookie is missing or damaged. */
@@ -43,14 +58,30 @@ export function rememberTouch(res, req, input = {}) {
     const incoming = touchFromInput(input);
     if (!Object.keys(incoming).length) return null;
     const current = readTouch(req);
-    const first = current?.first && Object.keys(current.first).length ? current.first : incoming;
-    const last = { ...(current?.last || {}), ...incoming };
-    const ok = setVisitorCookie(res, req, ATTR_COOKIE, JSON.stringify({ first, last }), {
-        category: 'analytics',
-        maxAgeSec: ATTR_MAX_AGE_SEC,
-        httpOnly: true,
-    });
-    return ok ? { first, last } : null;
+    const hasCampaign = CAMPAIGN_KEYS.some((key) => incoming[key]);
+    const refHost = hostOf(incoming.referrer);
+    const ownHost = String(req?.headers?.host || req?.get?.('host') || '').toLowerCase();
+    const external = Boolean(refHost) && refHost !== ownHost;
+    // A plain page view inside the site must not overwrite the last touch.
+    if (current && Object.keys(current.last).length && !hasCampaign && !external) return current;
+    // Shrink the values, then drop landing and referrer, until the cookie fits.
+    for (const [cap, bare] of [[300, false], [120, false], [120, true], [24, true]]) {
+        const shrink = (touch) => {
+            const out = touchFromInput(touch, cap);
+            if (bare) { delete out.landing; delete out.referrer; }
+            return out;
+        };
+        const first = current?.first && Object.keys(current.first).length ? shrink(current.first) : shrink(incoming);
+        const last = shrink(incoming);
+        if (!Object.keys(last).length) continue;
+        const ok = setVisitorCookie(res, req, ATTR_COOKIE, JSON.stringify({ first, last }), {
+            category: 'analytics',
+            maxAgeSec: ATTR_MAX_AGE_SEC,
+            httpOnly: true,
+        });
+        if (ok) return { first, last };
+    }
+    return null;
 }
 
 /** Touch to copy onto a checkout, or null when analytics was not granted or nothing was stored. */

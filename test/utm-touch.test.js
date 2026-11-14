@@ -72,3 +72,32 @@ test('the order copies the touch only when analytics consent stored it', async (
     assert.equal(touched[0].touch.last.gclid, 'click-1');
   });
 });
+
+test('a new campaign visit replaces the last touch whole, a plain page view keeps it, and withdrawal expires the cookie', async () => {
+  const consent = encodeURIComponent(JSON.stringify({ v: 1, analytics: true, marketing: false, embeds: [] }));
+  const send = (cookies, headers, body) => {
+    const res = { cookies: [], append(_n, v) { this.cookies.push(v); } };
+    const req = { headers: { host: 'shop.example', cookie: [`cms_consent=${consent}`, ...cookies].join('; '), ...headers } };
+    return { res, out: rememberTouch(res, req, body) };
+  };
+  const a = send([], {}, { utm_source: 'a', utm_campaign: 'camp' });
+  const stored = cookieJar(a.res.cookies[0]);
+  const b = send([`${stored.name}=${stored.value}`], {}, { utm_source: 'b' });
+  assert.deepEqual(b.out.last, { utm_source: 'b' });
+  assert.equal(b.out.first.utm_campaign, 'camp');
+  const inner = send([`${stored.name}=${stored.value}`], {}, { landing: '/x', referrer: 'https://shop.example/y' });
+  assert.deepEqual(inner.res.cookies, []);
+  assert.equal(inner.out.last.utm_source, 'a');
+  const huge = Object.fromEntries(['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid', 'landing', 'referrer'].map((k) => [k, 'æ'.repeat(300)]));
+  const big = send([], {}, huge);
+  assert.ok(big.out && big.res.cookies.length === 1);
+
+  await withStorefrontSite(async ({ origin }) => {
+    const v = browser(origin);
+    await v.postJson('/api/cms/consent', { analytics: true, marketing: false, version: 1 });
+    await v.postJson('/api/cms/attribution', { utm_source: 'a' });
+    assert.ok(v.jar.get('cms_attr'));
+    await v.postJson('/api/cms/consent', { analytics: false, marketing: false, version: 1 });
+    assert.equal(v.jar.get('cms_attr'), undefined);
+  });
+});
