@@ -22,6 +22,7 @@ import { descriptionHtml } from './catalog.js';
 import { holdsOnlyPhrasing, inlineParagraphs } from './description.js';
 import { esc, htmlToText, renderBlocks, safeUrl } from './sanitize.js';
 import { productVariants, variantPricing } from './shop/product.js';
+import { fillReviewSlots } from './view-models/reviews.js';
 
 const SLOT = 'data-cms-slot';
 
@@ -845,5 +846,9 @@ export function fillPage(html, { kind = '', products = [], posts = [], categorie
   let out = applyWhen(compileHtml(html), ctx);
   out = fillPinnedItems(out, { products, categories, ctx });
   out = fillListings(out, { products, posts, categories, ctx, source });
-  return { html: finishPage(out, { ctx }) };
+  const page = finishPage(out, { ctx });
+  if (typeof page === 'string' && /data-cms-slot\s*=\s*["']reviews\./i.test(page)) {
+    return { html: fillReviewSlots(page, ctx?.reviews || null) };
+  }
+  return { html: page };
 }

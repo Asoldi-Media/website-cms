@@ -31,6 +31,7 @@ import { createShop } from './shop/index.js';
 import { createRateLimiter, clientIp as requestClientIp, mountStorefront } from './shop/storefront.js';
 import { createOps } from './shop/ops.js';
 import { mountAccount } from './shop/account.js';
+import { productRating, registerReviewRoutes } from './reviews.js';
 import { mountShopAdmin, mountPayments } from './shop/admin-routes.js';
 import { formatMoney, minorFactor } from './shop/money.js';
 import { createSsoVerifier, ssoLandingHtml, SSO_SESSION_MS } from './sso.js';
@@ -141,6 +142,45 @@ function applyDevFlags(features) {
     setPublicAnalyticsEnabled(next.analytics === true);
     return next;
 }
+const MEDIA_SOURCES = new Set(['upload', 'client', 'stock', 'generated']);
+
+/** true, false, or undefined. A client-supplied object is ignored. */
+function mediaRightsFlag(value) {
+    if (value === true || value === 'true' || value === '1' || value === 'on')
+        return true;
+    if (value === false || value === 'false' || value === '0' || value === 'off')
+        return false;
+    return undefined;
+}
+
+/** Fields stored on upload. Rights are recorded only when the tick is actually set. */
+function mediaUploadFields(body, actor) {
+    const b = body || {};
+    const who = actor?.username || actor?.role || '';
+    const fields = { uploadedBy: who, alt: b.alt || '', credit: b.credit || '', caption: b.caption || '' };
+    if (MEDIA_SOURCES.has(b.source))
+        fields.source = b.source;
+    if (mediaRightsFlag(b.rightsConfirmed) === true)
+        fields.rightsConfirmed = { by: who, at: new Date().toISOString() };
+    return fields;
+}
+
+/** PATCH body. Width, height, and a raw rights object are not copied. */
+function mediaPatchFields(body) {
+    const b = body || {};
+    const patch = { alt: b.alt, rename: b.rename };
+    if (b.credit !== undefined)
+        patch.credit = b.credit;
+    if (b.caption !== undefined)
+        patch.caption = b.caption;
+    if (MEDIA_SOURCES.has(b.source))
+        patch.source = b.source;
+    const rights = mediaRightsFlag(b.rightsConfirmed);
+    if (b.rightsConfirmed !== undefined && rights !== undefined)
+        patch.rightsConfirmed = rights;
+    return patch;
+}
+
 function withPackageVersion(data) {
     return {
         ...fallbackConfig(),
@@ -1205,7 +1245,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
                 res.status(400).json({ message: 'No file uploaded' });
                 return;
             }
-            media.register(req.file.filename, { uploadedBy: req.actor?.username || req.actor?.role || '', alt: req.body?.alt || '' });
+            media.register(req.file.filename, mediaUploadFields(req.body, req.actor));
             const item = media.get(req.file.filename, req.baseUrl);
             res.json({ url: item?.url || `${req.baseUrl}/uploads/${encodeURIComponent(req.file.filename)}`, item });
         });
@@ -1229,7 +1269,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             }
             const items = [];
             for (const file of files) {
-                media.register(file.filename, { uploadedBy: req.actor?.username || req.actor?.role || '', alt: req.body?.alt || '' });
+                media.register(file.filename, mediaUploadFields(req.body, req.actor));
                 const item = media.get(file.filename, req.baseUrl);
                 if (item)
                     items.push(item);
@@ -1238,7 +1278,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         });
     });
     router.patch('/media/:name', blogAuth, (req, res) => {
-        const result = media.update(req.params.name, { alt: req.body?.alt, rename: req.body?.rename });
+        const result = media.update(req.params.name, mediaPatchFields(req.body), { by: req.actor?.username || req.actor?.role || '' });
         if (!result.ok) {
             const messages = { 'not-found': 'File not found', 'bad-name': 'Invalid file name (keep the same extension)', exists: 'A file with that name already exists' };
             res.status(result.reason === 'not-found' ? 404 : 400).json({ message: messages[result.reason || ''] || 'Update failed' });
@@ -1358,11 +1398,16 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             res.status(404).json({ message: 'Not found' });
             return;
         }
-        const reviews = shop.db.list('reviews').filter((row) => row.productId === product.id && row.status === 'approved').slice(-50).reverse();
-        const rating = reviews.length ? { average: reviews.reduce((sum, row) => sum + row.rating, 0) / reviews.length, count: reviews.length } : null;
+        const summary = productRating(shop.db.list('reviews'), product.id);
         const checkout = (await shop.readyProviders()).length > 0;
         const publicIds = new Set(active.map((row) => row.id));
-        res.json({ ...publicProduct(product, { publicIds }), buyable: checkout && isBuyable(product), rating });
+        res.json({
+            ...publicProduct(product, { publicIds }),
+            buyable: checkout && isBuyable(product),
+            rating: summary.rating,
+            ...(summary.aggregateRating ? { aggregateRating: summary.aggregateRating } : {}),
+            reviews: summary.publicReviews,
+        });
     }));
     router.get('/settings', adminAuth, attachCmsConfig, async (req, res) => {
         const catalogType = resolveCatalogType(req.cmsConfig?.ecommerceCatalogType);
@@ -2045,6 +2090,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     }
     const storefront = mountStorefront(router, shop, { siteOrigin, emailState, seed: siteSeed, publicPath: resolvedPublicPath, siteEdits, shopMode });
     mountAccount(router, shop, shopOps, { siteOrigin, privateDir, storefront });
+    registerReviewRoutes(router, { shop, storefront, placeId: () => siteSettingsStore.read()?.reviews?.googlePlaceId || '' });
     mountShopAdmin(router, shop, shopOps, {
         adminAuth,
         ownerAuth: allow(),

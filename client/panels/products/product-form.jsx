@@ -76,6 +76,9 @@ export function payloadFromForm(form) {
         contactInsteadOfPrice: Boolean(form.contactInsteadOfPrice),
         description: form.description.trim(),
         imageUrl: form.imageUrl || '',
+        ...((form.imageCredit || form.imageWidth || form.imageHeight) && form.imageUrl
+            ? { images: [{ url: form.imageUrl, credit: form.imageCredit || '', width: form.imageWidth || undefined, height: form.imageHeight || undefined }] }
+            : {}),
         categoryId: form.categoryId || '',
         allergens: form.allergens.trim(),
         subtitle: form.subtitle.trim(),
@@ -105,7 +108,7 @@ function ImageDropzone({ imageUrl, uploading, onUpload, onClear, disabled, onPic
             Choose from media library
           </button>)}
       </div>
-      {authHeaders && onPickUrl && (<MediaPicker authHeaders={authHeaders} open={pickerOpen} onClose={() => setPickerOpen(false)} onPick={(item) => onPickUrl(item.url)} kind="image"/>)}
+      {authHeaders && onPickUrl && (<MediaPicker authHeaders={authHeaders} open={pickerOpen} onClose={() => setPickerOpen(false)} onPick={(item) => onPickUrl(item)} kind="image"/>)}
       <input ref={inputRef} type="file" accept="image/*" disabled={disabled || uploading} onChange={(e) => {
             const file = e.target.files?.[0];
             if (file)
@@ -189,7 +192,7 @@ export function ProductFields({ form, setForm, categories, loading, imageUploadi
         No more left / sold out
       </label>
       <div className="md:col-span-2">
-        <ImageDropzone imageUrl={form.imageUrl} uploading={imageUploading} disabled={loading} onUpload={onUpload} onClear={() => setForm((current) => ({ ...current, imageUrl: '' }))} authHeaders={authHeaders} onPickUrl={(url) => setForm((current) => ({ ...current, imageUrl: url }))}/>
+        <ImageDropzone imageUrl={form.imageUrl} uploading={imageUploading} disabled={loading} onUpload={onUpload} onClear={() => setForm((current) => ({ ...current, imageUrl: '', imageCredit: '', imageWidth: null, imageHeight: null }))} authHeaders={authHeaders} onPickUrl={(item) => setForm((current) => ({ ...current, imageUrl: item?.url || '', imageCredit: item?.credit || '', imageWidth: item?.width ?? null, imageHeight: item?.height ?? null }))}/>
       </div>
       <details className="md:col-span-2 rounded-lg border border-[#e3e3e3] bg-white p-3">
         <summary className="cursor-pointer text-sm font-medium text-[#1a1c1e]">Advanced</summary>

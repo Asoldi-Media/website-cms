@@ -1,6 +1,10 @@
 /** Media library. Files live under `/api/cms/uploads` and are reused by products, posts, and pages. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, FileText, Film, Image as ImageIcon, Music, Trash2, Upload, X } from 'lucide-react';
+import { useT } from '../../i18n/index.js';
+import { Checkbox } from '../../ui/Choice.jsx';
+import { useSupport } from '../../ui/Support.jsx';
+import './texts.js';
 const API = '/api/cms';
 function formatBytes(bytes = 0) {
     if (!bytes)
@@ -58,7 +62,7 @@ export function useMediaLibrary(authHeaders) {
     useEffect(() => {
         refresh();
     }, [refresh]);
-    const uploadFiles = useCallback(async (files) => {
+    const uploadFiles = useCallback(async (files, options = {}) => {
         const list = Array.from(files || []).filter(Boolean);
         if (!list.length)
             return [];
@@ -72,6 +76,8 @@ export function useMediaLibrary(authHeaders) {
         try {
             const body = new FormData();
             list.forEach((file) => body.append('files', file));
+            if (options.rightsConfirmed)
+                body.append('rightsConfirmed', 'true');
             const res = await fetch(`${API}/media`, { method: 'POST', headers: authHeaders(), body });
             const data = await res.json().catch(() => ({}));
             if (!res.ok)
@@ -294,11 +300,19 @@ export function MediaPanel({ authHeaders, actor }) {
       </div>
     </div>);
 }
+/** A client upload needs the rights tick. A support session may upload without it. */
+export function uploadAllowed({ rights = false, support = false } = {}) {
+    return support === true || rights === true;
+}
 /** Modal picker. `onPick` receives the media item; use `item.url`. */
 export function MediaPicker({ authHeaders, open, onClose, onPick, kind = 'image', title = 'Choose from media library' }) {
+    const { t } = useT();
+    const support = useSupport();
     const lib = useMediaLibrary(authHeaders);
     const [selected, setSelected] = useState(null);
     const [query, setQuery] = useState('');
+    const [rights, setRights] = useState(false);
+    const canUpload = uploadAllowed({ rights, support });
     useEffect(() => {
         if (open) {
             setSelected(null);
@@ -319,8 +333,9 @@ export function MediaPicker({ authHeaders, open, onClose, onPick, kind = 'image'
           </button>
         </div>
         <div className="p-5 space-y-4 overflow-y-auto">
-          <Dropzone compact accept={accept} maxBytes={lib.maxBytes} disabled={lib.loading} onFiles={async (files) => {
-            const uploaded = await lib.uploadFiles(files);
+          <Checkbox label={t('mediaPicker.rights')} checked={rights} onChange={setRights}/>
+          <Dropzone compact accept={accept} maxBytes={lib.maxBytes} disabled={lib.loading || !canUpload} onFiles={async (files) => {
+            const uploaded = await lib.uploadFiles(files, { rightsConfirmed: rights });
             if (uploaded[0])
                 setSelected(uploaded[0].name);
         }}/>

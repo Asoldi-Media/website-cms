@@ -27,6 +27,7 @@ const load = Object.freeze({
   site: () => import('../panels/site/screens.jsx'),
   analytics: () => import('../panels/analytics/screens.jsx'),
   settings: () => import('../panels/settings/screens.jsx'),
+  reviews: () => import('../panels/reviews/screens.jsx'),
   requests: () => import('../panels/requests/screens.jsx'),
 });
 
@@ -76,7 +77,7 @@ export const ROUTES = Object.freeze([
   // Content types (#/content/:type and #/content/:type/:id).
   route('/content/:type/*', { id: 'content.entry', group: 'content', label: 'nav.content', feature: 'content', tab: 'content', pending: true }),
 
-  route('/reviews', { id: 'reviews', group: 'reviews', label: 'nav.reviews', feature: 'reviews.onsite', tab: 'reviews', nav: true, load: load.shop, screen: 'ReviewsScreen' }),
+  route('/reviews', { id: 'reviews', group: 'reviews', label: 'nav.reviews', feature: 'reviews.onsite', tab: 'reviews', nav: true, load: load.reviews, screen: 'ReviewsScreen' }),
 
   route('/marketing', { id: 'marketing', group: 'marketing', label: 'nav.marketing', tab: 'marketing', redirect: 'group' }),
   route('/marketing/discounts', { id: 'marketing.discounts', group: 'marketing', label: 'nav.discounts', feature: 'shop.discounts', tab: 'marketing', nav: true, load: load.shop, screen: 'DiscountsScreen' }),
