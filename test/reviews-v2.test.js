@@ -89,9 +89,9 @@ test('the reference button stays disabled until the writer allowed it', async ()
     export { renderToStaticMarkup } from 'react-dom/server.node';
   `);
   assert.equal(featureReferenceDisabled({ publishAsReference: false }), true);
-  assert.equal(featureReferenceDisabled({ publishAsReference: true }), false);
+  assert.equal(featureReferenceDisabled({ publishAsReference: true, status: 'approved' }), false);
   const off = renderToStaticMarkup(h(ReferenceButton, { review: { publishAsReference: false }, label: 'Fremhev som referanse' }));
-  const on = renderToStaticMarkup(h(ReferenceButton, { review: { publishAsReference: true }, label: 'Fremhev som referanse' }));
+  const on = renderToStaticMarkup(h(ReferenceButton, { review: { publishAsReference: true, status: 'approved' }, label: 'Fremhev som referanse' }));
   assert.match(off, /disabled/);
   assert.equal(off.includes('data-feature-reference="off"'), true);
   assert.equal(on.includes('disabled'), false);

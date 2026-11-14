@@ -27,7 +27,7 @@ const STATUS_KEY = {
 
 /** True when the writer did not allow this review to be used as a reference. */
 export function featureReferenceDisabled(review) {
-  return review?.publishAsReference !== true;
+  return review?.publishAsReference !== true || review?.status !== 'approved' || review?.featured === true;
 }
 
 /** "Fremhev som referanse". Disabled until the writer ticked the box on the way in. */

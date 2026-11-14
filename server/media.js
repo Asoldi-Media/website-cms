@@ -6,6 +6,11 @@ import { basename, extname, join, resolve } from 'path';
 const INDEX_FILE = 'media-index.json';
 const MEDIA_SOURCES = new Set(['upload', 'client', 'stock', 'generated']);
 const HEAD_BYTES = 65536;
+const HEAD_MAX_BYTES = 4 * 1024 * 1024;
+const CREDIT_MAX = 300;
+const CAPTION_MAX = 1000;
+/** Short free text kept in the index. */
+const clamp = (v, max) => String(v || '').slice(0, max);
 const EXTENSIONS = {
     image: ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.avif'],
     video: ['.mp4', '.webm', '.mov', '.m4v'],
@@ -47,17 +52,25 @@ export function isAllowedMediaName(name = '') {
 export function mediaMimeForName(name = '') {
     return MIME_BY_EXT[extname(String(name || '')).toLowerCase()] || 'application/octet-stream';
 }
-/** Width and height from the first 64KB, or null when the header is incomplete. */
+/** Width and height. The head is read in growing chunks (64KB up to 4MB) until the size header is found. */
 function readDimensions(filePath) {
     let fd;
     try {
         fd = openSync(filePath, 'r');
-        const buf = Buffer.alloc(HEAD_BYTES);
-        const n = readSync(fd, buf, 0, HEAD_BYTES, 0);
-        return imageSize(buf.subarray(0, n));
-    } catch {
+        let want = HEAD_BYTES;
+        for (;;) {
+            const buf = Buffer.alloc(want);
+            const n = readSync(fd, buf, 0, want, 0);
+            const size = imageSize(buf.subarray(0, n));
+            if (size || n < want || want >= HEAD_MAX_BYTES)
+                return size;
+            want *= 4;
+        }
+    }
+    catch {
         return null;
-    } finally {
+    }
+    finally {
         if (fd !== undefined) {
             try { closeSync(fd); } catch { /* gone between open and close */ }
         }
@@ -186,8 +199,8 @@ export function createMediaLibrary(uploadsDir) {
             alt: String(meta.alt || ''),
             uploadedBy: String(meta.uploadedBy || ''),
             createdAt: meta.createdAt || stat.birthtime?.toISOString?.() || stat.mtime.toISOString(),
-            credit: String(meta.credit || ''),
-            caption: String(meta.caption || ''),
+            credit: clamp(meta.credit, CREDIT_MAX),
+            caption: clamp(meta.caption, CAPTION_MAX),
             source: MEDIA_SOURCES.has(meta.source) ? meta.source : '',
             rightsConfirmed: meta.rightsConfirmed && meta.rightsConfirmed.by ? { by: String(meta.rightsConfirmed.by), at: String(meta.rightsConfirmed.at || '') } : null,
             width: Number.isInteger(meta.width) ? meta.width : null,
@@ -231,8 +244,8 @@ export function createMediaLibrary(uploadsDir) {
                 ...prev,
                 uploadedBy: String(fields.uploadedBy || ''),
                 alt: String(fields.alt || ''),
-                credit: String(fields.credit || ''),
-                caption: String(fields.caption || ''),
+                credit: clamp(fields.credit, CREDIT_MAX),
+                caption: clamp(fields.caption, CAPTION_MAX),
                 source,
                 rightsConfirmed: fields.rightsConfirmed && fields.rightsConfirmed.by ? { by: String(fields.rightsConfirmed.by), at: String(fields.rightsConfirmed.at || '') } : null,
                 width: size?.width ?? null,
@@ -265,8 +278,8 @@ export function createMediaLibrary(uploadsDir) {
             }
             const row = { ...(index[finalName] || {}) };
             if (alt !== undefined) row.alt = String(alt || '');
-            if (credit !== undefined) row.credit = String(credit || '');
-            if (caption !== undefined) row.caption = String(caption || '');
+            if (credit !== undefined) row.credit = clamp(credit, CREDIT_MAX);
+            if (caption !== undefined) row.caption = clamp(caption, CAPTION_MAX);
             if (MEDIA_SOURCES.has(source)) row.source = source;
             if (rightsConfirmed === true) row.rightsConfirmed = { by: String(actor.by || ''), at: new Date().toISOString() };
             if (rightsConfirmed === false) row.rightsConfirmed = null;

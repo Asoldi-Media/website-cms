@@ -111,8 +111,7 @@ function verificationFor(shop, review, req) {
     }
   }
   if (accountVerified(shop, review, req)) return { verified: true, verifiedBy: 'account' };
-  // The form has always marked a review verified when the address paid for that product.
-  if (bought(shop, review.email, review.productId)) return { verified: true, verifiedBy: 'none' };
+  // A typed address that paid for the product proves nothing: only a verifier may mark a review verified.
   return { verified: false, verifiedBy: 'none' };
 }
 
@@ -242,8 +241,10 @@ export function moderateReview(row, body = {}) {
   let handoff = null;
   if (body.featured === true) {
     if (!row.publishAsReference) return { ok: false, status: 400, message: 'Omtalen er ikke merket som referanse.' };
+    if (next.status !== 'approved') return { ok: false, status: 400, message: 'Bare en godkjent omtale kan fremheves.' };
     next.featured = true;
-    handoff = {
+    // The reference hook runs once, on the change from not featured to featured.
+    if (!row.featured) handoff = {
       name: row.name || '',
       text: row.text || '',
       evidence: { type: 'review', reviewId: row.id },
@@ -251,6 +252,7 @@ export function moderateReview(row, body = {}) {
   } else if (body.featured === false) {
     next.featured = false;
   }
+  if (next.status !== 'approved') next.featured = false;
   if (!sameModeration(row, next)) {
     const history = Array.isArray(row.history) ? row.history.slice(-19) : [];
     history.push({
@@ -294,8 +296,16 @@ export function registerReviewRoutes(router, { shop, storefront = null, placeId 
   };
 
   router.get('/reviews', (req, res) => {
-    const payload = publicReviewsPayload(shop.db.list('reviews'), req.query || {}, { placeId: placeId() });
-    res.json(payload);
+    const query = req.query || {};
+    const wanted = clean(query.product || query.productId, 80);
+    if (wanted) {
+      const found = shop.store.getProductById(wanted);
+      // Same rule as the product route: a draft or hidden product has no public reviews.
+      if (!found || !isPublicProduct(found)) {
+        return res.json(publicReviewsPayload([], query, { placeId: placeId() }));
+      }
+    }
+    return res.json(publicReviewsPayload(shop.db.list('reviews'), query, { placeId: placeId() }));
   });
 
   router.post('/reviews', parseBody, async (req, res) => {
