@@ -123,7 +123,7 @@ function patternRe(pattern){
   return new RegExp('^'+parts.join('[^/]+')+'/?$');
 }
 function kindOf(){
-  var b=document.body;
+  var b=document.getElementsByTagName('body')[0];
   var k=compact(b && (b.getAttribute('data-asoldi-page-kind')||b.getAttribute('data-cms-page-kind')));
   if (k) return k;
   var p=location.pathname.replace(/\\/+$/,'')||'/';
@@ -398,9 +398,59 @@ function fillPinned(products, cats){
     fillProductItem(el, found);
   }
 }
+function emitCommerce(detail){
+  try {
+    var q = window.__cmsCommerce;
+    if (!q || typeof q.length === 'number') {
+      if (!q) q = window.__cmsCommerce = [];
+      q.push(detail);
+    } else if (typeof q.push === 'function') q.push(detail);
+    document.dispatchEvent(new CustomEvent('cms:commerce', { detail: detail }));
+  } catch (e) {}
+}
+function cleanPath(){
+  var p = location.pathname || '/';
+  while (p.length > 1 && p.charAt(p.length - 1) === '/') p = p.slice(0, -1);
+  return p;
+}
+function commerceSignals(){
+  try {
+    var kind = kindOf();
+    var path = cleanPath();
+    var orderLink = document.querySelector('a[href*="order="]');
+    var orderNumber = '';
+    if (orderLink) {
+      var href = orderLink.getAttribute('href') || '';
+      var q = href.split('order=')[1] || '';
+      orderNumber = decodeURIComponent((q.split('&')[0] || '').split('#')[0]);
+    }
+    if ((kind === 'order-confirmation' || path.slice(-16) === '/checkout/return') && orderNumber) {
+      emitCommerce({ name: 'purchase', orderNumber: orderNumber, eventId: 'order_' + orderNumber });
+    } else if (kind === 'checkout' || path.slice(-9) === '/checkout') {
+      emitCommerce({ name: 'begin_checkout' });
+    } else if (kind === 'product-page' || kind === 'product-detail') {
+      emitCommerce({ name: 'view_item', item: lastSeg() });
+    }
+  } catch (e) {}
+}
+function discountNotice(){
+  try {
+    var search = location.search || '';
+    if (search.indexOf('cms_discount=invalid') < 0) return;
+    if (document.querySelector('.cms-discount-notice')) return;
+    var slot = document.querySelector('[data-cms-slot="cart.count"]');
+    if (!slot || !slot.parentNode) return;
+    var note = document.createElement('p');
+    note.className = 'cms-discount-notice';
+    note.textContent = 'This code is not valid.';
+    slot.parentNode.insertBefore(note, slot.nextSibling);
+  } catch (e) {}
+}
 function run(mode){
   var ssr=mode!=='nav' && isSsr();
   cartBadge(ssr);
+  commerceSignals();
+  discountNotice();
   if (ssr) return;
   var kind=kindOf();
   var wantsRoots=V2 && (document.querySelector('[data-cms-listing]') || document.querySelector('[data-cms-item]'));
@@ -427,6 +477,15 @@ function run(mode){
     }
   });
 }
+document.addEventListener('cms:command', function(e){
+  var cmd = e.detail && e.detail.command;
+  if (cmd === 'cart.add') emitCommerce({ name: 'add_to_cart' });
+}, true);
+document.addEventListener('submit', function(e){
+  var form = e.target;
+  var action = (form && form.getAttribute && form.getAttribute('action')) || '';
+  if (action.indexOf('/cart/add') >= 0) emitCommerce({ name: 'add_to_cart' });
+}, true);
 window.__cmsContentRefresh=function(){ run('nav'); };
 window.addEventListener('cms:navigated', function(){ run('nav'); });
 if (document.readyState==='loading') document.addEventListener('DOMContentLoaded', function(){ run(); });

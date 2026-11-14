@@ -10,6 +10,8 @@ import { clearCart, cartCount, emptyCart, readCart, readOrderRef, writeCart, wri
 import { hashToken } from './index.js';
 import { lineKey } from './pricing.js';
 import { normalizeCode } from './discounts.js';
+import { discountHandoff, mountDiscountRoute } from './discount-links.js';
+import { touchForCheckout } from '../attribution.js';
 import { normalizeGiftcardCode } from './giftcards.js';
 import { productJsonLd } from './product.js';
 import { isPublicProduct } from '../catalog.js';
@@ -215,6 +217,14 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
     const jsonWhenEngineOn = (req, res, next) => (emailState?.active() ? jsonBody(req, res, next) : next());
     const giftcardLimit = createRateLimiter({ max: 10, windowMs: 15 * 60_000 });
     const emailLimit = createRateLimiter({ max: 20, windowMs: 15 * 60_000 });
+    const discountLimit = createRateLimiter({ max: 20, windowMs: 60 * 60_000 });
+    const codeLimit = createRateLimiter({ max: 20, windowMs: 60 * 60_000 });
+    mountDiscountRoute(router, {
+      shop,
+      limited: (req) => discountLimit(clientIp(req)),
+      secure: (req) => secure(req),
+      fallback: () => (v2 ? (routes.cart || '/') : '/api/cms/cart'),
+    });
     const secret = shop.adminSecret;
     const { store, db } = shop;
     const bus = shop.events || { emit: () => null };
@@ -368,7 +378,10 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       }
     }
 
-    router.get('/shop/product/:id', (req, res) => renderProduct(req, res, req.params.id));
+    router.get('/shop/product/:id', (req, res) => {
+      if (discountHandoff(req, res, req.path)) return;
+      return renderProduct(req, res, req.params.id);
+    });
     router.get('/checkout', (req, res) => renderProduct(req, res, req.query.product));
 
     router.get('/shop/slots', (req, res) => {
@@ -447,6 +460,7 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
 
     router.post('/cart/code', form, (req, res) => {
       const cart = loadCart(req);
+      if (codeLimit(clientIp(req))) return renderCart(req, res, cart, { status: 429, errors: [{ message: copy().messages.tooManyAttempts }] });
       const code = normalizeCode(req.body?.code);
       if (!code) return done(req, res, cart);
       if (req.body?.email) cart.email = clean(req.body.email, 160);
@@ -523,7 +537,10 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       return done(req, res, cart, { next: fromCheckout ? 'checkout' : '' });
     });
 
-    router.get('/cart', (req, res) => renderCart(req, res, loadCart(req)));
+    router.get('/cart', (req, res) => {
+      if (discountHandoff(req, res, '/api/cms/cart')) return;
+      return renderCart(req, res, loadCart(req));
+    });
     router.get('/cart/recover', (req, res) => {
       if (shop.emailHooks.recover(req, res, { save: (c) => saveCart(req, res, c), secure: secure(req) })) return;
       const hash = hashToken(clean(req.query.token, 100));
@@ -599,12 +616,14 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       const origin = siteOrigin(req);
       shop.rememberOrigin(origin);
       const holdExpiresAt = shop.stock.hold(ref, priced.lines, settings.checkout.holdMinutes, priced.giftcardPayments);
+      const touch = touchForCheckout(req);
       shop.addCheckout({
         ref, provider, mode: priced.mode, status: 'pending', currency: priced.currency, amountMinor: priced.amountDueMinor, priced,
         cart: { items: cart.items, codes: priced.appliedCodes, giftcards: cart.giftcards },
         country: priced.country, email, name: clean(body.name, 120), phone: clean(body.phone, 40), address, consent,
         ...shop.emailHooks.checkoutFields(req, cart),
         ...(consentEvidence ? { consentEvidence } : {}), note: cart.note, createdAt: new Date().toISOString(), holdExpiresAt,
+        ...(touch ? { touch } : {}),
       });
       bus.emit('checkout.started', { ref, provider, amountMinor: priced.amountDueMinor, currency: priced.currency, email: validEmail ? email.toLowerCase() : '', consent, ...(texts?.reminder ? { reminderTextHash: texts.reminder.textHash } : {}) });
       if (provider === 'giftcard' || provider === 'reserve') {
@@ -676,6 +695,7 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
 
     async function renderPage(req, res, key, { params = {}, shellFile = '' } = {}) {
       if (!SITE_KEYS.has(key)) throw new TypeError(`renderPage: no storefront page for "${key}"`);
+      if ((key === 'cart' || key === 'product') && discountHandoff(req, res, key === 'cart' ? (routes.cart || '/api/cms/cart') : (req.path || routes.cart || '/'))) return;
       const name = await shop.getSiteName();
       return shellContext.run({ siteName: name, shellFile: shellFile || null, req }, async () => {
         if (key === 'cart') return renderCart(req, res, loadCart(req));

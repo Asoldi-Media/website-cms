@@ -3,6 +3,7 @@ import { normalizePatch, normalizePatchList } from './site-edits.js';
 import { cmsConfigTag } from './content-runtime.js';
 import { COMMERCE_RUNTIME_TAG, wantsCommerceRuntime } from './commerce-runtime.js';
 import { EMBED_RUNTIME_TAG, rewriteEmbeds } from './consent/embeds.js';
+import { injectIntegrations } from './integrations/scripts.js';
 export const TEXT_ATTR = 'data-asoldi-text';
 export const MEDIA_ATTR = 'data-asoldi-media';
 export const SECTION_ATTR = 'data-asoldi-section';
@@ -533,6 +534,6 @@ export function injectSiteRuntimes(html, { editor = false, analytics = false, in
         const embeds = rewriteEmbeds(out, { siteHost, cookiesUrl });
         if (embeds.count) out = injectOnce(embeds.html, 'consent-embeds.js', EMBED_RUNTIME_TAG);
     }
-    return out;
+    return injectIntegrations(out, { editor });
 }
 export { normalizePatch };
