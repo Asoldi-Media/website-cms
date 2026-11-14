@@ -3,6 +3,12 @@
 ## 2.4.0 (unreleased)
 
 - The 2.4 train is open. Its work lands here as it merges and reaches no client site before the 2.4.0 release: website forms with the service-picker wizard (`forms.wizard`) and change requests (`changeRequests`), reviews (`reviews`, `reviews.onsite`, `reviews.google`) and media details (`site.media`), the consent banner (`site.consent`, `integrations.scripts`) and legal pages (`site.legalPages`). The feature keys are already in the registry since 2.3.0; this train gives them their code. `node scripts/release-train.mjs check 2.4.0` lists the keys and fails when one is missing from the registry.
+- Reviews can be about the business or one product. The public list shows every approved onsite review with the real average, kept apart from Google, and never includes the reviewer's email. A logged-in customer who bought the product, or a check the site registers, can mark a review checked. Rejecting needs a reason. The admin page can approve, reject, reply, and mark a reference only when the writer allowed it.
+- After a review is sent, the answer includes a link to write it on Google when the site has a place id, for any rating.
+- Uploaded images can store credit, caption, rights confirmation, and width and height read from the file header. The media picker asks the client to confirm they may use the picture before upload. A picked image keeps credit and size.
+- Older review rows and media index rows still load. The old review form still posts the same way.
+- Change requests: the admin can send one to the hub and read the list back (`/api/cms/change-requests`). A hub that cannot be reached keeps the request in a local outbox and retries it; the monthly meter only displays the hub's quota.
+- Service-picker wizard (`forms.wizard`, off until it is switched on): a canonical wizard is stored, a field list is normalised on read, the public wizard omits its destination, and a submission lands in the inbox or a list. The browser runtime is added only where a wizard slot exists.
 
 ## 2.3.1 (unreleased)
 

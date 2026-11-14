@@ -261,7 +261,8 @@
       "reviews",
       "marketing",
       "site",
-      "analytics"
+      "analytics",
+      "requests"
     ]
   },
   "id": "restaurant-menu",

@@ -27,6 +27,8 @@ const load = Object.freeze({
   site: () => import('../panels/site/screens.jsx'),
   analytics: () => import('../panels/analytics/screens.jsx'),
   settings: () => import('../panels/settings/screens.jsx'),
+  reviews: () => import('../panels/reviews/screens.jsx'),
+  requests: () => import('../panels/requests/screens.jsx'),
 });
 
 /** Sidebar groups in menu order; settings sits at the bottom of the sidebar. */
@@ -75,7 +77,7 @@ export const ROUTES = Object.freeze([
   // Content types (#/content/:type and #/content/:type/:id).
   route('/content/:type/*', { id: 'content.entry', group: 'content', label: 'nav.content', feature: 'content', tab: 'content', pending: true }),
 
-  route('/reviews', { id: 'reviews', group: 'reviews', label: 'nav.reviews', feature: 'reviews.onsite', tab: 'reviews', nav: true, load: load.shop, screen: 'ReviewsScreen' }),
+  route('/reviews', { id: 'reviews', group: 'reviews', label: 'nav.reviews', feature: 'reviews.onsite', tab: 'reviews', nav: true, load: load.reviews, screen: 'ReviewsScreen' }),
 
   route('/marketing', { id: 'marketing', group: 'marketing', label: 'nav.marketing', tab: 'marketing', redirect: 'group' }),
   route('/marketing/discounts', { id: 'marketing.discounts', group: 'marketing', label: 'nav.discounts', feature: 'shop.discounts', tab: 'marketing', nav: true, load: load.shop, screen: 'DiscountsScreen' }),
@@ -96,7 +98,8 @@ export const ROUTES = Object.freeze([
   route('/analytics', { id: 'analytics', group: 'analytics', label: 'nav.analytics', feature: 'analytics', tab: 'analytics', nav: true, load: load.analytics, screen: 'AnalyticsScreen' }),
 
   // Change requests (#/requests/new?ref=<element>, from the site editor).
-  route('/requests/*', { id: 'requests', group: 'requests', label: 'nav.requests', feature: 'changeRequests', tab: 'requests', pending: true }),
+  route('/requests/new', { id: 'requests.new', group: 'requests', label: 'nav.requests', feature: 'changeRequests', tab: 'requests', load: load.requests, screen: 'RequestsScreen', view: 'new' }),
+  route('/requests', { id: 'requests', group: 'requests', label: 'nav.requests', feature: 'changeRequests', tab: 'requests', nav: true, load: load.requests, screen: 'RequestsScreen', view: 'list' }),
 
   route('/settings', { id: 'settings', group: 'settings', label: 'nav.settings', tab: 'settings', redirect: 'group' }),
   route('/settings/general', { id: 'settings.general', group: 'settings', label: 'settings.general', tab: 'settings', nav: true, load: load.settings, screen: 'GeneralScreen' }),

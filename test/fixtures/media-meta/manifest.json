@@ -1,0 +1,104 @@
+{
+  "files": [
+    {
+      "name": "square.png",
+      "width": 32,
+      "height": 16,
+      "type": "png",
+      "provenance": {
+        "kind": "generated",
+        "generator": "generate.mjs"
+      }
+    },
+    {
+      "name": "wide.png",
+      "width": 80,
+      "height": 60,
+      "type": "png",
+      "provenance": {
+        "kind": "generated",
+        "generator": "generate.mjs"
+      }
+    },
+    {
+      "name": "exif.jpg",
+      "width": 320,
+      "height": 240,
+      "type": "jpeg",
+      "provenance": {
+        "kind": "generated",
+        "generator": "generate.mjs"
+      }
+    },
+    {
+      "name": "progressive.jpg",
+      "width": 160,
+      "height": 90,
+      "type": "jpeg",
+      "provenance": {
+        "kind": "generated",
+        "generator": "generate.mjs"
+      }
+    },
+    {
+      "name": "lossy.webp",
+      "width": 16,
+      "height": 16,
+      "type": "webp",
+      "provenance": {
+        "kind": "generated",
+        "generator": "generate.mjs"
+      }
+    },
+    {
+      "name": "lossless.webp",
+      "width": 64,
+      "height": 48,
+      "type": "webp",
+      "provenance": {
+        "kind": "generated",
+        "generator": "generate.mjs"
+      }
+    },
+    {
+      "name": "old.gif",
+      "width": 12,
+      "height": 8,
+      "type": "gif",
+      "provenance": {
+        "kind": "generated",
+        "generator": "generate.mjs"
+      }
+    },
+    {
+      "name": "new.gif",
+      "width": 40,
+      "height": 30,
+      "type": "gif",
+      "provenance": {
+        "kind": "generated",
+        "generator": "generate.mjs"
+      }
+    },
+    {
+      "name": "units.svg",
+      "width": 192,
+      "height": 96,
+      "type": "svg",
+      "provenance": {
+        "kind": "generated",
+        "generator": "generate.mjs"
+      }
+    },
+    {
+      "name": "viewbox.svg",
+      "width": 640,
+      "height": 480,
+      "type": "svg",
+      "provenance": {
+        "kind": "generated",
+        "generator": "generate.mjs"
+      }
+    }
+  ]
+}

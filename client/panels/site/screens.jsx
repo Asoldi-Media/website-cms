@@ -5,6 +5,7 @@ import { MediaPanel } from '../shared/MediaPanel.jsx';
 import { GeneralPanel } from './GeneralPanel.jsx';
 import { PagesPanel } from './PagesPanel.jsx';
 import { SiteEditorPanel } from './SiteEditorPanel.jsx';
+import { WizardBuilder } from './WizardBuilder.jsx';
 
 /** Links the editor's lock notes still give with the old tab names. */
 const OLD_TABS = { blog: '/blog', ecommerce: '/products', pages: '/site/pages', media: '/site/media', forms: '/site/forms', website: '/site' };
@@ -41,6 +42,7 @@ export function FormsScreen({ ctx, title }) {
   return (
     <LegacyPanel title={title} ownTitle>
       <GeneralPanel {...legacyProps(ctx)} siteName={ctx.siteName} start="forms" />
+      <WizardBuilder authHeaders={ctx.authHeaders} enabled={ctx.effective?.has?.('forms.wizard') === true} />
     </LegacyPanel>
   );
 }

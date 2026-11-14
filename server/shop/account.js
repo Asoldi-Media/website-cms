@@ -16,11 +16,12 @@ import { createRateLimiter, clientIp } from './storefront.js';
 import { esc, layout, messagePage } from './pages.js';
 import { formatMinor, fmt, storefrontStrings } from '../i18n/index.js';
 import { bookingIcs } from './bookings.js';
-import { isPublicProduct } from '../catalog.js';
 import { balanceOf } from './giftcards.js';
 import { sellerBlock } from './documents.js';
 import { WITHDRAWAL_FORM_PATH } from './fragments.js';
 import { isSignInFileName } from '../secret.js';
+
+export { registerReferenceHook, registerVerifier } from '../reviews.js';
 
 const SESSION_COOKIE = 'asoldi_account';
 const LINK_TTL_MS = 15 * 60_000;
@@ -45,7 +46,6 @@ export function mountAccount(router, shop, ops, { siteOrigin, privateDir, storef
   const form = express.urlencoded({ extended: false, limit: '20kb' });
   const ipLimit = createRateLimiter({ max: 5, windowMs: 15 * 60_000 });
   const emailLimit = createRateLimiter({ max: 3, windowMs: 15 * 60_000 });
-  const reviewLimit = createRateLimiter({ max: 5, windowMs: 60 * 60_000 });
   const withdrawLimit = createRateLimiter({ max: 5, windowMs: 60 * 60_000 });
   const { store, db } = shop;
   const secure = (req) => siteOrigin(req).startsWith('https:');
@@ -261,22 +261,4 @@ ${order.fulfillment.shipments.map((sh) => `<p>${esc(fmt(t.account.shippedOn, { d
     return send(req, res, await page({ title: t.account.receivedTitle, text: result.matched ? t.account.receivedMatched : t.account.receivedUnmatched }));
   });
 
-  router.post('/reviews', form, async (req, res) => {
-    const t = copy();
-    const b = req.body || {};
-    const found = store.getProductById(clean(b.productId || b.product, 80));
-    const product = found && isPublicProduct(found) ? found : null;
-    const back = product ? `/api/cms/shop/product/${encodeURIComponent(product.id)}` : '/';
-    const json = clean(req.get('content-type')).includes('application/json');
-    const reply = async (status, title, text) => (json ? res.status(status).json({ ok: status < 300, message: text }) : send(req, res, await page({ title, text, ok: status < 300, html: `<p><a href="${esc(back)}">${esc(t.account.backToProduct)}</a></p>` }), status));
-    if (!product || !product.reviewsEnabled) return reply(404, t.account.reviewMissingProduct, t.account.reviewsClosed);
-    if (reviewLimit(clientIp(req))) return reply(429, t.account.tooManyReviewsTitle, t.account.tooManyReviewsText);
-    const rating = Math.round(Number(b.rating));
-    const email = clean(b.email, 160).toLowerCase();
-    if (!(rating >= 1 && rating <= 5) || !clean(b.name, 80) || !clean(b.text, 2000) || !EMAIL_RE.test(email)) return reply(400, t.account.missingTitle, t.account.reviewMissing);
-    const verified = store.getAllOrders().some((o) => o.customerEmail.toLowerCase() === email && ['paid', 'partially_refunded'].includes(o.paymentStatus) && o.lines.some((l) => l.productId === product.id));
-    const review = db.upsert('reviews', { id: newId('rv_'), productId: product.id, productName: product.name, rating, name: clean(b.name, 80), email, text: clean(b.text, 2000), verified, status: 'pending', reply: '', createdAt: new Date().toISOString() });
-    shop.events?.emit('review.created', { reviewId: review.id, productId: product.id, rating, verified, email });
-    return reply(201, t.account.reviewThanksTitle, t.account.reviewThanksText);
-  });
 }

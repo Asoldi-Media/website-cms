@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { Image as ImageIcon, X } from 'lucide-react';
 import { t } from '../../i18n/index.js';
+import { navigate, toHash } from '../../app/router.js';
 function lockCopy(lock) {
     if (lock?.reason === 'menu-unbound')
         return t('copy.priceUnbound');
@@ -116,6 +117,13 @@ export function SiteEditorInspector({ selected, onClose, onTextChange, onHrefCha
                 </button>) : null}
             </div>
           </div>) : null}
+
+        <button type="button" onClick={() => {
+            const ref = { route: selected.route || '/', selectorKey: selected.key || '', textExcerpt: String(selected.value || '').slice(0, 200) };
+            navigate(toHash('/requests/new', { ref: JSON.stringify(ref) }));
+        }} className="w-full px-3 py-2 rounded-md border border-neutral-200 text-sm hover:bg-neutral-50">
+          {t('requests.askHere')}
+        </button>
       </div>
     </aside>);
 }
