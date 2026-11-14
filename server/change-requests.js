@@ -73,6 +73,7 @@ export function validateChangeRequest(body) {
     if (description.length > LIMITS.description)
         return { ok: false, status: 400, code: 'invalid' };
     const pageUrl = String(body.pageUrl ?? '');
+    // eslint-disable-next-line no-control-regex
     if (pageUrl.length > LIMITS.pageUrl || pageUrl.startsWith('//') || /[\\\s\x00-\x1f]/.test(pageUrl) || (pageUrl !== '' && !pageUrl.startsWith('/')))
         return { ok: false, status: 400, code: 'invalid' };
     if (!PRIORITIES.has(body.priority))
