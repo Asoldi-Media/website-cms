@@ -312,4 +312,25 @@ test('four or fewer variants are radios and a longer list is a select', async ()
   });
 });
 
-test('the discount route is not built yet', { skip: 'the discount route is not built yet; ?code=SOMMER must 302 to /api/cms/discount/SOMMER?next=/handlekurv' }, () => {});
+test('a cart opened with ?code=SOMMER redirects to the discount route and the code reaches the cart', async () => {
+  await withStorefrontSite(async ({ base, origin, admin }) => {
+    const product = await createProduct(base, admin, { name: 'Lampe', price: 100, stockQty: 5, kind: 'digital' });
+    const made = await api(base, admin, 'POST', '/shop/admin/discounts', { method: 'code', code: 'SOMMER', type: 'percent', value: 10 });
+    assert.equal(made.status, 201, JSON.stringify(made.data));
+    const v = browser(origin);
+    const added = await v.post('/api/cms/cart/add', { product: product.id });
+    assert.equal(added.status, 303);
+    const hop = await v.get('/handlekurv?code=SOMMER');
+    assert.equal(hop.status, 302);
+    assert.equal(hop.location, '/api/cms/discount/SOMMER?next=/handlekurv');
+    const applied = await v.get(hop.location);
+    assert.equal(applied.status, 302);
+    assert.equal(applied.location, '/handlekurv');
+    const raw = v.jar.get('asoldi_cart');
+    const body = raw.slice(0, raw.lastIndexOf('.'));
+    const cart = JSON.parse(Buffer.from(body, 'base64url').toString());
+    assert.deepEqual(cart.c, ['SOMMER']);
+    const summary = await v.get('/api/cms/cart.json');
+    assert.ok(summary.data.items[0].discountMinor > 0);
+  });
+});

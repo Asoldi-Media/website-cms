@@ -260,6 +260,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
       fulfillment: { status: lines.some((l) => l.requiresShipping) ? 'unfulfilled' : 'fulfilled', shipments: [] },
       events,
       ...emailHooks.orderFields(checkout, email),
+      ...(checkout.touch ? { touch: checkout.touch } : {}),
     });
     if (!created.ok) throw new Error(created.error);
     let order = created.order;
