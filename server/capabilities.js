@@ -233,6 +233,10 @@ export const ROUTE_KEYS = Object.freeze([
     'account',
     'booking',
     'notFound',
+    // Appended in 2.4: the generated legal pages (server/legal). A site seed may carry them like any other key.
+    'legalTerms',
+    'legalPrivacy',
+    'legalCookies',
 ]);
 /** `funnel.<step>.mode`: bind the template's own page, synthesize one in the shell, or keep the page as it is. */
 export const FUNNEL_MODES = Object.freeze(['bind', 'synthesize', 'keep']);

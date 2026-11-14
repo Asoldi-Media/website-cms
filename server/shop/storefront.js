@@ -36,6 +36,8 @@ const RECOVER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ORDER_REF_RE = /^chk_[0-9a-f]{24}$/;
 const PROVIDER_ID_RE = /^[A-Za-z0-9_-]{1,200}$/;
 const SITE_KEYS = new Set(['cart', 'checkout', 'orderConfirmation', 'account', 'product']);
+/** The legal page route keys: rendered by the legal pages handler (server/legal), not by this storefront. */
+const LEGAL_KEYS = new Set(['legalTerms', 'legalPrivacy', 'legalCookies']);
 const NO_STORE = new Set(['cart', 'checkout', 'order-confirmation', 'account']);
 const shellContext = new AsyncLocalStorage();
 
@@ -748,6 +750,7 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       if (!v2 || (req.method !== 'GET' && req.method !== 'HEAD')) return next();
       const path = req.path.length > 1 && req.path.endsWith('/') ? req.path.slice(0, -1) : req.path;
       const hit = matchRoute(path, routes);
+      if (hit && LEGAL_KEYS.has(hit.key)) return legalHandler ? legalHandler(req, res, next, hit.key) : next();
       if (!hit || !SITE_KEYS.has(hit.key)) return next();
       if (seed?.funnel?.[hit.key]?.mode === 'bind') return next();
       if (hit.key === 'product' && productUsesTemplate(seed)) return next();
@@ -760,6 +763,8 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
     return renderShell({ title: strings().content.unavailableTitle, body: unavailableFragment({ strings: strings() }), kind: '404', notFound: true });
   }
 
+  /** The legal pages handler: (req, res, next, routeKey). Set once by the CMS router; without it the legal routes fall through. */
+  let legalHandler = null;
   let pageApi = { renderPage: async () => { throw new Error('The storefront is not mounted on the CMS router.'); } };
   function mountRouter(router) {
     pageApi = mount(router);
@@ -778,6 +783,12 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
     contentContext: (req, options) => pageApi.contentContext(req, options),
     unavailablePage,
     setPage: (key, handler) => pages.set(key, handler),
+    setLegalHandler: (handler) => { legalHandler = typeof handler === 'function' ? handler : null; },
+    /** Send a page body in the site shell (the legal pages use it): { title, body, kind } with the request for the shell file. */
+    renderBodyPage: async (req, res, { title, body, kind = 'legal', status = 200 }) => {
+      const name = await shop.getSiteName();
+      return shellContext.run({ siteName: name, shellFile: null, req }, () => deliver(req, res, renderShell({ title, body, kind, siteName: name }), { status, kind }));
+    },
     sitePages,
     view,
   });

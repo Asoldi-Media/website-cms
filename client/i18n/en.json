@@ -270,5 +270,6 @@
   "ui.noEvents": "No appointments",
   "settings.shopStatus": "Shop status",
   "settings.privacy": "Privacy",
-  "settings.integrations": "Scripts and tracking"
+  "settings.integrations": "Scripts and tracking",
+  "settings.legal": "Legal pages"
 }

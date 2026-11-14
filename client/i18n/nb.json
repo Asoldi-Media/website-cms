@@ -270,5 +270,6 @@
   "ui.noEvents": "Ingen avtaler",
   "settings.shopStatus": "Butikkstatus",
   "settings.privacy": "Personvern",
-  "settings.integrations": "Skript og sporing"
+  "settings.integrations": "Skript og sporing",
+  "settings.legal": "Juridiske sider"
 }
