@@ -152,18 +152,10 @@ test('submissions follow the fixture, the public wizard hides its destination, a
   }
 });
 
-test('form.wizard and data-cms-wizard are appended and the previous order stays', () => {
-  const slots = [...ALL_CMS_SLOTS];
-  const attrs = Object.keys(CMS_ATTRIBUTES);
-  assert.equal(slots.at(-1), 'form.wizard');
-  assert.equal(slots.at(-2), 'legal.privacyNotice');
-  assert.equal(attrs.at(-1), 'data-cms-wizard');
-  assert.equal(attrs.at(-2), 'data-cms-privacy-line');
-  const slotPrefix = slots.slice(0, -1);
-  const attrPrefix = attrs.slice(0, -1);
-  assert.deepEqual(ALL_CMS_SLOTS.slice(0, slotPrefix.length), slotPrefix);
-  assert.deepEqual(Object.keys(CMS_ATTRIBUTES).slice(0, attrPrefix.length), attrPrefix);
-  // Control: moving the new name earlier breaks the prefix.
-  assert.notDeepEqual(['form.wizard', ...slotPrefix].slice(0, slotPrefix.length), slotPrefix);
-  assert.notDeepEqual(['data-cms-wizard', ...attrPrefix].slice(0, attrPrefix.length), attrPrefix);
+test('form.wizard and data-cms-wizard stay reserved for the release that lists them, so the live contract does not move', () => {
+  // The registry fixture reserves both names; the 2.3.0 history entry must not list them.
+  assert.ok(!ALL_CMS_SLOTS.includes('form.wizard'));
+  assert.ok(!Object.keys(CMS_ATTRIBUTES).includes('data-cms-wizard'));
+  assert.equal(ALL_CMS_SLOTS.at(-1), 'legal.privacyNotice');
+  assert.equal(Object.keys(CMS_ATTRIBUTES).at(-1), 'data-cms-privacy-line');
 });

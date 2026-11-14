@@ -182,7 +182,6 @@ export const ALL_CMS_SLOTS = Object.freeze([
     ...CART_SLOTS,
     ...PAGE_SLOTS,
     ...LEGAL_SLOTS,
-    'form.wizard',
 ]);
 /** Values of `data-cms-command`: a click on the element runs the command (the CMS sets a working href too). */
 export const CMS_COMMANDS = Object.freeze(['cart.add', 'cart.open', 'checkout.start', 'account.open', 'booking.open']);
@@ -220,7 +219,6 @@ export const CMS_ATTRIBUTES = Object.freeze({
     'data-cms-product-id': Object.freeze({ note: 'product id on a product block, read by the visual editor' }),
     'data-cms-injected': Object.freeze({ note: 'wrapper the creator adds around content it inserted; the runtime ignores it' }),
     'data-cms-privacy-line': Object.freeze({ note: 'privacy line the forms runtime adds to a bound newsletter form, or a slot that holds it' }),
-    'data-cms-wizard': Object.freeze({ note: 'id of the wizard a form.wizard slot runs' }),
 });
 /** Keys of `cms.site.json` `routes` (and of `funnel`). A key is added only together with its renderer. */
 export const ROUTE_KEYS = Object.freeze([
@@ -341,7 +339,7 @@ export const CONTRACT_HISTORY = Object.freeze([
         cms: '2.3.0',
         added: Object.freeze({
             pageKinds: PAGE_KINDS_2_3,
-            slots: Object.freeze([...PRODUCT_SLOTS_2_3, ...POST_SLOTS_2_3, ...LISTING_SLOTS_2_3, ...CART_SLOTS, ...PAGE_SLOTS, ...LEGAL_SLOTS, 'form.wizard']),
+            slots: Object.freeze([...PRODUCT_SLOTS_2_3, ...POST_SLOTS_2_3, ...LISTING_SLOTS_2_3, ...CART_SLOTS, ...PAGE_SLOTS, ...LEGAL_SLOTS]),
             schemaKeys: Object.freeze(['termsAccept']),
             attributes: ATTRIBUTES_2_3,
             commands: CMS_COMMANDS,
@@ -363,7 +361,7 @@ export const CONTRACT_HISTORY = Object.freeze([
                     ...CART_SLOTS,
                     ...PAGE_SLOTS,
                 ]),
-                attributes: ATTRIBUTES_2_3.filter((name) => name !== 'data-cms-privacy-line' && name !== 'data-cms-wizard'),
+                attributes: ATTRIBUTES_2_3.filter((name) => name !== 'data-cms-privacy-line'),
                 commands: CMS_COMMANDS,
                 regions: CMS_REGIONS,
                 whenValues: CMS_WHEN_VALUES,
@@ -374,7 +372,7 @@ export const CONTRACT_HISTORY = Object.freeze([
             content: Object.freeze({ slots: POST_SLOTS_2_3 }),
             commerce: Object.freeze({ slots: Object.freeze(['listing.item.category']) }),
             storefront: Object.freeze({ publicEndpoints: ids(STOREFRONT_ENDPOINTS_2_3) }),
-            platform: Object.freeze({ publicEndpoints: ids(PLATFORM_ENDPOINTS_2_3), adminEndpoints: ids(ADMIN_CONTENT_ENDPOINTS_2_3), slots: Object.freeze(['form.wizard']), attributes: Object.freeze(['data-cms-wizard']) }),
+            platform: Object.freeze({ publicEndpoints: ids(PLATFORM_ENDPOINTS_2_3), adminEndpoints: ids(ADMIN_CONTENT_ENDPOINTS_2_3) }),
             email: Object.freeze({ schemaKeys: Object.freeze(['termsAccept']), slots: LEGAL_SLOTS, attributes: Object.freeze(['data-cms-privacy-line']), publicEndpoints: ids(EMAIL_ENDPOINTS_2_3) }),
             seo: Object.freeze({ seoFeelers: SEO_FEELERS, publicEndpoints: ids(SEO_ENDPOINTS_2_3) }),
         }),
@@ -446,7 +444,7 @@ export function cmsCapabilitiesPromptBlock() {
     const caps = cmsCapabilities();
     const submit = caps.publicEndpoints.find((row) => row.id === 'forms.submit');
     return [
-        `CMS contract v${caps.contractVersion} (${caps.packageVersion}). Do not invent HTTP endpoints or any name not listed.`,
+        `CMS contract v${caps.contractVersion} (${caps.packageVersion}). Do not invent HTTP endpoints or any name not listed here.`,
         `Forms: ${submit.method} ${submit.path}; purposes ${caps.formPurposes.join('/')}; destinations list (leads), inbox (owner mail), ignore.`,
         `List keys: ${caps.leadSchema.map((row) => row.key).join(',')}. Inbox keys: ${caps.inboxSchema.map((row) => row.key).join(',')}. Else extra or skip.`,
         `Page kinds: ${caps.pageKinds.join(',')}.`,

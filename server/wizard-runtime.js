@@ -157,6 +157,7 @@ export function mountWizard(document, { wizard, theme = null, onSubmit = null } 
                 if (current.type === 'text') text = box.querySelector('textarea')?.value || '';
                 else {
                     const picked = [...box.querySelectorAll('input:checked')].map((el) => el.value);
+                    if (picked.length < 1) return;
                     if (current.type === 'single' && picked.length !== 1) return;
                     optionId = picked[0] || '';
                 }
@@ -194,6 +195,10 @@ export function mountWizard(document, { wizard, theme = null, onSubmit = null } 
             button.textContent = wizard.final?.submitText || 'OK';
             applyClass(button, classes.button);
             form.appendChild(button);
+            const status = document.createElement('p');
+            status.setAttribute('data-cms-wizard-status', '');
+            status.setAttribute('role', 'alert');
+            form.appendChild(status);
             form.addEventListener('submit', (event) => {
                 event.preventDefault();
                 const fields = {};
@@ -202,7 +207,31 @@ export function mountWizard(document, { wizard, theme = null, onSubmit = null } 
                 if (onSubmit) onSubmit(payload);
                 else {
                     const id = slot.getAttribute('data-cms-wizard');
-                    fetch(`/api/cms/wizards/${encodeURIComponent(id)}/submit`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(payload), credentials: 'same-origin' }).catch(() => {});
+                    const note = form.querySelector('[data-cms-wizard-status]');
+                    const send = form.querySelector('button[type="submit"]');
+                    if (send.disabled) return;
+                    send.disabled = true;
+                    note.textContent = '';
+                    fetch(`/api/cms/wizards/${encodeURIComponent(id)}/submit`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(payload), credentials: 'same-origin' })
+                        .then((response) => {
+                            if (response.ok) {
+                                slot.textContent = '';
+                                const done = document.createElement('p');
+                                done.setAttribute('data-cms-wizard-done', '');
+                                done.setAttribute('role', 'status');
+                                done.textContent = wizard.final?.successText || 'Takk! Vi tar kontakt.';
+                                slot.appendChild(done);
+                                return;
+                            }
+                            send.disabled = false;
+                            note.textContent = response.status === 429
+                                ? (wizard.final?.limitText || 'For mange forsøk. Prøv igjen senere.')
+                                : (wizard.final?.errorText || 'Kunne ikke sende. Sjekk feltene og prøv igjen.');
+                        })
+                        .catch(() => {
+                            send.disabled = false;
+                            note.textContent = wizard.final?.errorText || 'Kunne ikke sende. Sjekk feltene og prøv igjen.';
+                        });
                 }
             });
             box.appendChild(form);

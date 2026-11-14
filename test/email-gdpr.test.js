@@ -119,9 +119,8 @@ test('(d) the personal-data export of a contact holds its whole e-mail state', a
   }, { mode: 'local', siteSeed: SEED });
 });
 
-test('the privacy line attribute keeps its place, and the wizard attribute is appended after it', async () => {
+test('the privacy line attribute is the last attribute of the registry, so earlier contract positions do not move', async () => {
   const { CMS_ATTRIBUTES } = await import('../server/capabilities.js');
   const keys = Object.keys(CMS_ATTRIBUTES);
-  assert.equal(keys.indexOf('data-cms-privacy-line'), keys.length - 2);
-  assert.equal(keys.at(-1), 'data-cms-wizard');
+  assert.equal(keys.indexOf('data-cms-privacy-line'), keys.length - 1);
 });

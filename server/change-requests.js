@@ -4,7 +4,7 @@
  * POST /api/cms/change-requests checks the body and forwards it. When the hub
  * cannot be reached the body is kept in cms/private/change-requests-outbox.json
  * and the scheduler job changeRequests.outbox sends it later. A queued request
- * leaves only when the hub answers 201 or a final 4xx other than 429.
+ * leaves only when the hub answers 201 or a final 4xx (not 401, 403, 404, 408, 429).
  * GET /api/cms/change-requests returns the hub list and quota, cached for 60
  * seconds. The quota is display-only: the hub decides whether to accept.
  */
@@ -63,6 +63,9 @@ export function validateChangeRequest(body) {
         return { ok: false, status: 413, code: 'too-large' };
     if (!TYPES.has(body.type))
         return { ok: false, status: 400, code: 'bad-type' };
+    if (typeof body.title !== 'string' || (body.description !== undefined && typeof body.description !== 'string')
+        || (body.pageUrl !== undefined && typeof body.pageUrl !== 'string'))
+        return { ok: false, status: 400, code: 'invalid' };
     const title = String(body.title ?? '').trim();
     if (!title || title.length > LIMITS.title)
         return { ok: false, status: 400, code: 'invalid' };
@@ -70,7 +73,7 @@ export function validateChangeRequest(body) {
     if (description.length > LIMITS.description)
         return { ok: false, status: 400, code: 'invalid' };
     const pageUrl = String(body.pageUrl ?? '');
-    if (pageUrl.length > LIMITS.pageUrl || pageUrl.startsWith('//') || (pageUrl !== '' && !pageUrl.startsWith('/')))
+    if (pageUrl.length > LIMITS.pageUrl || pageUrl.startsWith('//') || /[\\\s\x00-\x1f]/.test(pageUrl) || (pageUrl !== '' && !pageUrl.startsWith('/')))
         return { ok: false, status: 400, code: 'invalid' };
     if (!PRIORITIES.has(body.priority))
         return { ok: false, status: 400, code: 'invalid' };
@@ -91,6 +94,11 @@ export function validateChangeRequest(body) {
         };
     }
     return { ok: true, value };
+}
+
+/** A 4xx the sender cannot fix by retrying. 401, 403, 404, 408 and 429 are fixable or transient. */
+function finalFault(status) {
+    return status >= 400 && status < 500 && ![401, 403, 404, 408, 429].includes(status);
 }
 
 function backoff(attempts) {
@@ -173,14 +181,16 @@ export function createChangeRequests({ dataPath, hubUrl = '', siteKey = '', fetc
         try {
             const res = await callHub('POST', checked.value);
             if (res.status === 201) {
+                cache = null;
                 const answer = { ...res.body };
                 if (checked.value.elementRef) answer.elementRef = checked.value.elementRef;
                 return { status: 201, body: answer };
             }
-            if (res.status >= 400 && res.status < 500)
+            if (finalFault(res.status))
                 return { status: res.status, body: res.body };
         }
         catch { /* the hub could not be reached */ }
+        cache = null;
         await update((box) => ({
             items: [...box.items, { id: `q${Date.now().toString(36)}${seq += 1}`, body: checked.value, attempts: 0, nextAt: 0, createdAt: new Date(clock()).toISOString() }],
         }));
@@ -211,7 +221,7 @@ export function createChangeRequests({ dataPath, hubUrl = '', siteKey = '', fetc
     }
 
     /**
-     * Send due outbox rows. 201 and a final 4xx other than 429 remove the row.
+     * Send due outbox rows. 201 and a final 4xx remove the row; 401, 403, 404, 408 and 429 keep it.
      * @returns {Promise<{ sent: number, kept: number }>}
      */
     async function flush() {
@@ -221,7 +231,7 @@ export function createChangeRequests({ dataPath, hubUrl = '', siteKey = '', fetc
         for (const item of due) {
             try {
                 const res = await callHub('POST', item.body);
-                const remove = res.status === 201 || (res.status >= 400 && res.status < 500 && res.status !== 429);
+                const remove = res.status === 201 || finalFault(res.status);
                 results.set(item.id, remove ? 'remove' : 'keep');
             }
             catch {

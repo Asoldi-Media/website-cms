@@ -20,6 +20,38 @@ const STEP_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const TAG_RE = /^[a-z0-9-]{1,40}$/;
 const CONTACT = ['name', 'email', 'phone', 'message'];
 const TYPES = new Set(['single', 'multi', 'text']);
+const EMAIL_RE = /^[^\s@<>"']{1,64}@[^\s@<>"']{1,190}\.[A-Za-z]{2,24}$/;
+const PHONE_RE = /^[+0-9()\s./-]{5,40}$/;
+const FIELD_MAX = { name: 120, email: 254, phone: 40, message: 4000 };
+
+/**
+ * The contact fields of a submission: only keys in `final.fields`, each cut to its length
+ * limit by refusal (too long is invalid, not truncated). An email or phone is required when
+ * the wizard asks for one, and any that is given must be well formed.
+ * @param {object} wizard
+ * @param {object} raw
+ * @returns {{ ok: true, contact: object } | { ok: false }}
+ */
+export function checkContactFields(wizard, raw) {
+    const allowed = Array.isArray(wizard?.final?.fields) ? wizard.final.fields.filter((key) => CONTACT.includes(key)) : [];
+    const values = {};
+    for (const key of allowed) {
+        const value = raw[key];
+        if (value === undefined || value === null || value === '') {
+            values[key] = '';
+            continue;
+        }
+        if (typeof value !== 'string') return { ok: false };
+        const text = value.trim();
+        if (text.length > FIELD_MAX[key]) return { ok: false };
+        if (key === 'email' && text && !EMAIL_RE.test(text)) return { ok: false };
+        if (key === 'phone' && text && !PHONE_RE.test(text)) return { ok: false };
+        values[key] = text;
+    }
+    const wantsContact = allowed.includes('email') || allowed.includes('phone');
+    if (wantsContact && !values.email && !values.phone) return { ok: false };
+    return { ok: true, contact: { name: values.name || '', email: values.email || '', sms: values.phone || '', message: values.message || '' } };
+}
 
 function readJson(file, fallback) {
     try {
@@ -168,6 +200,7 @@ export function walkWizardPath(wizard, answers) {
         else {
             const ids = Array.isArray(answer?.optionIds) ? answer.optionIds.map(String) : [];
             const options = current.options || [];
+            if (new Set(ids).size !== ids.length) return { ok: false, code: 'bad-path' };
             if (current.type === 'single' && ids.length !== 1) return { ok: false, code: 'bad-path' };
             if (!ids.length || ids.some((id) => !options.some((option) => option.id === id))) return { ok: false, code: 'bad-path' };
             const chosen = options.filter((option) => ids.includes(option.id));
@@ -240,14 +273,11 @@ export function createWizards({ dataPath, store, events, enabled = async () => f
         const wizard = normalizeWizard(row);
         const walked = walkWizardPath(wizard, body?.answers);
         if (!walked.ok) return { status: 400, body: { ok: false, code: walked.code } };
-        const fields = body?.fields && typeof body.fields === 'object' ? body.fields : {};
+        const fields = body?.fields && typeof body.fields === 'object' && !Array.isArray(body.fields) ? body.fields : {};
+        const checkedFields = checkContactFields(wizard, fields);
+        if (!checkedFields.ok) return { status: 400, body: { ok: false, code: 'invalid' } };
         const destination = wizard.final?.destination || { type: 'inbox', listId: '' };
-        const contact = {
-            name: String(fields.name || ''),
-            email: String(fields.email || ''),
-            sms: String(fields.phone || ''),
-            message: String(fields.message || ''),
-        };
+        const contact = checkedFields.contact;
         let stored;
         if (destination.type === 'list' && contact.email.trim()) {
             const result = store.upsertLead({

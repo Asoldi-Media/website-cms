@@ -548,6 +548,15 @@ export function normalizeWizard(input) {
   if (!steps.some((step) => Array.isArray(step?.fields))) return wizardClone(wizard);
   const questions = [];
   const finalFields = [];
+  const usedIds = new Set();
+  const uniqueId = (raw) => {
+    let base = wizardStepId(raw);
+    if (!base || base === 'final') base = 'q';
+    let id = base;
+    for (let n = 2; usedIds.has(id); n += 1) id = `${base.slice(0, 40 - String(n).length - 1)}-${n}`;
+    usedIds.add(id);
+    return id;
+  };
   for (const step of steps) {
     const fields = Array.isArray(step?.fields) ? step.fields : [];
     fields.forEach((field, index) => {
@@ -558,7 +567,7 @@ export function normalizeWizard(input) {
       }
       const type = wizardFieldType(field?.type);
       const row = {
-        id: wizardStepId(`${step?.id || ''}-${key}`),
+        id: uniqueId(`${step?.id || ''}-${key}`),
         question: String(field?.label || '').trim() || (index === 0 ? String(step?.title || '') : '') || key,
         type,
       };
