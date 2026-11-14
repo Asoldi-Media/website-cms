@@ -22,7 +22,10 @@ import { canDeleteUsers, normalizeRank, normalizeUserLang, requireOwner } from '
 import { publicAnalyticsSnippet, verifyAnalyticsDns } from './analytics.js';
 import { createAnalyticsEventStore, createVisitorKeys } from './analytics-events.js';
 import { embedRuntimeScript } from './consent/embeds.js';
-import { saveConsent } from './consent/cookies.js';
+import { CONSENT_COOKIE, CONSENT_MAX_AGE_SEC, readConsent, saveConsent, setVisitorCookie } from './consent/cookies.js';
+import { consentRuntimeScript } from './integrations/consent-runtime.js';
+import { createIntegrationSettings, integrationView, setIntegrationsProvider } from './integrations/scripts.js';
+import { clearTouch, rememberTouch } from './attribution.js';
 import { analyticsTrackerScript, rangeFromPreset as analyticsRangeFromPreset, summarizeTrafficEvents } from './analytics-tracker.js';
 import { summarizeCta, summarizeEcommerceFunnel, summarizeShopifyCommerce, normalizeAnalyticsPath } from './analytics-insights.js';
 import { setPublicAnalyticsEnabled } from './analytics-flag.js';
@@ -504,6 +507,11 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         seedSpec: () => seedSetup.current()?.featureSpec || null,
     });
     const siteSettingsStore = createSiteSettings(resolvedDataPath);
+    setIntegrationsProvider(() => integrationView({
+        sections: siteSettingsStore.read(),
+        pages: siteSeed?.pages,
+        language: siteSeed?.site?.language,
+    }));
     const contentTypesStore = createContentTypesStore({ dataPath: resolvedDataPath, onClientEdit: (section) => settingsSpec.stampEdited(section) });
     /** The shop mode (shop-mode.js): its own file, written by the applier and by the owner. */
     const shopMode = createShopMode({ dataPath: resolvedDataPath, seed: () => siteSeed, siteSettings: siteSettingsStore, clock });
@@ -1044,6 +1052,29 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             return;
         }
         const result = generalSettings.write(req.body?.values, req.body?.rev);
+        res.status(result.status).json(result.body);
+    });
+    const integrationSettings = createIntegrationSettings({ siteSettings: siteSettingsStore, settingsSpec });
+    router.get('/admin/settings/integrations', adminAuth, (_req, res) => {
+        res.json(integrationSettings.integrations.read());
+    });
+    router.put('/admin/settings/integrations', allow(), (req, res) => {
+        if (!requireOwner(req.actor)) {
+            res.status(403).json({ message: 'Forbidden' });
+            return;
+        }
+        const result = integrationSettings.integrations.write(req.body?.values, req.body?.rev);
+        res.status(result.status).json(result.body);
+    });
+    router.get('/admin/settings/consent', adminAuth, (_req, res) => {
+        res.json(integrationSettings.consent.read());
+    });
+    router.put('/admin/settings/consent', allow(), (req, res) => {
+        if (!requireOwner(req.actor)) {
+            res.status(403).json({ message: 'Forbidden' });
+            return;
+        }
+        const result = integrationSettings.consent.write(req.body?.values, req.body?.rev);
         res.status(result.status).json(result.body);
     });
     // The content types the owner can switch on and off on the Funksjoner page (content-types-store.js).
@@ -1977,6 +2008,25 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
         res.setHeader('Cache-Control', 'public, max-age=300');
         res.send(embedRuntimeScript());
+    });
+    router.get('/consent-runtime.js', (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.send(consentRuntimeScript());
+    });
+    router.post('/consent', (req, res) => {
+        const body = req.body || {};
+        const version = Number.isInteger(body.version) && body.version > 0 && body.version < 1000000 ? body.version : 1;
+        const current = readConsent(req);
+        const next = { v: version, analytics: body.analytics === true, marketing: body.marketing === true, embeds: current.embeds };
+        const ok = setVisitorCookie(res, req, CONSENT_COOKIE, JSON.stringify(next), { category: 'necessary', maxAgeSec: CONSENT_MAX_AGE_SEC, httpOnly: false });
+        if (ok && !next.analytics)
+            clearTouch(res);
+        res.json({ ok: Boolean(ok) });
+    });
+    router.post('/attribution', (req, res) => {
+        rememberTouch(res, req, req.body || {});
+        res.status(204).end();
     });
     router.post('/consent/embeds', (req, res) => {
         const host = String(req.body?.host || '').trim().toLowerCase();

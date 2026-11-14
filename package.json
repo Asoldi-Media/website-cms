@@ -28,7 +28,11 @@
     "test:admin-shell": "node scripts/admin-shell-smoke.mjs",
     "test:e2e:email-automations": "node test/e2e/email-automations.spec.mjs",
     "test:admin": "node scripts/admin-smoke.mjs",
-    "test:consent": "node scripts/consent-baseline-smoke.mjs"
+    "test:consent": "node scripts/consent-baseline-smoke.mjs",
+    "test:consent-banner": "node scripts/consent-smoke.mjs",
+    "test:scripts-inject": "node --test test/scripts-inject.test.js",
+    "test:discount-links": "node --test test/discount-links.test.js",
+    "test:utm-touch": "node --test test/utm-touch.test.js"
   },
   "peerDependencies": {
     "express": "^4",

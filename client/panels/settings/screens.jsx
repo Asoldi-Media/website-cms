@@ -11,6 +11,8 @@ import '../shared/legacy-panel.css';
 import { useLegacyRepair } from '../shared/LegacyPanel.jsx';
 import { FeaturesPage } from './FeaturesPage.jsx';
 import { GeneralPage } from './GeneralPage.jsx';
+import { ScriptsPage } from './integrations/ScriptsPage.jsx';
+import { PrivacyConsentPage } from './PrivacyConsentPage.jsx';
 import { PaymentsPanel } from './PaymentsPanel.jsx';
 import { ShopFilesPanel, ShopSettingsPanel } from './ShopSettingsPanel.jsx';
 import { ShopStatusPage } from './ShopStatusPage.jsx';
@@ -88,6 +90,16 @@ export function StaffScreen({ ctx, route }) {
 /** #/settings/general: site name, contact details, languages. */
 export function GeneralScreen({ ctx, route }) {
   return (<SettingsFrame ctx={ctx} route={route}><GeneralPage ctx={ctx} /></SettingsFrame>);
+}
+
+/** #/settings/privacy: privacy URL and consent banner text. */
+export function PrivacyScreen({ ctx, route }) {
+  return (<SettingsFrame ctx={ctx} route={route}><PrivacyConsentPage ctx={ctx} /></SettingsFrame>);
+}
+
+/** #/settings/integrations: measurement ids and script slots. */
+export function IntegrationsScreen({ ctx, route }) {
+  return (<SettingsFrame ctx={ctx} route={route}><ScriptsPage ctx={ctx} /></SettingsFrame>);
 }
 
 /** #/settings/features: the Funksjoner tree. */
