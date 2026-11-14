@@ -799,7 +799,8 @@
       "reviews",
       "marketing",
       "site",
-      "analytics"
+      "analytics",
+      "requests"
     ]
   },
   "id": "shop-normal",

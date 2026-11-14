@@ -7,6 +7,8 @@
 - After a review is sent, the answer includes a link to write it on Google when the site has a place id, for any rating.
 - Uploaded images can store credit, caption, rights confirmation, and width and height read from the file header. The media picker asks the client to confirm they may use the picture before upload. A picked image keeps credit and size.
 - Older review rows and media index rows still load. The old review form still posts the same way.
+- Change requests: the admin can send one to the hub and read the list back (`/api/cms/change-requests`). A hub that cannot be reached keeps the request in a local outbox and retries it; the monthly meter only displays the hub's quota.
+- Service-picker wizard (`forms.wizard`, off until it is switched on): a canonical wizard is stored, a field list is normalised on read, the public wizard omits its destination, and a submission lands in the inbox or a list. The browser runtime is added only where a wizard slot exists.
 
 ## 2.3.1 (unreleased)
 

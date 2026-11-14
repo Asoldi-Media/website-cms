@@ -266,6 +266,13 @@ export const ROUTE_FEATURES = Object.freeze({
     'POST /shop/admin/files': 'shop.digital',
     'DELETE /shop/admin/files/:file': 'retained',
     'GET /shop/admin/audit': 'core',
+    'GET /change-requests': 'changeRequests',
+    'POST /change-requests': 'changeRequests',
+    'GET /wizard-runtime.js': 'forms.wizard',
+    'GET /admin/wizards': 'forms.wizard',
+    'PUT /admin/wizards/:id': 'forms.wizard',
+    'GET /wizards/:id': 'forms.wizard',
+    'POST /wizards/:id/submit': 'forms.wizard',
 });
 
 function compile(pattern) {

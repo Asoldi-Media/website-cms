@@ -193,7 +193,8 @@
       "content",
       "reviews",
       "marketing",
-      "site"
+      "site",
+      "requests"
     ]
   },
   "id": "single-product",

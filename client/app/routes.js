@@ -28,6 +28,7 @@ const load = Object.freeze({
   analytics: () => import('../panels/analytics/screens.jsx'),
   settings: () => import('../panels/settings/screens.jsx'),
   reviews: () => import('../panels/reviews/screens.jsx'),
+  requests: () => import('../panels/requests/screens.jsx'),
 });
 
 /** Sidebar groups in menu order; settings sits at the bottom of the sidebar. */
@@ -97,7 +98,8 @@ export const ROUTES = Object.freeze([
   route('/analytics', { id: 'analytics', group: 'analytics', label: 'nav.analytics', feature: 'analytics', tab: 'analytics', nav: true, load: load.analytics, screen: 'AnalyticsScreen' }),
 
   // Change requests (#/requests/new?ref=<element>, from the site editor).
-  route('/requests/*', { id: 'requests', group: 'requests', label: 'nav.requests', feature: 'changeRequests', tab: 'requests', pending: true }),
+  route('/requests/new', { id: 'requests.new', group: 'requests', label: 'nav.requests', feature: 'changeRequests', tab: 'requests', load: load.requests, screen: 'RequestsScreen', view: 'new' }),
+  route('/requests', { id: 'requests', group: 'requests', label: 'nav.requests', feature: 'changeRequests', tab: 'requests', nav: true, load: load.requests, screen: 'RequestsScreen', view: 'list' }),
 
   route('/settings', { id: 'settings', group: 'settings', label: 'nav.settings', tab: 'settings', redirect: 'group' }),
   route('/settings/general', { id: 'settings.general', group: 'settings', label: 'settings.general', tab: 'settings', nav: true, load: load.settings, screen: 'GeneralScreen' }),

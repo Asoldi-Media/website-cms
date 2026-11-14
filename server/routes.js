@@ -83,6 +83,8 @@ import { mountPrivacyRoutes } from './privacy/routes.js';
 import { mountCustomerPrivacyRoutes } from './privacy/customers-admin.js';
 import { createPiiHasher } from './privacy/ip-hash.js';
 import { emitStockChanges } from './shop/stock.js';
+import { createChangeRequests, mountChangeRequestRoutes } from './change-requests.js';
+import { createWizards, mountWizardRoutes } from './wizards.js';
 export { resolveCmsDataPath } from './data-path.js';
 export { loadSiteSeed, normalizeSiteSeed } from './site-seed.js';
 export { getAdminDistDir, mountCmsAdmin } from './admin-static.js';
@@ -2127,9 +2129,38 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         ownerAuth: allow(),
         supportAudit,
     });
+    async function featureOn(key) {
+        let config = hubConfig.peek();
+        if (!config) {
+            try {
+                config = await hubConfig.get();
+            }
+            catch {
+                config = hubConfig.peek() || {};
+            }
+        }
+        return featureStore.isEffective(config || {}, key);
+    }
+    const changeRequests = createChangeRequests({
+        dataPath: resolvedDataPath,
+        hubUrl,
+        siteKey,
+        fetchImpl: hubCredential.hubFetch,
+        clock,
+        enabled: () => featureOn('changeRequests'),
+    });
+    const wizards = createWizards({
+        dataPath: resolvedDataPath,
+        store,
+        events,
+        enabled: () => featureOn('forms.wizard'),
+    });
+    mountChangeRequestRoutes(router, changeRequests, { adminAuth });
+    mountWizardRoutes(router, wizards, { adminAuth });
     // Timed work (scheduler.js): heartbeat, backup prune, event delivery and compaction, the block log, the seed's
-    // settings, local posts.
+    // settings, local posts, and the change-request outbox.
     scheduler.register({ id: 'heartbeat', everyMs: HEARTBEAT_EVERY_MS }, () => sendHeartbeat(), { atBoot: true });
+    scheduler.register({ id: 'changeRequests.outbox', everyMs: 60 * 1000 }, () => changeRequests.flush(), { when: () => changeRequests.pending() });
     scheduler.register({ id: 'backups.prune', everyMs: 24 * 60 * 60 * 1000 }, ({ now }) => {
         pruneBackupsUnderLock(resolvedDataPath, { now });
     });
@@ -2171,6 +2202,6 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     }
     scheduler.start({ bootDelayMs });
     // For tests and diagnostics; not part of the HTTP API.
-    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, emailAutomations, shop, privacy, customerAccess: privacy.accessLog, shopMode, storefront, store, siteEdits, dataPath: resolvedDataPath }) });
+    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, emailAutomations, shop, privacy, customerAccess: privacy.accessLog, shopMode, storefront, store, siteEdits, dataPath: resolvedDataPath, changeRequests, wizards }) });
     return router;
 }

@@ -106,7 +106,8 @@
       "reviews",
       "marketing",
       "site",
-      "analytics"
+      "analytics",
+      "requests"
     ]
   },
   "id": "architect",
