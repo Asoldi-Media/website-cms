@@ -12,7 +12,8 @@ export const KIND_SLUGS = Object.freeze({ terms: 'terms', privacy: 'privacy', co
 
 /** The page kind for a URL parameter (`terms`, `legalTerms`, ...), or '' when it is none. */
 export function legalKindOf(value) {
-    return KIND_SLUGS[String(value ?? '')] || '';
+    const key = String(value ?? '');
+    return Object.hasOwn(KIND_SLUGS, key) ? KIND_SLUGS[key] : '';
 }
 
 /** The route key of a page kind. */

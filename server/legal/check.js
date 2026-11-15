@@ -3,7 +3,8 @@
  *
  * A site meets the check for a page kind when it has the generated page, or, in external mode, an address
  * for it (and the address answers 200, where a probe result is given). Which kinds a site needs:
- *  - a site with a shop that sells (and any tier 3 site): terms, privacy and cookies. A missing one blocks.
+ *  - a site with a shop that sells: terms, privacy and cookies. A missing one blocks.
+ *  - any other tier 3 site: privacy and cookies. A missing one blocks.
  *  - any other site: privacy. A missing one is a warning; it never blocks.
  * Terms are not required of a site that does not sell, and are not generated for it.
  *
@@ -14,7 +15,8 @@ export const LEGAL_PAGES_CHECK_ID = 'legal.pages';
 
 /** The kinds a site needs. */
 export function requiredKinds({ sells = false, tier3 = false } = {}) {
-    return sells || tier3 ? ['terms', 'privacy', 'cookies'] : ['privacy'];
+    if (sells) return ['terms', 'privacy', 'cookies'];
+    return tier3 ? ['privacy', 'cookies'] : ['privacy'];
 }
 
 function validUrl(value) {

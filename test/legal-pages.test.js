@@ -216,23 +216,38 @@ test('(c) live recording: LEGAL_COOKIES_OBSERVED equals the committed list per p
 });
 
 test('(d) the legal.pages check blocks a tier 3 site without legal pages and passes with generated or external ones', () => {
-  const none = evaluateLegalPages({ mode: 'generated', enabled: true, generated: {}, tier3: true });
+  const none = evaluateLegalPages({ mode: 'generated', enabled: true, generated: {}, tier3: true, sells: true });
   assert.equal(none.status, 'fail');
   assert.equal(none.blocking, true);
   assert.deepEqual(none.missing, ['terms', 'privacy', 'cookies']);
-  const generated = evaluateLegalPages({ mode: 'generated', enabled: true, generated: { terms: true, privacy: true, cookies: true }, tier3: true });
+  const generated = evaluateLegalPages({ mode: 'generated', enabled: true, generated: { terms: true, privacy: true, cookies: true }, tier3: true, sells: true });
   assert.equal(generated.status, 'pass');
-  const off = evaluateLegalPages({ mode: 'generated', enabled: false, generated: { terms: true, privacy: true, cookies: true }, tier3: true });
+  const off = evaluateLegalPages({ mode: 'generated', enabled: false, generated: { terms: true, privacy: true, cookies: true }, tier3: true, sells: true });
   assert.equal(off.status, 'fail');
-  const external = evaluateLegalPages({ mode: 'external', urls: { terms: 'https://example.com/t', privacy: '/p', cookies: 'https://example.com/c' }, tier3: true });
+  const external = evaluateLegalPages({ mode: 'external', urls: { terms: 'https://example.com/t', privacy: '/p', cookies: 'https://example.com/c' }, tier3: true, sells: true });
   assert.equal(external.status, 'pass');
-  const badUrl = evaluateLegalPages({ mode: 'external', urls: { terms: 'ftp://x', privacy: '/p', cookies: '/c' }, tier3: true });
+  const badUrl = evaluateLegalPages({ mode: 'external', urls: { terms: 'ftp://x', privacy: '/p', cookies: '/c' }, tier3: true, sells: true });
   assert.equal(badUrl.status, 'fail');
-  const dead = evaluateLegalPages({ mode: 'external', urls: { terms: '/t', privacy: '/p', cookies: '/c' }, urlStatus: { terms: 404 }, tier3: true });
+  const dead = evaluateLegalPages({ mode: 'external', urls: { terms: '/t', privacy: '/p', cookies: '/c' }, urlStatus: { terms: 404 }, tier3: true, sells: true });
   assert.deepEqual(dead.unreachable, ['terms']);
   const plain = evaluateLegalPages({ mode: 'generated', enabled: true, generated: {}, tier3: false, sells: false });
   assert.equal(plain.status, 'warn');
   assert.equal(plain.blocking, false);
+});
+
+test('(d2) a tier 3 site that does not sell needs privacy and cookies only and passes with generated ones', () => {
+  const ok = evaluateLegalPages({ mode: 'generated', enabled: true, generated: { privacy: true, cookies: true }, sells: false, tier3: true });
+  assert.equal(ok.status, 'pass');
+  assert.deepEqual(ok.required, ['privacy', 'cookies']);
+  const none = evaluateLegalPages({ mode: 'generated', enabled: true, generated: {}, sells: false, tier3: true });
+  assert.equal(none.status, 'fail');
+  assert.deepEqual(none.missing, ['privacy', 'cookies']);
+});
+
+test('(e) legalKindOf ignores inherited object keys', async () => {
+  const { legalKindOf } = await import('../server/view-models/legal.js');
+  for (const key of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) assert.equal(legalKindOf(key), '');
+  assert.equal(legalKindOf('legalTerms'), 'terms');
 });
 
 test('(e) nb and en render all three pages, with different text', () => {
