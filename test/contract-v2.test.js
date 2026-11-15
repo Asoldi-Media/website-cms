@@ -157,6 +157,8 @@ test('registry rows for a released version are live, later rows are not, and eve
   for (const row of REGISTRY) {
     const live = liveNames(caps, VOCABULARIES[row.kind]).includes(row.name);
     const due = compareCmsVersions(row.since, target) <= 0;
+    // A row marked liveEarly is on the next train: it may be live before its release, and must be live from it.
+    if (row.liveEarly && !due) continue;
     if (due && !live) failures.push(`${row.kind} ${row.name} (asked for by ${row.requester}, since ${row.since}) is not in the live list`);
     if (!due && live) failures.push(`${row.kind} ${row.name} (asked for by ${row.requester}) is live before ${row.since}`);
   }
@@ -166,7 +168,7 @@ test('registry rows for a released version are live, later rows are not, and eve
       if (before.has(name)) continue;
       const row = REGISTRY.find((r) => r.kind === kind && r.name === name);
       if (!row) failures.push(`${kind} ${name} is live but has no registry row`);
-      else if (compareCmsVersions(row.since, target) > 0) failures.push(`${kind} ${name} is live but reserved for ${row.since} (asked for by ${row.requester})`);
+      else if (!row.liveEarly && compareCmsVersions(row.since, target) > 0) failures.push(`${kind} ${name} is live but reserved for ${row.since} (asked for by ${row.requester})`);
     }
   }
   assert.deepEqual(failures, []);

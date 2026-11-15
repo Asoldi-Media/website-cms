@@ -102,3 +102,7 @@ A site without routes uses `/api/cms/cart` for the cart and checkout, `/api/cms/
 Toast strings are Norwegian for nb and English for every other active language. A later release can move them to the shared storefront strings.
 
 The shop pages that use these routes are described in [docs/storefront.md](storefront.md).
+
+## Upgrade note: generated legal pages (CMS 2.4)
+
+`resolveRoutes` fills defaults for every route key, so on CMS 2.4 any v2 site, including seeds made before the legal keys existed, serves the generated legal page at the default legal paths (`legalTerms`, `legalPrivacy`, `legalCookies`) while `site.legalPages` is on (the default). That replaces a template page of kind legal at the same path. This is intended: the generated page carries the shop and consent facts. A site that keeps its own page switches `site.legalPages` off or uses external mode with its own addresses.

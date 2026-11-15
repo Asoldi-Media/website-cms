@@ -19,6 +19,9 @@ const PATH_KEYS = Object.freeze([
     'orderConfirmation',
     'account',
     'booking',
+    'legalTerms',
+    'legalPrivacy',
+    'legalCookies',
 ]);
 
 const TABLE = Object.freeze({
@@ -32,6 +35,9 @@ const TABLE = Object.freeze({
     orderConfirmation: Object.freeze({ nb: '/kasse/bekreftelse', en: '/checkout/confirmation', sv: '/kassa/bekraftelse', da: '/kasse/bekraeftelse', de: '/kasse/bestaetigung' }),
     account: Object.freeze({ nb: '/min-side', en: '/account', sv: '/mina-sidor', da: '/min-konto', de: '/konto' }),
     booking: Object.freeze({ nb: '/bestill-time', en: '/book', sv: '/boka', da: '/book-tid', de: '/termin' }),
+    legalTerms: Object.freeze({ nb: '/salgsbetingelser', en: '/terms', sv: '/kopvillkor', da: '/handelsbetingelser', de: '/agb' }),
+    legalPrivacy: Object.freeze({ nb: '/personvern', en: '/privacy', sv: '/integritetspolicy', da: '/privatlivspolitik', de: '/datenschutz' }),
+    legalCookies: Object.freeze({ nb: '/informasjonskapsler', en: '/cookies', sv: '/cookies', da: '/cookies', de: '/cookies' }),
 });
 
 function column(language) {
@@ -61,6 +67,10 @@ const ROUTE_KINDS = Object.freeze({
     orderConfirmation: Object.freeze(['order-confirmation']),
     account: Object.freeze(['account']),
     booking: Object.freeze(['booking']),
+    // A template page of kind legal may sit on a legal route: the route is no collision for it.
+    legalTerms: Object.freeze(['legal']),
+    legalPrivacy: Object.freeze(['legal']),
+    legalCookies: Object.freeze(['legal']),
 });
 
 const FUNNEL_KEYS = Object.freeze(['cart', 'checkout', 'orderConfirmation', 'account', 'booking']);

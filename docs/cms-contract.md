@@ -54,6 +54,7 @@ version 1 carry `since`.
 - `since` is the release that ships the name. `requester` is the area that asked for it (for example `binding`,
   `storefront`, `platform`, `email`, `seo`, `site-intelligence`); `implementedBy` is the area whose runtime handles it.
   A failing check names both.
+- A row with `"liveEarly": true` belongs to a name that goes live on the next train before its release (the legal page route keys of 2.4): the registry test lets it be live early and still requires it live from its release.
 - Rows for a later release are **reserved**: they document what is coming and must not be live yet. The `search`
   route key, for example, is reserved until its search page renderer ships. A reserved row may name a family
   (`reviews.*`); the release that ships it first adds a row for each name in it.

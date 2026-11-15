@@ -9,6 +9,7 @@
 - Older review rows and media index rows still load. The old review form still posts the same way.
 - Change requests: the admin can send one to the hub and read the list back (`/api/cms/change-requests`). A hub that cannot be reached keeps the request in a local outbox and retries it; the monthly meter only displays the hub's quota.
 - Service-picker wizard (`forms.wizard`, off until it is switched on): a canonical wizard is stored, a field list is normalised on read, the public wizard omits its destination, and a submission lands in the inbox or a list. The browser runtime is added only where a wizard slot exists.
+- Generated legal pages (`site.legalPages`): terms of sale, privacy and cookies in the site shell on the route keys `legalTerms`, `legalPrivacy` and `legalCookies` (appended to the route keys), also at `GET /api/cms/legal/:kind`. They are filled from the shop seller, shipping, payment providers, effective features and the consent and personal-data registries, are versioned (at most 20 kept) and carry the processor clauses of the supplier from the hub when it answers (last cached answer offline). The privacy page states the deletion of visit statistics only where the retention registry holds the entry with the action delete and a period. Admin page at `#/settings/legal`, an external-address mode, and the `legal.pages` check (`GET /api/cms/admin/legal/check`) for the publish gate.
 
 ## 2.3.1 (unreleased)
 

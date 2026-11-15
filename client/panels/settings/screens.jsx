@@ -13,6 +13,7 @@ import { FeaturesPage } from './FeaturesPage.jsx';
 import { GeneralPage } from './GeneralPage.jsx';
 import { ScriptsPage } from './integrations/ScriptsPage.jsx';
 import { PrivacyConsentPage } from './PrivacyConsentPage.jsx';
+import { LegalPagesPage } from './LegalPagesPage.jsx';
 import { PaymentsPanel } from './PaymentsPanel.jsx';
 import { ShopFilesPanel, ShopSettingsPanel } from './ShopSettingsPanel.jsx';
 import { ShopStatusPage } from './ShopStatusPage.jsx';
@@ -95,6 +96,11 @@ export function GeneralScreen({ ctx, route }) {
 /** #/settings/privacy: privacy URL and consent banner text. */
 export function PrivacyScreen({ ctx, route }) {
   return (<SettingsFrame ctx={ctx} route={route}><PrivacyConsentPage ctx={ctx} /></SettingsFrame>);
+}
+
+/** #/settings/legal: terms, privacy and cookies pages. */
+export function LegalScreen({ ctx, route }) {
+  return (<SettingsFrame ctx={ctx} route={route}><LegalPagesPage ctx={ctx} /></SettingsFrame>);
 }
 
 /** #/settings/integrations: measurement ids and script slots. */

@@ -221,7 +221,7 @@ export const CMS_ATTRIBUTES = Object.freeze({
     'data-cms-privacy-line': Object.freeze({ note: 'privacy line the forms runtime adds to a bound newsletter form, or a slot that holds it' }),
 });
 /** Keys of `cms.site.json` `routes` (and of `funnel`). A key is added only together with its renderer. */
-export const ROUTE_KEYS = Object.freeze([
+export const ROUTE_KEYS_2_3 = Object.freeze([
     'productIndex',
     'product',
     'productCategory',
@@ -234,6 +234,10 @@ export const ROUTE_KEYS = Object.freeze([
     'booking',
     'notFound',
 ]);
+/** Route keys appended on the 2.4 train: the generated legal pages (server/legal). Live before the 2.4.0 release. */
+export const ROUTE_KEYS_2_4 = Object.freeze(['legalTerms', 'legalPrivacy', 'legalCookies']);
+/** Every route key, in order: the 2.3 keys, then the keys appended since. */
+export const ROUTE_KEYS = Object.freeze([...ROUTE_KEYS_2_3, ...ROUTE_KEYS_2_4]);
 /** `funnel.<step>.mode`: bind the template's own page, synthesize one in the shell, or keep the page as it is. */
 export const FUNNEL_MODES = Object.freeze(['bind', 'synthesize', 'keep']);
 /** Shop modes: sell, show without selling, closed, or no shop. */
@@ -345,7 +349,7 @@ export const CONTRACT_HISTORY = Object.freeze([
             commands: CMS_COMMANDS,
             regions: CMS_REGIONS,
             whenValues: CMS_WHEN_VALUES,
-            routeKeys: ROUTE_KEYS,
+            routeKeys: ROUTE_KEYS_2_3,
             funnelModes: FUNNEL_MODES,
             shopModes: SHOP_MODES,
             seoFeelers: SEO_FEELERS,
@@ -365,7 +369,7 @@ export const CONTRACT_HISTORY = Object.freeze([
                 commands: CMS_COMMANDS,
                 regions: CMS_REGIONS,
                 whenValues: CMS_WHEN_VALUES,
-                routeKeys: ROUTE_KEYS,
+                routeKeys: ROUTE_KEYS_2_3,
                 funnelModes: FUNNEL_MODES,
                 shopModes: SHOP_MODES,
             }),

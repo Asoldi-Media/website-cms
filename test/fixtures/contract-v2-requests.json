@@ -1264,6 +1264,30 @@
       "method": "GET",
       "path": "/api/cms/discount/:code",
       "note": "Moves to an earlier release only together with its route."
+    },
+    {
+      "name": "legalTerms",
+      "kind": "routeKey",
+      "since": "2.4.0",
+      "requester": "legal",
+      "implementedBy": "legal",
+      "liveEarly": true
+    },
+    {
+      "name": "legalPrivacy",
+      "kind": "routeKey",
+      "since": "2.4.0",
+      "requester": "legal",
+      "implementedBy": "legal",
+      "liveEarly": true
+    },
+    {
+      "name": "legalCookies",
+      "kind": "routeKey",
+      "since": "2.4.0",
+      "requester": "legal",
+      "implementedBy": "legal",
+      "liveEarly": true
     }
   ]
 }

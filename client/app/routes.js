@@ -104,6 +104,7 @@ export const ROUTES = Object.freeze([
   route('/settings', { id: 'settings', group: 'settings', label: 'nav.settings', tab: 'settings', redirect: 'group' }),
   route('/settings/general', { id: 'settings.general', group: 'settings', label: 'settings.general', tab: 'settings', nav: true, load: load.settings, screen: 'GeneralScreen' }),
   route('/settings/privacy', { id: 'settings.privacy', group: 'settings', label: 'settings.privacy', feature: 'site.consent', tab: 'settings', nav: true, load: load.settings, screen: 'PrivacyScreen' }),
+  route('/settings/legal', { id: 'settings.legal', group: 'settings', label: 'settings.legal', feature: 'site.legalPages', tab: 'settings', nav: true, load: load.settings, screen: 'LegalScreen' }),
   route('/settings/integrations', { id: 'settings.integrations', group: 'settings', label: 'settings.integrations', feature: 'integrations.scripts', tab: 'settings', nav: true, load: load.settings, screen: 'IntegrationsScreen' }),
   route('/settings/features', { id: 'settings.features', group: 'settings', label: 'settings.features', tab: 'settings', nav: true, load: load.settings, screen: 'FeaturesScreen' }),
   route('/settings/shop-status', { id: 'settings.shopStatus', group: 'settings', label: 'settings.shopStatus', feature: 'shop', tab: 'settings', nav: true, load: load.settings, screen: 'ShopStatusScreen' }),

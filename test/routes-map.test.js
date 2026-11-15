@@ -38,6 +38,9 @@ const EXPECTED = {
     orderConfirmation: '/kasse/bekreftelse',
     account: '/min-side',
     booking: '/bestill-time',
+    legalTerms: '/salgsbetingelser',
+    legalPrivacy: '/personvern',
+    legalCookies: '/informasjonskapsler',
   },
   en: {
     productIndex: '/products',
@@ -50,6 +53,9 @@ const EXPECTED = {
     orderConfirmation: '/checkout/confirmation',
     account: '/account',
     booking: '/book',
+    legalTerms: '/terms',
+    legalPrivacy: '/privacy',
+    legalCookies: '/cookies',
   },
   sv: {
     productIndex: '/produkter',
@@ -62,6 +68,9 @@ const EXPECTED = {
     orderConfirmation: '/kassa/bekraftelse',
     account: '/mina-sidor',
     booking: '/boka',
+    legalTerms: '/kopvillkor',
+    legalPrivacy: '/integritetspolicy',
+    legalCookies: '/cookies',
   },
   da: {
     productIndex: '/produkter',
@@ -74,6 +83,9 @@ const EXPECTED = {
     orderConfirmation: '/kasse/bekraeftelse',
     account: '/min-konto',
     booking: '/book-tid',
+    legalTerms: '/handelsbetingelser',
+    legalPrivacy: '/privatlivspolitik',
+    legalCookies: '/cookies',
   },
   de: {
     productIndex: '/produkte',
@@ -86,6 +98,9 @@ const EXPECTED = {
     orderConfirmation: '/kasse/bestaetigung',
     account: '/konto',
     booking: '/termin',
+    legalTerms: '/agb',
+    legalPrivacy: '/datenschutz',
+    legalCookies: '/cookies',
   },
 };
 

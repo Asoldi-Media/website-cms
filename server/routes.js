@@ -83,6 +83,11 @@ import { createEmailHooks } from './email/hooks.js';
 import { createPrivacyRegistry } from './privacy/registry.js';
 import { registerBuiltInStores } from './privacy/stores.js';
 import { mountPrivacyRoutes } from './privacy/routes.js';
+import { createLegalPages } from './legal/service.js';
+import { createClauseSource } from './legal/clauses.js';
+import { mountLegalRoutes } from './legal/routes.js';
+import { KIND_ROUTE_KEYS } from './legal/inputs.js';
+import { buildPath as buildRoutePath, defaultRoutes } from './routes-map.js';
 import { mountCustomerPrivacyRoutes } from './privacy/customers-admin.js';
 import { createPiiHasher } from './privacy/ip-hash.js';
 import { emitStockChanges } from './shop/stock.js';
@@ -2179,6 +2184,51 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         ownerAuth: allow(),
         supportAudit,
     });
+    /** The generated legal pages (server/legal): terms, privacy and cookies from the site's own data. */
+    const legalEffective = async () => {
+        let config = hubConfig.peek();
+        if (!config) {
+            try { config = await hubConfig.get(); } catch { config = hubConfig.peek() || {}; }
+        }
+        return featureStore.resolve(config || {}).resolved.effective;
+    };
+    const legalRoutes = siteRoutes || defaultRoutes(siteSeed?.site?.language);
+    const legal = createLegalPages({
+        dataPath: resolvedDataPath,
+        clock,
+        clauseSource: createClauseSource({ dataPath: resolvedDataPath, hubUrl, siteKey, fetchImpl: hubFetch, clock }),
+        sources: {
+            language: () => siteSeed?.site?.language || 'nb',
+            siteName: async () => (await hubConfig.get().catch(() => hubConfig.peek() || {})).name || siteSeed.name || '',
+            shopSettings: () => shop.db.getSettings(),
+            shopMode: () => shopMode.resolve().mode,
+            effective: legalEffective,
+            providers: async () => (await shop.readyProviders()).map((row) => (typeof row === 'string' ? row : row?.id)).filter(Boolean),
+            sections: () => siteSettingsStore.read(),
+            retention: () => privacy.list(),
+            visitStatistics: async () => (await legalEffective()).has('analytics'),
+            enabled: async () => (await legalEffective()).has('site.legalPages'),
+            emailActive: () => emailState.active(),
+            emailParts: async () => {
+                const ctx = await emailState.renderContext();
+                const effective = await legalEffective();
+                return {
+                    newsletter: await emailState.newsletterEffective(),
+                    cartReminders: Boolean(ctx.shopSettings?.checkout?.reminderConsent) && ctx.emailSettings.recovery?.enabled !== false,
+                    reviewRequests: ctx.emailSettings.reviewRequest?.enabled !== false && effective.has('email.automations.reviewRequest'),
+                };
+            },
+            embeds: () => false,
+            links: () => Object.fromEntries(Object.entries(KIND_ROUTE_KEYS).map(([kind, key]) => [kind, buildRoutePath(key, {}, legalRoutes)])),
+        },
+    });
+    mountLegalRoutes(router, { legal, adminAuth, ownerAuth: allow(), siteSettings: siteSettingsStore, settingsSpec, clock });
+    storefront.setLegalHandler(async (req, res, next, routeKey) => {
+        const kind = Object.keys(KIND_ROUTE_KEYS).find((k) => KIND_ROUTE_KEYS[k] === routeKey);
+        const page = kind ? await legal.article(kind) : { status: 'unknown' };
+        if (page.status !== 'ok') return next();
+        return storefront.renderBodyPage(req, res, { title: page.title, body: page.html, kind: 'legal' });
+    });
     async function featureOn(key) {
         let config = hubConfig.peek();
         if (!config) {
@@ -2252,6 +2302,6 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     }
     scheduler.start({ bootDelayMs });
     // For tests and diagnostics; not part of the HTTP API.
-    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, emailAutomations, shop, privacy, customerAccess: privacy.accessLog, shopMode, storefront, store, siteEdits, dataPath: resolvedDataPath, changeRequests, wizards }) });
+    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, emailAutomations, legal, shop, privacy, customerAccess: privacy.accessLog, shopMode, storefront, store, siteEdits, dataPath: resolvedDataPath, changeRequests, wizards }) });
     return router;
 }
