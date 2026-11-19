@@ -2059,7 +2059,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     /** The personal-data registry (server/privacy/registry.js): one export and one erase over every store. */
     const privacy = createPrivacyRegistry({ dataPath: resolvedDataPath, clock });
     privacyHeartbeat = () => privacy.retentionHeartbeat();
-    registerBuiltInStores(privacy, { store, shop, events, emailEngine, clock });
+    registerBuiltInStores(privacy, { store, shop, events, emailEngine, analyticsEvents, clock });
     const supportAudit = (entry) => {
         try {
             sso.audit(entry);

@@ -1,8 +1,8 @@
-/** Append-only first-party analytics events stored next to the other CMS JSON. */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'fs';
+/** First-party analytics events, one JSON-lines file per UTC day, stored next to the other CMS JSON. */
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'fs';
 import { createHmac, randomBytes } from 'crypto';
 import { join } from 'path';
-import { writeJsonAtomic } from './atomic-write.js';
+import { writeFileAtomic, writeJsonAtomic } from './atomic-write.js';
 import { zonedDate } from './scheduler.js';
 function dayKey(ms) {
     return new Date(ms).toISOString().slice(0, 10);
@@ -25,6 +25,27 @@ export function uaFamilyOf(ua = '') {
     return `${browser}-${os}-${deviceClassOf(ua)}`;
 }
 export const SESSION_GAP_MS = 30 * 60 * 1000;
+/** Visit day files are kept this many calendar months. */
+export const ANALYTICS_KEEP_MONTHS = 26;
+const DAY_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
+
+/**
+ * The UTC day (`YYYY-MM-DD`) `months` calendar months before the UTC day of `now`.
+ * A shorter target month clamps to its last day. The cutoff day itself is still kept.
+ */
+export function analyticsCutoffDay(now, months = ANALYTICS_KEEP_MONTHS) {
+    const date = new Date(now);
+    const day = date.getUTCDate();
+    const index = date.getUTCFullYear() * 12 + date.getUTCMonth() - months;
+    const year = Math.floor(index / 12);
+    const month = index - year * 12;
+    const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    return `${String(year).padStart(4, '0')}-${String(month + 1).padStart(2, '0')}-${String(Math.min(day, last)).padStart(2, '0')}`;
+}
+
+function isDay(day) {
+    return DAY_FILE.test(`${day}.jsonl`);
+}
 const MAX_TRACKED_VISITORS = 20000;
 /**
  * Visitor and session keys made on the server, so the browser stores nothing.
@@ -101,7 +122,7 @@ export function createVisitorKeys({ dataPath, siteKey = '', ipHash = (ip) => Str
     }
     return { keysFor, purgeStale };
 }
-/** Read and append first-party analytics events for one site. */
+/** Read and append first-party analytics events for one site, and prune day files past their keep time. */
 export function createAnalyticsEventStore(dataPath) {
     const dir = join(dataPath, 'cms', 'analytics-events');
     function ensure() {
@@ -123,7 +144,7 @@ export function createAnalyticsEventStore(dataPath) {
             if (!groups.has(day))
                 groups.set(day, []);
             groups.get(day).push({
-                type: String(event.type || 'pageview'),
+                type: String(event.type || 'pageview').slice(0, 40),
                 visitorId: String(event.visitorId || '').slice(0, 80),
                 sessionId: String(event.sessionId || '').slice(0, 80),
                 device: DEVICE_CLASSES.includes(event.device) ? event.device : event.ua ? deviceClassOf(event.ua) : '',
@@ -170,5 +191,63 @@ export function createAnalyticsEventStore(dataPath) {
         }
         return out;
     }
-    return { append, read };
+    /** Day keys of regular files named exactly YYYY-MM-DD.jsonl, oldest first. An absent folder is []. */
+    function days() {
+        if (!existsSync(dir))
+            return [];
+        const found = [];
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            if (!entry.isFile())
+                continue;
+            const hit = DAY_FILE.exec(entry.name);
+            if (hit)
+                found.push(hit[1]);
+        }
+        found.sort();
+        return found;
+    }
+    /** Day keys strictly before the cutoff day at `now`. */
+    function expiredDays(now) {
+        const cutoff = analyticsCutoffDay(now);
+        return days().filter((day) => day < cutoff);
+    }
+    /** Remove those day files. Returns how many were removed. Anything else in the folder stays. */
+    function removeDays(list) {
+        let removed = 0;
+        for (const day of list || []) {
+            if (!isDay(day))
+                continue;
+            const file = join(dir, `${day}.jsonl`);
+            let info;
+            try {
+                info = lstatSync(file);
+            }
+            catch {
+                continue;
+            }
+            if (!info.isFile())
+                continue;
+            rmSync(file);
+            removed += 1;
+        }
+        return removed;
+    }
+    /** The day file's text, or '' when it is missing or the name is not a day. */
+    function dayText(day) {
+        if (!isDay(day))
+            return '';
+        try {
+            return readFileSync(join(dir, `${day}.jsonl`), 'utf8');
+        }
+        catch {
+            return '';
+        }
+    }
+    /** Replace one day file via a temp file in the same folder, so a crash never leaves half a file. */
+    function writeDayText(day, text) {
+        if (!isDay(day))
+            return;
+        writeFileAtomic(join(dir, `${day}.jsonl`), String(text ?? ''));
+    }
+    return { append, read, days, expiredDays, removeDays, dayText, writeDayText, dir };
 }
