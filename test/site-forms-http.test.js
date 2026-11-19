@@ -4,13 +4,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import { TEST_ADMIN_PASSWORD } from './_admin.js';
 import createCmsRoutes from '../server/routes.js';
 import { applyFieldMap, formsRuntimeScript } from '../server/forms.js';
 
 // What Website Creator's Step 3 ships as cms.site.json.
 const SEED = {
   version: 1,
-  site: { name: 'Byneset Bydelskafé', language: 'nb', domain: 'byneset.no' },
+  site: { name: 'Example Kafé', language: 'nb', domain: 'example-cafe.no' },
   lists: [{ id: 'seed-list-1', name: 'Nyhetsbrev', slug: 'nyhetsbrev' }],
   forms: [
     {
@@ -72,7 +73,7 @@ async function login(base) {
     const res = await fetch(`${base}/admin/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'admin', password: 'changeme' }),
+      body: JSON.stringify({ username: 'admin', password: TEST_ADMIN_PASSWORD }),
     });
     if (res.ok) {
       const data = await res.json();

@@ -13,7 +13,20 @@ import { balanceOf, publicGiftcard } from './giftcards.js';
 import { exportProducts, importProducts } from './csv.js';
 import { ordersCsv, parseRange, salesReport, vatReport } from './reports.js';
 import { toMinor } from './money.js';
+import { vatIncludesManual } from './settings.js';
 import { productVariants, variantStockQty } from './product.js';
+import { emitStockChanges } from './stock.js';
+import { renderOrderSheets, PRINT_KINDS } from './order-print.js';
+import { isSignInFileName } from '../secret.js';
+import { isReadOnlyOrder, listUnifiedOrders, toUnifiedOrder, unifiedOrders } from '../orders.js';
+import { importOrders, parseImportInput } from '../orders-import.js';
+import { SHOP_MODE_VALUES } from '../shop-mode.js';
+
+/** What the bulk order endpoint does. */
+const BULK_ACTIONS = Object.freeze(['ship', 'label', 'cancel', 'print', 'export']);
+/** Most orders one bulk or print call takes, and how many run at once. */
+const BULK_MAX = 200;
+const BULK_PARALLEL = 5;
 
 function clean(value, max = 200) {
   return String(value ?? '').trim().slice(0, max);
@@ -25,9 +38,14 @@ function send(res, err) {
 
 const PRIVATE_EXT = new Set(['.pdf', '.zip', '.epub', '.mp3', '.wav', '.mp4', '.m4a', '.png', '.jpg', '.jpeg', '.txt', '.csv', '.docx', '.xlsx', '.pptx', '.psd', '.ai', '.svg', '.mobi']);
 
-/** Shop admin API under /shop/*. Money-moving and settings routes need the owner. */
-export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privateDir }) {
+/**
+ * Shop admin API under /shop/*. Money-moving and settings routes need the owner.
+ * `onSettingsSaved(before, after, patch, req)` is told after each shop settings save; `settingsLock(fn)`
+ * runs the save and that call together (the settings spec lock, so no spec lands in between).
+ */
+export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privateDir, onSettingsSaved = null, settingsLock = (fn) => fn(), shopMode = null, onModeSaved = null, modeCap = null }) {
   const { store, db, giftcards } = shop;
+  const bus = shop.events || { emit: () => null };
   const actor = (req) => req.actor?.username || req.actor?.name || 'admin';
   const upload = multer({
     storage: multer.diskStorage({
@@ -65,7 +83,16 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
 
   router.get('/shop/admin/settings', adminAuth, (_req, res) => res.json(db.getSettings()));
   router.put('/shop/admin/settings', ownerAuth, (req, res) => {
-    const saved = db.saveSettings(req.body || {});
+    const saved = settingsLock(() => {
+      const before = db.getSettings();
+      const after = db.saveSettings(req.body || {});
+      try {
+        onSettingsSaved?.(before, after, req.body || {}, req);
+      } catch (err) {
+        console.warn(`[cms] Shop settings save hook failed: ${err?.message || err}`);
+      }
+      return after;
+    });
     db.audit({ action: 'settings', by: actor(req), sections: Object.keys(req.body || {}) });
     res.json(saved);
   });
@@ -110,23 +137,50 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
     res.json(publicGiftcard(giftcards.all().find((c) => c.id === card.id)));
   });
 
+  // Customers (server/shop/customers.js). The list stays an array; ?filter= buyers | repeat | lapsed90 |
+  // tag:<tag> | spent-gt:<kr>, ?q= and ?page=&pageSize= narrow it, and X-Total-Count gives the full count.
   router.get('/shop/admin/customers', adminAuth, (req, res) => {
-    const q = clean(req.query.q, 80).toLowerCase();
-    const rows = db.list('customers').filter((c) => !q || `${c.email} ${c.name} ${c.phone}`.toLowerCase().includes(q));
-    res.json(rows.sort((a, b) => String(b.lastOrderAt).localeCompare(String(a.lastOrderAt))));
+    const paged = req.query.page !== undefined || req.query.pageSize !== undefined;
+    const result = shop.customers.list({ filter: clean(req.query.filter, 80) || 'all', q: clean(req.query.q, 80), ...(paged ? { page: Number(req.query.page) || 1, pageSize: Number(req.query.pageSize) || 50 } : { all: true }) });
+    if (!result) return res.status(400).json({ message: 'Ukjent filter.', code: 'bad_filter' });
+    res.set('X-Total-Count', String(result.total));
+    res.json(result.items);
+  });
+  // The owner's export of the customer list: UTF-8 with BOM, ?sep=semicolon for Excel with Norwegian settings.
+  router.get('/shop/admin/customers/export.csv', ownerAuth, (req, res) => {
+    const result = shop.customers.list({ filter: clean(req.query.filter, 80) || 'all', q: clean(req.query.q, 80), all: true });
+    if (!result) return res.status(400).json({ message: 'Ukjent filter.', code: 'bad_filter' });
+    const sep = clean(req.query.sep, 20) === 'semicolon' ? ';' : ',';
+    const cell = (value) => {
+      // A leading =, +, - or @ would run as a formula in a spreadsheet: it is quoted with a leading apostrophe.
+      const raw = String(value ?? '');
+      const text = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return /["\r\n;,']/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    };
+    const header = ['E-post', 'Navn', 'Telefon', 'Antall ordre', 'Totalt (kr)', 'Første ordre', 'Siste ordre', 'Tagger', 'Notat', 'Markedsføring'];
+    const lines = result.items.map((c) => [c.email, c.name, c.phone, c.orderCount, (c.totalSpentMinor / 100).toFixed(2), c.firstOrderAt, c.lastOrderAt, c.tags.join(' '), c.note, c.consent?.marketing?.status || ''].map(cell).join(sep));
+    db.audit({ action: 'customers-export', by: actor(req), count: result.items.length });
+    res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="kunder.csv"', 'Cache-Control': 'no-store' });
+    res.send(`\uFEFF${[header.map(cell).join(sep), ...lines].join('\r\n')}\r\n`);
   });
   router.get('/shop/admin/customers/:id', adminAuth, (req, res) => {
-    const c = db.find('customers', (x) => x.id === req.params.id);
+    const c = shop.customers.getById(req.params.id);
     if (!c) return res.status(404).json({ message: 'Fant ikke kunden.' });
-    const orders = store.getAllOrders().filter((o) => o.customerEmail.toLowerCase() === c.email);
-    res.json({ ...c, orders, bookings: db.list('bookings').filter((b) => b.customerEmail.toLowerCase() === c.email), subscriptions: db.list('subscriptions').filter((s) => s.email.toLowerCase() === c.email) });
+    const same = (value) => String(value || '').toLowerCase() === c.email;
+    const orders = store.getAllOrders().filter((o) => same(o.customerEmail));
+    res.json({ ...c, orders, bookings: db.list('bookings').filter((b) => same(b.customerEmail)), subscriptions: db.list('subscriptions').filter((s) => same(s.email)) });
   });
   router.put('/shop/admin/customers/:id', adminAuth, (req, res) => {
-    const c = db.find('customers', (x) => x.id === req.params.id);
+    let c;
+    try {
+      c = shop.customers.update(req.params.id, { note: req.body?.note, tags: Array.isArray(req.body?.tags) ? req.body.tags : undefined });
+    } catch (error) {
+      if (error?.code !== 'busy') throw error;
+      res.set('Retry-After', '2');
+      return res.status(503).json({ message: 'Kundelisten er opptatt. Prøv igjen om litt.', code: 'busy' });
+    }
     if (!c) return res.status(404).json({ message: 'Fant ikke kunden.' });
-    if (req.body?.note !== undefined) c.note = clean(req.body.note, 2000);
-    if (Array.isArray(req.body?.tags)) c.tags = req.body.tags.map((t) => clean(t, 40)).filter(Boolean).slice(0, 20);
-    res.json(db.upsert('customers', c));
+    res.json(c);
   });
 
   router.get('/shop/admin/bookings', adminAuth, (req, res) => {
@@ -147,13 +201,16 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
     const settings = db.getSettings();
     const staff = settings.bookings.staff.find((s) => s.id === booking.staffId);
     const row = { id: newId('bk_'), ref: '', orderId: '', orderNumber: '', productId: product.id, productName: product.name, staffId: booking.staffId, staffName: staff?.name || '', start: booking.start, end: booking.end, quantity: Math.max(1, Number(req.body?.quantity) || 1), status: 'confirmed', paid: Boolean(req.body?.paid), amountMinor: 0, customerName: clean(req.body?.customerName, 120), customerEmail: clean(req.body?.customerEmail, 160).toLowerCase(), customerPhone: clean(req.body?.customerPhone, 40), note: clean(req.body?.note, 500), source: 'admin', test: settings.orders.testMode, createdAt: new Date().toISOString() };
-    res.status(201).json(db.upsert('bookings', row));
+    const saved = db.upsert('bookings', row);
+    bus.emit('booking.created', { bookingId: saved.id, productId: saved.productId, start: saved.start, end: saved.end, orderId: '', status: saved.status, source: 'admin' });
+    res.status(201).json(saved);
   });
   router.put('/shop/admin/bookings/:id', adminAuth, (req, res) => {
     const rows = db.list('bookings');
     const row = rows.find((b) => b.id === req.params.id);
     if (!row) return res.status(404).json({ message: 'Fant ikke timen.' });
     const body = req.body || {};
+    const wasCancelled = row.status === 'cancelled';
     if (['confirmed', 'pending', 'cancelled', 'completed', 'no_show'].includes(body.status)) row.status = body.status;
     if (body.start && Number.isFinite(Date.parse(body.start))) {
       const product = store.getProductById(row.productId);
@@ -170,6 +227,7 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
     if (body.note !== undefined) row.note = clean(body.note, 500);
     if (typeof body.paid === 'boolean') row.paid = body.paid;
     db.save('bookings', rows);
+    if (row.status === 'cancelled' && !wasCancelled) bus.emit('booking.cancelled', { bookingId: row.id, productId: row.productId, start: row.start, end: row.end, orderId: row.orderId || '', reason: 'admin' });
     res.json(row);
   });
 
@@ -199,9 +257,10 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
     res.json(shop.readCheckouts().filter((c) => !status || c.status === status).slice(-200).reverse().map((c) => ({ ref: c.ref, status: c.status, provider: c.provider, email: c.email, consent: c.consent, amountMinor: c.amountMinor, currency: c.currency, items: (c.priced?.lines || []).map((l) => `${l.quantity} × ${l.name}`), createdAt: c.createdAt, reminderSentAt: c.reminderSentAt || '', orderId: c.orderId || '' })));
   });
 
-  const realOrders = () => store.getAllOrders().filter((o) => !o.test);
+  // Reports read web, manual and imported orders in the one shop shape (orders.js toUnifiedOrder), so /orders/stats and the reports agree.
+  const realOrders = () => unifiedOrders(store.getAllOrders().filter((o) => !o.test), { settings: db.getSettings() });
   router.get('/shop/admin/reports', adminAuth, (req, res) => res.json(salesReport(realOrders(), parseRange(req.query))));
-  router.get('/shop/admin/reports/vat', adminAuth, (req, res) => res.json(vatReport(realOrders(), parseRange(req.query))));
+  router.get('/shop/admin/reports/vat', adminAuth, (req, res) => res.json(vatReport(realOrders(), parseRange(req.query), { includeManual: vatIncludesManual(db.getSettings()) })));
   router.get('/shop/admin/reports/orders.csv', adminAuth, (req, res) => {
     res.type('text/csv').set('Content-Disposition', 'attachment; filename="ordrer.csv"').send(ordersCsv(realOrders(), parseRange(req.query)));
   });
@@ -237,8 +296,8 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
       const { importId, category, ...input } = row;
       input.categoryId = category ? cats.find((c) => c.name.toLowerCase() === category.toLowerCase())?.id || '' : '';
       const match = store.getAllProducts().find((p) => (row.sku && p.sku === row.sku) || (importId && p.id === importId));
-      if (match) store.updateProduct(match.id, input);
-      else store.createProduct(input);
+      const result = match ? store.updateProduct(match.id, input) : store.createProduct(input);
+      if (result?.ok) emitStockChanges(bus, match || null, result.product, db.getSettings().checkout.lowStockAt);
     }
     db.audit({ action: 'csv-import', by: actor(req), format: parsed.format, created, updated });
     res.json({ format: parsed.format, created, updated, newCategories: [...newCategories], errors: parsed.errors });
@@ -246,7 +305,9 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
 
   router.get('/shop/admin/files', adminAuth, (_req, res) => {
     if (!existsSync(privateDir)) return res.json([]);
-    res.json(readdirSync(privateDir).filter((f) => !f.startsWith('.')).map((f) => ({ file: f, size: statSync(join(privateDir, f)).size })));
+    // Plain files only: the secrets/ folder next to them is not a shop file, and neither is a sign-in file name.
+    const files = readdirSync(privateDir, { withFileTypes: true }).filter((e) => e.isFile() && !e.name.startsWith('.') && !isSignInFileName(e.name));
+    res.json(files.map((e) => ({ file: e.name, size: statSync(join(privateDir, e.name)).size })));
   });
   router.post('/shop/admin/files', ownerAuth, upload.single('file'), (req, res) => {
     if (!req.file) return res.status(400).json({ message: 'Filtypen er ikke tillatt.' });
@@ -255,7 +316,7 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
   router.delete('/shop/admin/files/:file', ownerAuth, (req, res) => {
     const name = clean(req.params.file, 200).replace(/[\\/]/g, '');
     const path = join(privateDir, name);
-    if (!name || !existsSync(path)) return res.status(404).json({ message: 'Fant ikke filen.' });
+    if (!name || !existsSync(path) || !statSync(path).isFile()) return res.status(404).json({ message: 'Fant ikke filen.' });
     unlinkSync(path);
     res.json({ ok: true });
   });
@@ -263,7 +324,7 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
   router.get('/orders/:id', adminAuth, (req, res) => {
     const order = store.getOrderById(req.params.id);
     if (!order) return res.status(404).json({ message: 'Fant ikke ordren.' });
-    res.json(order);
+    res.json(toUnifiedOrder(order, { settings: db.getSettings() }));
   });
   router.post('/orders/:id/ship', adminAuth, async (req, res) => {
     try {
@@ -290,16 +351,121 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
     }
   });
   router.post('/orders/:id/note', adminAuth, (req, res) => {
+    const target = store.getOrderById(req.params.id);
+    if (target && isReadOnlyOrder(target)) return res.status(409).json({ message: 'Ordren er importert fra tidligere salg og kan ikke endres.' });
     const order = shop.addEvent(req.params.id, 'note', clean(req.body?.text, 500), actor(req));
     if (!order) return res.status(404).json({ message: 'Fant ikke ordren.' });
     res.json(order);
   });
   router.post('/orders/:id/cancel', adminAuth, (req, res) => {
-    const order = store.getOrderById(req.params.id);
-    if (!order) return res.status(404).json({ message: 'Fant ikke ordren.' });
-    if (['paid', 'partially_refunded'].includes(order.paymentStatus)) return res.status(409).json({ message: 'Ordren er betalt. Refunder den i stedet.' });
-    for (const id of order.bookingIds) ops.cancelBookingRow(id, 'ordre kansellert');
-    res.json(store.updateOrder(order.id, { status: 'cancelled', events: [...order.events, { at: new Date().toISOString(), type: 'cancelled', text: 'Ordren er kansellert.', by: actor(req) }] }).order);
+    try {
+      res.json(ops.cancelOrder(req.params.id, { by: actor(req) }));
+    } catch (err) {
+      send(res, err);
+    }
+  });
+
+  // ---- Unified order list, bulk actions, print sheets and the historic import.
+  const unifiedAll = () => unifiedOrders(store.getAllOrders(), { settings: db.getSettings() });
+
+  router.get('/shop/admin/orders', adminAuth, (req, res) => {
+    res.json(listUnifiedOrders(unifiedAll(), req.query || {}));
+  });
+
+  /** Ids from a body list or a comma separated query value, without repeats. */
+  const idList = (value) => [...new Set((Array.isArray(value) ? value : String(value || '').split(',')).map((id) => clean(id, 80)).filter(Boolean))];
+
+  router.post('/shop/admin/orders/bulk', adminAuth, async (req, res) => {
+    const body = req.body || {};
+    const action = clean(body.action, 20);
+    if (!BULK_ACTIONS.includes(action)) return res.status(400).json({ message: `Ukjent handling. Bruk ${BULK_ACTIONS.join(', ')}.` });
+    const ids = idList(body.ids);
+    if (!ids.length) return res.status(400).json({ message: 'Velg minst én ordre.' });
+    if (ids.length > BULK_MAX) return res.status(400).json({ message: `Velg høyst ${BULK_MAX} ordrer om gangen.` });
+    const by = actor(req);
+    const carrier = clean(body.carrier, 60);
+    const notify = body.notify === undefined ? true : body.notify === true || body.notify === 'true' || body.notify === '1';
+    const unified = new Map(unifiedAll().map((o) => [o.id, o]));
+    const one = async (id) => {
+      try {
+        const order = store.getOrderById(id);
+        if (!order) return { id, ok: false, status: 404, error: 'Fant ikke ordren.' };
+        if (action === 'ship') {
+          if (order.fulfillment.status === 'fulfilled' && order.status === 'shipped') return { id, ok: false, status: 409, error: 'Ordren er allerede sendt.' };
+          const shipped = await ops.ship(id, { carrier, notify, by });
+          return { id, ok: true, number: shipped.number, fulfillment: shipped.fulfillment.status };
+        }
+        if (action === 'cancel') {
+          const cancelled = ops.cancelOrder(id, { by });
+          return { id, ok: true, number: cancelled.number, status: cancelled.status };
+        }
+        if (action === 'label') {
+          if (isReadOnlyOrder(order)) return { id, ok: false, status: 409, error: 'Ordren er importert fra tidligere salg og kan ikke endres.' };
+          const labelled = shop.addEvent(id, 'label', `Fraktetikett skrevet ut${carrier ? ` (${carrier})` : ''}.`, by);
+          return { id, ok: Boolean(labelled), number: order.number };
+        }
+        // print and export read the order; the sheet or file comes with the answer.
+        return { id, ok: true, number: unified.get(id)?.number || order.number };
+      } catch (err) {
+        return { id, ok: false, status: err.status || 500, error: err.message || 'Noe gikk galt.' };
+      }
+    };
+    const results = [];
+    for (let i = 0; i < ids.length; i += BULK_PARALLEL) results.push(...(await Promise.all(ids.slice(i, i + BULK_PARALLEL).map(one))));
+    const answer = { action, results, succeeded: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length };
+    const found = ids.filter((id) => results.find((r) => r.id === id)?.ok).map((id) => unified.get(id)).filter(Boolean);
+    if (action === 'print') {
+      const kind = PRINT_KINDS.includes(clean(body.kind, 20)) ? clean(body.kind, 20) : 'packing';
+      answer.printUrl = `${req.baseUrl}/shop/admin/orders/print?kind=${kind}&ids=${found.map((o) => encodeURIComponent(o.id)).join(',')}`;
+    }
+    if (action === 'export') answer.csv = ordersCsv(found, { from: 0, to: Number.MAX_SAFE_INTEGER });
+    db.audit({ action: `orders-bulk-${action}`, by, requested: ids.length, succeeded: answer.succeeded, failed: answer.failed });
+    res.json(answer);
+  });
+
+  router.get('/shop/admin/orders/print', adminAuth, (req, res) => {
+    const kind = clean(req.query.kind, 20) || 'packing';
+    if (!PRINT_KINDS.includes(kind)) return res.status(400).json({ message: `Ukjent type. Bruk ${PRINT_KINDS.join(' eller ')}.` });
+    const ids = idList(req.query.ids);
+    if (!ids.length || ids.length > BULK_MAX) return res.status(400).json({ message: `Velg mellom 1 og ${BULK_MAX} ordrer.` });
+    const all = new Map(unifiedAll().map((o) => [o.id, o]));
+    const orders = ids.map((id) => all.get(id)).filter(Boolean);
+    if (!orders.length) return res.status(404).json({ message: 'Fant ikke ordrene.' });
+    res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'" });
+    res.type('html').send(renderOrderSheets(orders, kind));
+  });
+
+  // Historic orders: read-only, never in the VAT report, customers without consent (orders-import.js).
+  router.post('/shop/admin/orders/import', ownerAuth, express.text({ type: ['text/csv', 'text/plain'], limit: '5mb' }), express.json({ limit: '5mb' }), (req, res) => {
+    const parsed = parseImportInput(req.body);
+    if (parsed.error) return res.status(400).json({ message: parsed.error });
+    const dryRun = req.query.dryRun === '1' || req.body?.dryRun === true;
+    const result = importOrders(shop, parsed.rows, { dryRun });
+    if (!dryRun) db.audit({ action: 'orders-import', by: actor(req), imported: result.imported, duplicates: result.duplicates, invalid: result.invalid.length, totalMinor: result.totalMinor });
+    res.json(result);
+  });
+
+  // The shop mode (shop-mode.js). The owner's change is stamped, so a later settings spec reports a conflict instead of overwriting it.
+  // `allowed` are the modes the plan offers the owner on the settings page: with checkout all three, without it only the display catalog (the page offers them; a saved value is never refused here).
+  const allowedModes = () => {
+    const cap = typeof modeCap === 'function' ? modeCap() : 'sell';
+    return cap === 'sell' ? ['sell', 'closed', 'display'] : cap === 'display' ? ['display'] : [];
+  };
+  router.get('/shop/admin/mode', adminAuth, (_req, res) => {
+    if (!shopMode) return res.json({ mode: 'sell', source: 'default', modes: SHOP_MODE_VALUES, allowed: allowedModes() });
+    const resolved = shopMode.resolve();
+    res.json({ ...resolved, canSell: resolved.mode === 'sell', modes: SHOP_MODE_VALUES, allowed: allowedModes() });
+  });
+  router.put('/shop/admin/mode', ownerAuth, (req, res) => {
+    if (!shopMode) return res.status(404).json({ message: 'Fant ikke.' });
+    const mode = clean(req.body?.mode, 20);
+    if (!SHOP_MODE_VALUES.includes(mode)) return res.status(400).json({ message: `Ukjent modus. Bruk ${SHOP_MODE_VALUES.join(', ')}.` });
+    settingsLock(() => {
+      shopMode.write(mode, { source: 'admin', by: actor(req) });
+      onModeSaved?.();
+    });
+    db.audit({ action: 'shop-mode', by: actor(req), mode });
+    res.json({ ...shopMode.resolve(), canSell: mode === 'sell', modes: SHOP_MODE_VALUES, allowed: allowedModes() });
   });
   router.get('/shop/admin/audit', ownerAuth, (_req, res) => res.json(db.list('audit').slice(-200).reverse()));
 }

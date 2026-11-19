@@ -1,0 +1,14 @@
+{
+  "name": "Prøvesiden",
+  "domain": "",
+  "websitePlan": "tier-1-standard",
+  "features": {
+    "users": true,
+    "general": false,
+    "ecommerce": false,
+    "blog": false,
+    "emailMarketing": false,
+    "analytics": false,
+    "socialSync": false
+  }
+}

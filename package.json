@@ -1,11 +1,12 @@
 {
   "name": "@damianhch/client-cms",
-  "version": "2.1.3",
+  "version": "2.3.0",
   "description": "Client CMS for Asoldi client sites: users with ranks, full shop (cart, checkout, MVA, shipping, orders, refunds, bookings, subscriptions, gift cards), email lists, blog, analytics, payments, media library. Mount at /api/cms, serve /admin from admin-dist or ClientCMS.",
   "type": "module",
   "main": "server/routes.js",
   "exports": {
     ".": "./server/routes.js",
+    "./site": "./server/site.js",
     "./ClientCMS": "./client/ClientCMS.jsx"
   },
   "files": [
@@ -17,8 +18,17 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.js",
+    "scan:public": "node scripts/security/secret-scan.mjs --tracked --summary",
+    "scan:ratchet": "node scripts/security/secret-scan.mjs --tracked --ratchet",
+    "hooks:install": "node scripts/security/install-git-hooks.mjs",
     "lint": "eslint server client",
-    "build:admin": "vite build"
+    "build:admin": "vite build",
+    "test:ui-gallery": "node scripts/ui-gallery-smoke.mjs --dist admin-dist",
+    "test:ui-lint": "node scripts/i18n-check.mjs && node scripts/jargon-check.mjs",
+    "test:admin-shell": "node scripts/admin-shell-smoke.mjs",
+    "test:e2e:email-automations": "node test/e2e/email-automations.spec.mjs",
+    "test:admin": "node scripts/admin-smoke.mjs",
+    "test:consent": "node scripts/consent-baseline-smoke.mjs"
   },
   "peerDependencies": {
     "express": "^4",
@@ -30,9 +40,12 @@
   "dependencies": {
     "bcryptjs": "^2.4.3",
     "express": "^4",
-    "multer": "^1.4.5-lts.1"
+    "htmlparser2": "10.1.0",
+    "multer": "^1.4.5-lts.1",
+    "sanitize-html": "2.18.1"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.13.0",
     "@eslint/js": "^10.0.1",
     "@vitejs/plugin-react": "^4.7.0",
     "autoprefixer": "^10.4.21",
@@ -41,7 +54,11 @@
     "globals": "^17.13.0",
     "grapesjs": "^0.23.0",
     "grapesjs-preset-newsletter": "^1.0.2",
+    "linkedom": "0.18.14",
     "lucide-react": "^0.546.0",
+    "pixelmatch": "8.0.0",
+    "playwright": "1.64.1",
+    "pngjs": "7.0.0",
     "postcss": "^8.5.6",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",

@@ -6,6 +6,10 @@ import { isPublicAnalyticsEnabled } from './analytics-flag.js';
 import { injectSiteRuntimes } from './site-hydrator.js';
 import { loadSiteSeed } from './site-seed.js';
 import { contentKindFromPath, templateRouteForKind } from './content-pages.js';
+import { fallbackHtmlForKind } from './cms-templates.js';
+import { resolveRoutes } from './routes-map.js';
+import { cmsFromApp, createV2Tracker } from './html-tracker-v2.js';
+import { cookiesPageRoute } from './consent/embeds.js';
 /** HTML file in the public dir for a URL path, or null. */
 export function resolvePublicHtml(publicPath, urlPath) {
     let decoded = String(urlPath || '/').split('?')[0];
@@ -37,37 +41,99 @@ export function isSiteEditorRequest(req) {
     return flag === '1' || flag === 'true';
 }
 /** HTML with the public CMS scripts inserted. */
-export function preparePublicHtml(html, { editor = false, analytics = false } = {}) {
+export function preparePublicHtml(html, { editor = false, analytics = false, siteHost = '', cookiesUrl = '' } = {}) {
     return injectSiteRuntimes(html, {
         editor,
         analytics,
+        siteHost,
+        cookiesUrl,
         injectAnalytics: injectAnalyticsTracker,
     });
 }
-/** Serve public HTML through the CMS script injector. */
-export function mountPublicHtmlTracker(app, publicPath, { siteSeed, siteSeedPath } = {}) {
+const CONTENT_KINDS = [
+    ['blog-index', '/blog'],
+    ['blog-post', '/blog/:slug'],
+    ['product-index', '/products'],
+    ['product-page', '/products/:id'],
+];
+
+/** Where /blog and /products render from: the client page, or the CMS template. */
+export function contentCoverage(seed, publicPath) {
+    return CONTENT_KINDS.map(([kind, path]) => {
+        const route = templateRouteForKind(seed, kind);
+        const file = route ? resolvePublicHtml(publicPath, route) : null;
+        return { kind, path, route: route || '', source: file ? 'client' : 'cms' };
+    });
+}
+
+/** HTML for a public URL: the file, the client template page, or the CMS fallback. */
+export function resolveServedHtml(publicPath, urlPath, seed) {
+    const direct = resolvePublicHtml(publicPath, urlPath);
+    if (direct)
+        return readFileSync(direct, 'utf8');
+    const kind = contentKindFromPath(urlPath);
+    if (!kind)
+        return '';
+    const route = templateRouteForKind(seed, kind);
+    const client = route ? resolvePublicHtml(publicPath, route) : null;
+    if (client)
+        return readFileSync(client, 'utf8');
+    return fallbackHtmlForKind(kind);
+}
+
+function v2TrackerFor(app, publicPath, cms) {
+    return createV2Tracker({
+        publicPath,
+        getCms: () => cms || cmsFromApp(app),
+        resolvePublicHtml,
+        preparePublicHtml,
+        isSiteEditorRequest,
+    });
+}
+
+/**
+ * The 404 of a version 2 site, in the site shell (or the template's own 404 page). `startSite` mounts it after the
+ * static folder; `mountCmsAdmin` never sends a 404. A version 1 seed, and any other server, keep Express's default.
+ */
+export function createNotFoundHandler(app, publicPath, { siteSeed, siteSeedPath, cms } = {}) {
+    const tracker = v2TrackerFor(app, publicPath, cms);
+    return function notFound(req, res, next) {
+        if (req.method !== 'GET' && req.method !== 'HEAD')
+            return next();
+        if (req.path.startsWith('/admin') || req.path.startsWith('/api'))
+            return next();
+        const seed = loadSiteSeed({ siteSeed, siteSeedPath });
+        if (!resolveRoutes(seed))
+            return next();
+        return tracker.renderNotFound(req, res, seed, cms || cmsFromApp(app)).catch((error) => tracker.unavailable(req, res, seed, cms || cmsFromApp(app), error));
+    };
+}
+
+/** Serve public HTML through the CMS script injector. A version 2 seed (with routes) gets the request flow of html-tracker-v2.js. */
+export function mountPublicHtmlTracker(app, publicPath, { siteSeed, siteSeedPath, cms } = {}) {
     if (!publicPath)
         return;
     const seed = () => loadSiteSeed({ siteSeed, siteSeedPath });
+    const v2 = v2TrackerFor(app, publicPath, cms);
     app.use((req, res, next) => {
         if (req.method !== 'GET' && req.method !== 'HEAD')
             return next();
         if (req.path.startsWith('/admin') || req.path.startsWith('/api'))
             return next();
-        let file = resolvePublicHtml(publicPath, req.path);
-        if (!file) {
-            const kind = contentKindFromPath(req.path);
-            const route = kind ? templateRouteForKind(seed(), kind) : '';
-            if (route)
-                file = resolvePublicHtml(publicPath, route);
-        }
-        if (!file)
+        const current = seed();
+        const routes = resolveRoutes(current);
+        if (routes)
+            return v2.handle(req, res, next, current, routes).catch(next);
+        const raw = resolveServedHtml(publicPath, req.path, current);
+        if (!raw)
             return next();
         try {
             const editor = isSiteEditorRequest(req);
-            const html = preparePublicHtml(readFileSync(file, 'utf8'), {
+            const html = preparePublicHtml(raw, {
                 editor,
                 analytics: !editor && isPublicAnalyticsEnabled(),
+                siteHost: req.hostname || '',
+                cookiesUrl: cookiesPageRoute(seed()),
             });
             res.setHeader('Content-Type', 'text/html; charset=utf-8');
             res.send(html);

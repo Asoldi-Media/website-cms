@@ -19,7 +19,7 @@ function seed181(root) {
   write('payments.json', { stripe: { enabled: true, connected: false, accountId: '', status: 'not_started' }, paypal: { enabled: false }, createdAt: '2026-04-01T10:00:00.000Z' });
 }
 
-test('LG-1 CMS 1.8.1 data loads: old orders list and open, old products sell through the new cart, reports skip manual orders', async () => {
+test('LG-1 CMS 1.8.1 data loads: old orders list and open, old products sell through the new cart, reports count manual orders as manual sales', async () => {
   await withShop(
     async ({ base, root, hub, admin }) => {
       const orders = await api(base, admin, 'GET', '/orders');
@@ -28,7 +28,7 @@ test('LG-1 CMS 1.8.1 data loads: old orders list and open, old products sell thr
       assert.equal(old.amount, 900);
       assert.equal(old.productName, 'Herreklipp');
       assert.deepEqual(old.lines, []);
-      assert.equal(old.number, '');
+      assert.equal(old.number, 'M-1', 'the first start numbers the sale the owner logged by hand');
       assert.equal((await api(base, admin, 'GET', '/orders/o-old')).data.customerEmail, 'kari@example.com');
       assert.equal((await api(base, admin, 'GET', '/orders/stats?range=all')).status, 200);
 
@@ -36,7 +36,10 @@ test('LG-1 CMS 1.8.1 data loads: old orders list and open, old products sell thr
       assert.equal(overview.status, 200, JSON.stringify(overview.data));
       const report = await api(base, admin, 'GET', '/shop/admin/reports?from=2026-04-01&to=2026-06-01');
       assert.equal(report.status, 200);
-      assert.equal(report.data.grossMinor, 0, 'manual 1.8.1 orders have no payment and are not counted as sales');
+      assert.equal(report.data.grossMinor, 90000, 'a manual 1.8.1 order is a sale the owner logged: counted, and labelled manual');
+      assert.deepEqual(report.data.bySource, [{ source: 'manual', orders: 1, totalMinor: 90000 }]);
+      const stats = await api(base, admin, 'GET', '/orders/stats?range=all');
+      assert.deepEqual([stats.data.count, stats.data.revenueMinor], [1, 90000], 'the dashboard figure is the reports figure');
       assert.equal((await api(base, admin, 'GET', '/shop/admin/customers')).status, 200);
       assert.equal((await api(base, admin, 'GET', '/payments')).status, 200);
 

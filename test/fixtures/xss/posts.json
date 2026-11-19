@@ -1,0 +1,358 @@
+{
+  "$comment": "CMS posts carrying every vector in vectors.json (5 per post).",
+  "version": 1,
+  "posts": [
+    {
+      "id": "xss-post-1",
+      "slug": "xss-post-1",
+      "title": "XSS-test 1 <script>alert(\"title\")</script>",
+      "excerpt": "Utdrag <script>alert(1)</script>",
+      "status": "published",
+      "blocks": [
+        {
+          "type": "text",
+          "html": "<p>Trygg innledning.</p>"
+        },
+        {
+          "type": "text",
+          "vector": "script-tag",
+          "html": "<p>Før</p><script>alert(1)</script><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "script-src-upper",
+          "html": "<p>Før</p><SCRIPT SRC=https://xss.invalid/x.js></SCRIPT><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "script-nested-evasion",
+          "html": "<p>Før</p><scr<script>ipt>alert(1)</scr</script>ipt><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "img-onerror",
+          "html": "<p>Før</p><img src=x onerror=alert(1)><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "img-onerror-entities",
+          "html": "<p>Før</p><img src=x onerror=\"&#0000106&#0000097&#0000118&#0000097&#0000115&#0000099&#0000114&#0000105&#0000112&#0000116&#0000058&#0000097&#0000108&#0000101&#0000114&#0000116&#0000040&#0000049&#0000041\"><p>Etter</p>"
+        },
+        {
+          "type": "image",
+          "src": "/media/trygt.jpg",
+          "alt": "Bilde <script>alert(1)</script>",
+          "vector": "script-tag"
+        }
+      ]
+    },
+    {
+      "id": "xss-post-2",
+      "slug": "xss-post-2",
+      "title": "XSS-test 2 <script>alert(\"title\")</script>",
+      "excerpt": "Utdrag <img src=x:alert(alt) onerror=eval(src) alt=0>",
+      "status": "published",
+      "blocks": [
+        {
+          "type": "text",
+          "html": "<p>Trygg innledning.</p>"
+        },
+        {
+          "type": "text",
+          "vector": "img-onerror-eval-src",
+          "html": "<p>Før</p><img src=x:alert(alt) onerror=eval(src) alt=0><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "svg-onload",
+          "html": "<p>Før</p><svg onload=alert(1)><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "svg-slash-onload",
+          "html": "<p>Før</p><svg/onload=alert(1)><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "svg-script",
+          "html": "<p>Før</p><svg><script>alert(1)</script></svg><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "svg-xlink-js",
+          "html": "<p>Før</p><svg><a xlink:href=\"javascript:alert(1)\"><text x=\"20\" y=\"20\">x</text></a></svg><p>Etter</p>"
+        },
+        {
+          "type": "image",
+          "src": "/media/trygt.jpg",
+          "alt": "Bilde <img src=x:alert(alt) onerror=eval(src) alt=0>",
+          "vector": "img-onerror-eval-src"
+        }
+      ]
+    },
+    {
+      "id": "xss-post-3",
+      "slug": "xss-post-3",
+      "title": "XSS-test 3 <script>alert(\"title\")</script>",
+      "excerpt": "Utdrag <input onfocus=alert(1) autofocus>",
+      "status": "published",
+      "blocks": [
+        {
+          "type": "text",
+          "html": "<p>Trygg innledning.</p>"
+        },
+        {
+          "type": "text",
+          "vector": "input-autofocus",
+          "html": "<p>Før</p><input onfocus=alert(1) autofocus><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "details-ontoggle",
+          "html": "<p>Før</p><details open ontoggle=alert(1)><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "video-source-onerror",
+          "html": "<p>Før</p><video><source onerror=\"alert(1)\"></video><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "body-onload",
+          "html": "<p>Før</p><body onload=alert(1)><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "a-js-url",
+          "html": "<p>Før</p><a href=\"javascript:alert(1)\">x</a><p>Etter</p>"
+        },
+        {
+          "type": "image",
+          "src": "/media/trygt.jpg",
+          "alt": "Bilde <input onfocus=alert(1) autofocus>",
+          "vector": "input-autofocus"
+        }
+      ]
+    },
+    {
+      "id": "xss-post-4",
+      "slug": "xss-post-4",
+      "title": "XSS-test 4 <script>alert(\"title\")</script>",
+      "excerpt": "Utdrag <a href=\"JaVaScRiPt:alert(1)\">x</a>",
+      "status": "published",
+      "blocks": [
+        {
+          "type": "text",
+          "html": "<p>Trygg innledning.</p>"
+        },
+        {
+          "type": "text",
+          "vector": "a-js-mixed-case",
+          "html": "<p>Før</p><a href=\"JaVaScRiPt:alert(1)\">x</a><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "a-js-tab",
+          "html": "<p>Før</p><a href=\"jav&#x09;ascript:alert(1)\">x</a><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "a-js-leading-space",
+          "html": "<p>Før</p><a href=\" javascript:alert(1)\">x</a><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "a-js-decimal-entities",
+          "html": "<p>Før</p><a href=\"&#106;&#97;&#118;&#97;&#115;&#99;&#114;&#105;&#112;&#116;&#58;alert(1)\">x</a><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "a-vbscript",
+          "html": "<p>Før</p><a href=\"vbscript:msgbox(1)\">x</a><p>Etter</p>"
+        },
+        {
+          "type": "image",
+          "src": "/media/trygt.jpg",
+          "alt": "Bilde <a href=\"JaVaScRiPt:alert(1)\">x</a>",
+          "vector": "a-js-mixed-case"
+        }
+      ]
+    },
+    {
+      "id": "xss-post-5",
+      "slug": "xss-post-5",
+      "title": "XSS-test 5 <script>alert(\"title\")</script>",
+      "excerpt": "Utdrag <a href=\"data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==\">x</a>",
+      "status": "published",
+      "blocks": [
+        {
+          "type": "text",
+          "html": "<p>Trygg innledning.</p>"
+        },
+        {
+          "type": "text",
+          "vector": "a-data-html",
+          "html": "<p>Før</p><a href=\"data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==\">x</a><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "img-js-src",
+          "html": "<p>Før</p><IMG SRC=JaVaScRiPt:alert(1)><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "img-srcset-js",
+          "html": "<p>Før</p><img srcset=\"x 1x, javascript:alert(1) 2x\"><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "iframe-js",
+          "html": "<p>Før</p><iframe src=\"javascript:alert(1)\"></iframe><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "iframe-srcdoc",
+          "html": "<p>Før</p><iframe srcdoc=\"<script>alert(1)</script>\"></iframe><p>Etter</p>"
+        },
+        {
+          "type": "image",
+          "src": "/media/trygt.jpg",
+          "alt": "Bilde <a href=\"data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==\">x</a>",
+          "vector": "a-data-html"
+        }
+      ]
+    },
+    {
+      "id": "xss-post-6",
+      "slug": "xss-post-6",
+      "title": "XSS-test 6 <script>alert(\"title\")</script>",
+      "excerpt": "Utdrag <object data=\"javascript:alert(1)\"></object>",
+      "status": "published",
+      "blocks": [
+        {
+          "type": "text",
+          "html": "<p>Trygg innledning.</p>"
+        },
+        {
+          "type": "text",
+          "vector": "object-js",
+          "html": "<p>Før</p><object data=\"javascript:alert(1)\"></object><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "embed-js",
+          "html": "<p>Før</p><embed src=\"javascript:alert(1)\"><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "style-url-js",
+          "html": "<p>Før</p><div style=\"background-image: url(javascript:alert(1))\">x</div><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "style-expression",
+          "html": "<p>Før</p><div style=\"width: expression(alert(1))\">x</div><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "style-import",
+          "html": "<p>Før</p><style>@import 'javascript:alert(1)';</style><p>Etter</p>"
+        },
+        {
+          "type": "image",
+          "src": "/media/trygt.jpg",
+          "alt": "Bilde <object data=\"javascript:alert(1)\"></object>",
+          "vector": "object-js"
+        }
+      ]
+    },
+    {
+      "id": "xss-post-7",
+      "slug": "xss-post-7",
+      "title": "XSS-test 7 <script>alert(\"title\")</script>",
+      "excerpt": "Utdrag <form><button formaction=javascript:alert(1)>x</button></form>",
+      "status": "published",
+      "blocks": [
+        {
+          "type": "text",
+          "html": "<p>Trygg innledning.</p>"
+        },
+        {
+          "type": "text",
+          "vector": "form-formaction",
+          "html": "<p>Før</p><form><button formaction=javascript:alert(1)>x</button></form><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "meta-refresh",
+          "html": "<p>Før</p><meta http-equiv=\"refresh\" content=\"0;url=javascript:alert(1)\"><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "link-js",
+          "html": "<p>Før</p><link rel=stylesheet href=javascript:alert(1)><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "base-js",
+          "html": "<p>Før</p><base href=\"javascript:alert(1)//\"><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "mxss-math-style",
+          "html": "<p>Før</p><math><mtext><table><mglyph><style><img src=x onerror=alert(1)><p>Etter</p>"
+        },
+        {
+          "type": "image",
+          "src": "/media/trygt.jpg",
+          "alt": "Bilde <form><button formaction=javascript:alert(1)>x</button></form>",
+          "vector": "form-formaction"
+        }
+      ]
+    },
+    {
+      "id": "xss-post-8",
+      "slug": "xss-post-8",
+      "title": "XSS-test 8 <script>alert(\"title\")</script>",
+      "excerpt": "Utdrag <noscript><p title=\"</noscript><img src=x onerror=alert(1)>\">",
+      "status": "published",
+      "blocks": [
+        {
+          "type": "text",
+          "html": "<p>Trygg innledning.</p>"
+        },
+        {
+          "type": "text",
+          "vector": "mxss-noscript-title",
+          "html": "<p>Før</p><noscript><p title=\"</noscript><img src=x onerror=alert(1)>\"><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "template-img",
+          "html": "<p>Før</p><template><img src=x onerror=alert(1)></template><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "attr-breakout",
+          "html": "<p>Før</p>\"><script>alert(1)</script><p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "attr-injection",
+          "html": "<p>Før</p>' onmouseover='alert(1)<p>Etter</p>"
+        },
+        {
+          "type": "text",
+          "vector": "comment-breakout",
+          "html": "<p>Før</p>--><script>alert(1)</script><!--<p>Etter</p>"
+        },
+        {
+          "type": "image",
+          "src": "/media/trygt.jpg",
+          "alt": "Bilde <noscript><p title=\"</noscript><img src=x onerror=alert(1)>\">",
+          "vector": "mxss-noscript-title"
+        }
+      ]
+    }
+  ]
+}

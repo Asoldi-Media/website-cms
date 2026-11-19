@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import { TEST_ADMIN_PASSWORD } from './_admin.js';
 import createCmsRoutes from '../server/routes.js';
 
 async function withServer(fn) {
@@ -32,7 +33,7 @@ async function withServer(fn) {
   }
 }
 
-async function login(base, username = 'admin', password = 'changeme') {
+async function login(base, username = 'admin', password = TEST_ADMIN_PASSWORD) {
   for (let i = 0; i < 10; i += 1) {
     const res = await fetch(`${base}/admin/login`, {
       method: 'POST',
@@ -63,7 +64,7 @@ test('writer can publish blog posts but cannot manage products; employee cannot 
     const employeeRes = await fetch(`${base}/admin/users`, {
       method: 'POST',
       headers: { ...admin, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'emp1', password: 'emppass', rank: 'employee' }),
+      body: JSON.stringify({ username: 'emp1', password: 'emppass1', rank: 'employee' }),
     });
     const employee = await employeeRes.json();
 
@@ -91,7 +92,7 @@ test('writer can publish blog posts but cannot manage products; employee cannot 
     assert.equal(publicPosts.length, 4);
     assert.equal(writerPost.title, 'From writer');
 
-    const emp = await login(base, 'emp1', 'emppass');
+    const emp = await login(base, 'emp1', 'emppass1');
     const del = await fetch(`${base}/admin/users/${employee.id}`, { method: 'DELETE', headers: emp });
     assert.equal(del.status, 403);
     const adminDel = await fetch(`${base}/admin/users/${employee.id}`, { method: 'DELETE', headers: admin });

@@ -3,7 +3,8 @@
  * and finalizes paid checkouts into numbered orders with every side effect in one place.
  */
 import { createHash, randomBytes } from 'crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync } from 'fs';
+import { writeJsonAtomic } from '../atomic-write.js';
 import { join } from 'path';
 import { createShopDb, newId } from './db.js';
 import { createStock } from './stock.js';
@@ -13,6 +14,9 @@ import { createHubClient } from './hub-client.js';
 import { priceCart } from './pricing.js';
 import { orderDocument, sellerBlock } from './documents.js';
 import { normalizeGiftcardCode } from './giftcards.js';
+import { NO_EVENTS } from '../events.js';
+import { NO_EMAIL_HOOKS } from '../email/hooks.js';
+import { createCustomers } from './customers.js';
 
 const PENDING_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 const MAX_CHECKOUTS = 3000;
@@ -22,15 +26,23 @@ export function hashToken(token) {
   return createHash('sha256').update(String(token)).digest('hex');
 }
 
-/** Shop engine shared by the storefront, account and admin routes. */
-export function createShop({ store, dataPath, hubUrl, siteKey, adminSecret, getSiteName = async () => '', notifyOwner = async () => {} }) {
+/**
+ * Shop engine shared by the storefront, account and admin routes. `events` (the site's event bus)
+ * receives the order, checkout, customer, booking, stock and subscription events.
+ */
+export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = null, adminSecret, getSiteName = async () => '', notifyOwner = async () => {}, events: bus = NO_EVENTS }) {
   const db = createShopDb(dataPath);
-  const stock = createStock({ db, store });
+  const stock = createStock({ db, store, events: bus });
   const bookings = createBookings({ db, getSettings: () => db.getSettings(), heldSlots: (exceptRef) => stock.heldSlots(exceptRef) });
   const giftcards = createGiftcards({ db });
-  const hub = createHubClient({ hubUrl, siteKey });
+  const customers = createCustomers({ db, dataPath, events: bus });
+  const hub = createHubClient({ hubUrl, siteKey, credential: hubCredential });
   const checkoutsPath = join(dataPath, 'cms', 'checkouts.json');
   const finalizing = new Map();
+  // The email state (server/email/email-state.js), set by createCmsRoutes once it exists; null for a bare shop.
+  let emailState = null;
+  // Cart recovery (server/email/hooks.js). The no-op set until createCmsRoutes wires the engine.
+  let emailHooks = NO_EMAIL_HOOKS;
 
   function rememberOrigin(origin) {
     if (!origin) return;
@@ -58,7 +70,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, adminSecret, getS
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     const now = Date.now();
     const kept = rows.filter((row) => row.status !== 'pending' || now - Date.parse(row.createdAt || 0) < PENDING_TTL_MS).slice(-MAX_CHECKOUTS);
-    writeFileSync(checkoutsPath, JSON.stringify(kept, null, 2), 'utf8');
+    writeJsonAtomic(checkoutsPath, kept);
   }
 
   function getCheckout(ref) {
@@ -75,8 +87,10 @@ export function createShop({ store, dataPath, hubUrl, siteKey, adminSecret, getS
     const rows = readCheckouts();
     const i = rows.findIndex((row) => row.ref === ref);
     if (i === -1) return null;
+    const from = rows[i].status;
     rows[i] = { ...rows[i], ...patch, updatedAt: new Date().toISOString() };
     writeCheckouts(rows);
+    if (patch.status && patch.status !== from) bus.emit('checkout.status_changed', { ref, provider: rows[i].provider, status: patch.status, from: from || null });
     return rows[i];
   }
 
@@ -158,23 +172,25 @@ export function createShop({ store, dataPath, hubUrl, siteKey, adminSecret, getS
     return entry;
   }
 
-  function upsertCustomer(order) {
-    const email = String(order.customerEmail || '').toLowerCase();
-    if (!email) return;
-    const rows = db.list('customers');
-    const now = new Date().toISOString();
-    let row = rows.find((c) => c.email === email);
-    if (!row) {
-      row = { id: newId('cus_'), email, name: '', phone: '', orderIds: [], totalSpentMinor: 0, firstOrderAt: now, lastOrderAt: now, address: null, tags: [], note: '' };
-      rows.push(row);
+  /** Add the order to its customer (made on the first order; server/shop/customers.js). Returns { row, created }, or null without an email. */
+  function upsertCustomer(order, options) {
+    try {
+      return customers.upsertFromOrder(order, options);
+    } catch (error) {
+      // A busy customer list never stops an order: the order is saved, only its customer row misses this update.
+      if (error?.code !== 'busy') throw error;
+      console.warn(`[cms] Order ${order?.number || order?.id || ''} was not added to its customer row: the customer list was busy.`);
+      return null;
     }
-    row.name = order.customerName || row.name;
-    row.phone = order.customerPhone || row.phone;
-    if (order.shippingAddress?.line) row.address = order.shippingAddress;
-    if (!row.orderIds.includes(order.id)) row.orderIds.push(order.id);
-    row.totalSpentMinor = (row.totalSpentMinor || 0) + (order.totalMinor || 0);
-    row.lastOrderAt = now;
-    db.save('customers', rows);
+  }
+
+  /** order.created, and order.paid once the money is in, with the customer's order count. */
+  function emitOrder(order, customer, extra = {}) {
+    const base = { orderId: order.id, number: order.number, provider: order.paymentProvider, totalMinor: order.totalMinor, currency: order.currency, test: Boolean(order.test), customerEmail: order.customerEmail || '', ...extra };
+    bus.emit('order.created', base);
+    if (order.paymentStatus !== 'paid') return;
+    const orderIds = customer?.row?.orderIds || [];
+    bus.emit('order.paid', { ...base, checkoutRef: order.checkoutRef || '', customerOrderIndex: orderIds.indexOf(order.id) + 1 || null, orderCount: orderIds.length || null });
   }
 
   function recordCodeUse(codes, email) {
@@ -243,6 +259,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, adminSecret, getS
       checkoutRef: checkout.ref,
       fulfillment: { status: lines.some((l) => l.requiresShipping) ? 'unfulfilled' : 'fulfilled', shipments: [] },
       events,
+      ...emailHooks.orderFields(checkout, email),
     });
     if (!created.ok) throw new Error(created.error);
     let order = created.order;
@@ -285,6 +302,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, adminSecret, getS
         createdAt: new Date().toISOString(),
       };
       db.upsert('bookings', row);
+      bus.emit('booking.created', { bookingId: row.id, productId: row.productId, start: row.start, end: row.end, orderId: order.id, status: row.status, source: 'online' });
       bookingIds.push(row.id);
       bookingByLine.set(line.key, { id: row.id, staffName: row.staffName });
     }
@@ -340,8 +358,9 @@ export function createShop({ store, dataPath, hubUrl, siteKey, adminSecret, getS
       if (l.booking) return { ...l, booking: { ...l.booking, bookingId: bookingByLine.get(l.key)?.id || '', staffName: bookingByLine.get(l.key)?.staffName || '' } };
       return l;
     }) }).order;
-    upsertCustomer(order);
+    const customer = upsertCustomer(order);
     patchCheckout(checkout.ref, { status: 'paid', orderId: order.id, paidAt: new Date().toISOString() });
+    emitOrder(order, customer);
 
     const kind = checkout.provider === 'reserve' || lines.every((l) => l.booking) ? 'booking' : 'order';
     await sendDocument(order, kind, { extra: { downloads: downloadLinks, bookings: bookingIds.map((id) => db.find('bookings', (b) => b.id === id)) } });
@@ -394,7 +413,14 @@ export function createShop({ store, dataPath, hubUrl, siteKey, adminSecret, getS
     if (session.ref !== row.ref || session.status !== 'expired') return { ok: false, message: 'Session is not expired.' };
     stock.release(row.ref);
     patchCheckout(row.ref, { status: 'expired', expiredAt: new Date().toISOString() });
-    const email = String(row.email || '').toLowerCase();
+    let email = String(row.email || '').toLowerCase();
+    // With the engine on, the address typed on the payment page counts when the cart page had none.
+    if (!email && emailState?.active() && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(session.customerEmail || '').trim())) {
+      email = String(session.customerEmail).trim().toLowerCase();
+      patchCheckout(row.ref, { email });
+      if (row.consent) emailState.recordCartReminder({ email, granted: true, textHash: row.consentEvidence?.reminder?.textHash || '' });
+    }
+    if (emailHooks.checkoutExpired({ ref: row.ref, provider: 'stripe', email, consent: Boolean(row.consent) })) return { ok: true, reminded: false, engine: true };
     const triedAgain = rows.some((r) => r.ref !== row.ref && String(r.email || '').toLowerCase() === email && Date.parse(r.createdAt) > Date.parse(row.createdAt));
     if (!row.consent || !email || row.reminderSentAt || triedAgain) return { ok: true, reminded: false };
     const token = randomBytes(24).toString('base64url');
@@ -463,7 +489,9 @@ export function createShop({ store, dataPath, hubUrl, siteKey, adminSecret, getS
     if (!created.ok) throw new Error(created.error);
     sub.renewals.push({ invoiceId, orderId: created.order.id, orderNumber: number, at: new Date().toISOString(), amountMinor: invoice.amountMinor });
     db.save('subscriptions', subs);
-    upsertCustomer(created.order);
+    const customer = upsertCustomer(created.order);
+    emitOrder(created.order, customer, { subscriptionId: sub.id });
+    bus.emit('subscription.renewed', { subscriptionId: sub.id, orderId: created.order.id, invoiceId });
     await sendDocument(created.order, 'renewal', { extra: { provider: 'stripe-invoice', providerId: invoiceId } });
     return { ok: true, orderId: created.order.id };
   }
@@ -473,8 +501,10 @@ export function createShop({ store, dataPath, hubUrl, siteKey, adminSecret, getS
     const subs = db.list('subscriptions');
     const sub = subs.find((s) => s.stripeSubscriptionId === subscriptionId);
     if (!sub) return { ok: false, message: 'Unknown subscription.' };
+    const was = sub.status;
     Object.assign(sub, { status: remote.status, currentPeriodEnd: remote.currentPeriodEnd || sub.currentPeriodEnd, cancelAtPeriodEnd: Boolean(remote.cancelAtPeriodEnd) });
     db.save('subscriptions', subs);
+    if (sub.status === 'canceled' && was !== 'canceled') bus.emit('subscription.cancelled', { subscriptionId: sub.id, atPeriodEnd: false, status: sub.status, by: 'provider' });
     return { ok: true, status: sub.status };
   }
 
@@ -486,6 +516,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, adminSecret, getS
     const remote = await hub.call('POST', `/api/hub/shop/stripe/subscription/${encodeURIComponent(sub.stripeSubscriptionId)}/cancel`, { atPeriodEnd });
     Object.assign(sub, { status: remote.status, cancelAtPeriodEnd: Boolean(remote.cancelAtPeriodEnd), currentPeriodEnd: remote.currentPeriodEnd || sub.currentPeriodEnd, cancelledBy: by, cancelledAt: new Date().toISOString() });
     db.save('subscriptions', subs);
+    bus.emit('subscription.cancelled', { subscriptionId: sub.id, atPeriodEnd: Boolean(atPeriodEnd), status: sub.status, by: by ? 'admin' : '' });
     return { ok: true, subscription: sub };
   }
 
@@ -533,8 +564,89 @@ export function createShop({ store, dataPath, hubUrl, siteKey, adminSecret, getS
     return counts;
   }
 
+  /** Next number of the owner's own order log: M-1, M-2, ... (gap-free, its own series). */
+  function nextManualNumber() {
+    return `M-${db.nextNumber('manual', 1)}`;
+  }
+
+  /** Next number of the historic orders import: H-1, H-2, ... (its own series; real order numbers are never used). */
+  function nextImportNumber() {
+    return `H-${db.nextNumber('import', 1)}`;
+  }
+
+  /**
+   * Write what a promotion to production clears to {dataPath}/cms/private/test-archive-<time>.json: the test
+   * orders with the bookings, gift cards, subscriptions, downloads, checkouts and customers they made, and the
+   * leads and form submissions received before `at`. The file is read back before this returns, so nothing is
+   * cleared unless the archive is whole. Returns { file, counts, leadIds, submissionIds }.
+   */
+  function archiveTestData({ at = '', by = '' } = {}) {
+    const cutoff = Date.parse(at);
+    const before = Number.isFinite(cutoff) ? cutoff : Date.now();
+    const orders = store.getAllOrders().filter((o) => o.test);
+    const ids = new Set(orders.map((o) => o.id));
+    const madeByTest = (row) => row.test || ids.has(row.orderId);
+    const receivedBefore = (row) => {
+      const ms = Date.parse(row.createdAt || row.signupAt || '');
+      return !Number.isFinite(ms) || ms < before;
+    };
+    const archive = {
+      version: 1,
+      archivedAt: new Date().toISOString(),
+      promotion: { at: String(at || ''), by: String(by || '').slice(0, 120) },
+      orders,
+      bookings: db.list('bookings').filter(madeByTest),
+      giftcards: db.list('giftcards').filter(madeByTest),
+      subscriptions: db.list('subscriptions').filter(madeByTest),
+      downloads: db.list('downloads').filter(madeByTest),
+      checkouts: readCheckouts().filter((c) => ids.has(c.orderId)),
+      customers: db.list('customers').filter((c) => (c.orderIds || []).some((id) => ids.has(id))),
+      leads: store.getAllLeads().filter(receivedBefore),
+      submissions: store.getAllSubmissions().filter(receivedBefore),
+    };
+    const counts = Object.fromEntries(Object.entries(archive).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, v.length]));
+    const file = join(dataPath, 'cms', 'private', `test-archive-${archive.archivedAt.replace(/[:.]/g, '-')}.json`);
+    writeJsonAtomic(file, archive, { mode: 0o600 });
+    const written = JSON.parse(readFileSync(file, 'utf8'));
+    if (!written || written.orders?.length !== orders.length) throw new Error('The test data archive could not be written.');
+    return { file, counts, leadIds: archive.leads.map((l) => l.id), submissionIds: archive.submissions.map((s) => s.id) };
+  }
+
+  /**
+   * The promotion hook: archive the test data (archiveTestData), then clear it with clearTestData() and delete the
+   * archived staging leads and form submissions. Nothing is cleared when the archive fails (it throws first).
+   * Returns { archive: { file, counts }, cleared }.
+   */
+  function archiveAndClearTestData(promotion = {}) {
+    const archive = archiveTestData(promotion);
+    return clearArchivedTestData(archive, promotion);
+  }
+
+  /** The second half of archiveAndClearTestData, for a caller that archived first (the settings applier). */
+  function clearArchivedTestData(archive, promotion = {}) {
+    const cleared = clearTestData();
+    cleared.leads = archive.leadIds.filter((id) => store.deleteLead(id).ok).length;
+    cleared.submissions = archive.submissionIds.filter((id) => store.deleteSubmission(id).ok).length;
+    db.audit({ action: 'test-data-promotion', by: String(promotion.by || '').slice(0, 120), promotedAt: String(promotion.at || ''), archive: archive.file.split(/[\\/]/).pop(), ...cleared });
+    return { archive: { file: archive.file, counts: archive.counts }, cleared };
+  }
+
   return {
+    setEmailState(state) {
+      emailState = state;
+    },
+    setEmailHooks(hooks) {
+      emailHooks = hooks || NO_EMAIL_HOOKS;
+    },
+    get emailHooks() {
+      return emailHooks;
+    },
     clearTestData,
+    archiveTestData,
+    archiveAndClearTestData,
+    clearArchivedTestData,
+    nextManualNumber,
+    nextImportNumber,
     handleExpired,
     handleInvoicePaid,
     handleSubscriptionUpdated,
@@ -547,9 +659,11 @@ export function createShop({ store, dataPath, hubUrl, siteKey, adminSecret, getS
     adminSecret,
     getSiteName,
     notifyOwner,
+    events: bus,
     rememberOrigin,
     origin,
     readCheckouts,
+    writeCheckouts,
     getCheckout,
     addCheckout,
     patchCheckout,
@@ -560,6 +674,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, adminSecret, getS
     sendDocument,
     nextOrderNumber,
     upsertCustomer,
+    customers,
     finalize,
     store,
   };

@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "id": "quirks-malformed",
+  "source": {
+    "template": "synthetic",
+    "templateSetId": null,
+    "family": "hand-made",
+    "route": "/kontakt",
+    "pageType": "contact",
+    "file": "shells/quirks-malformed.html",
+    "anonymizer": null,
+    "sourceSha256": null
+  },
+  "pageKind": "contact",
+  "shell": true,
+  "quirks": [
+    "conditional-comments",
+    "unquoted-attributes",
+    "unclosed-p",
+    "unclosed-li",
+    "misnested-inline",
+    "markup-in-script-strings",
+    "markup-in-textarea",
+    "self-closing-div",
+    "table-without-tbody",
+    "uppercase-head"
+  ],
+  "labels": {
+    "header": "fx-header",
+    "nav": "fx-nav",
+    "footer": "fx-footer",
+    "primaryCta": "fx-cta",
+    "cartLinks": [
+      "fx-cart-1"
+    ],
+    "addToCart": [],
+    "priceGroups": [],
+    "negatives": []
+  },
+  "draft": {
+    "method": "hand-written"
+  },
+  "review": {
+    "method": "construction",
+    "reviewedBy": "fixture author (labels written with the markup)",
+    "reviewedAt": "2026-10-23T10:30:00Z",
+    "basis": [
+      "labels authored with the page",
+      "deterministic-predicates"
+    ],
+    "changes": 0,
+    "notes": "Byte-preservation case for the CMS splice engine: every quirk listed must survive outside edit ranges."
+  }
+}

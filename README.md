@@ -2,7 +2,7 @@
 
 Client CMS for Asoldi client sites: **users**, **typed ecommerce** (menu / tiers / normal), and hub-driven feature flags (users, ecommerce, blog, social sync, analytics). Install in any client project; mount at `/api/cms`, show UI at `/admin`.
 
-Package version: **2.1.3**.
+Package version: **2.3.0**. Changes: [CHANGELOG.md](CHANGELOG.md).
 
 Source is plain JavaScript in `server/` and `client/`. Install lines stay `import createCmsRoutes from '@damianhch/client-cms'` and `import { ClientCMS } from '@damianhch/client-cms/ClientCMS'`.
 
@@ -74,6 +74,10 @@ import { ClientCMS } from '@damianhch/client-cms/ClientCMS';
 
 Optionally hide the main site nav/footer when `pathname === '/admin'`.
 
+The admin routes inside `/admin` with the URL hash (`/admin#/orders`, `/admin#/settings/payments`), so the host app needs only the one `/admin` route. See [docs/admin-shell.md](docs/admin-shell.md).
+
+The component brings its own stylesheet (`admin-dist/client-cms.css`, imported by `ClientCMS.jsx`, so the host bundler picks it up). Its rules apply only while the admin is mounted: `ClientCMS` puts the class `cms-admin-scope` on `<html>` and takes it off again when the admin unmounts. The host needs no Tailwind setup for the admin (an older `@source` line for the package can stay or go), and its other pages keep their own look.
+
 ---
 
 ## 4. Env on the client host
@@ -98,8 +102,10 @@ mountCmsAdmin(app);
 
 Optional (first-run admin account):
 
-- **CMS_ADMIN_USERNAME** / **CMS_ADMIN_PASSWORD** – Default admin for this client’s CMS (defaults: `admin` / `changeme`).
-- **CMS_PUBLIC_URL** – Public site origin used in hub heartbeats (e.g. `https://mongsushi.no`). If unset, the CMS infers it from the incoming request host.
+- **CMS_ADMIN_USERNAME** / **CMS_ADMIN_PASSWORD** – First admin login for this client’s CMS. Without a usable password the CMS writes a one-time login to `<dataPath>/cms/private/secrets/initial-admin.json`. The client admin set in the Asoldi hub replaces it. See [docs/security.md](docs/security.md).
+- **CMS_ADMIN_SECRET** – Optional. Signs admin sessions and the cart cookie. Without one (16+ characters) the CMS keeps its own secret in `<dataPath>/cms/private/secrets/secrets.json`.
+- **CMS_TRUSTED_PROXY_HOPS** – Optional, default `1`. How many reverse proxies on the host or private network append to `X-Forwarded-For`; sign-in limits count the client address those proxies report. `0` ignores the header.
+- **CMS_PUBLIC_URL** – Public site origin used in hub heartbeats (e.g. `https://example-client.no`). If unset, the CMS infers it from the incoming request host.
 
 ---
 
@@ -136,10 +142,11 @@ Hub flag `emailMarketing`. **Maler** (GrapesJS, HTML-import, emne + preheader) l
 
 ```
 POST /api/cms/leads
-{ email, name, sms, whatsapp, language, marketingAccept, listSlug? }
+{ email, name, sms, whatsapp, language, marketingAccept, termsAccept, listSlug? }
 ```
 
-`marketingAccept` is stored as `true` or empty (never a visible `false` in the admin table).
+`marketingAccept` is stored as `true` or empty (never a visible `false` in the admin table). `termsAccept` (since 2.3.0)
+records that a terms or privacy box was ticked, with the server time in `termsAcceptedAt`; it is never marketing consent.
 
 ---
 
@@ -151,8 +158,9 @@ Website Creator's **Step 3 “CMS hookup”** ships a `cms.site.json` next to `s
 - `lists` — email lists the developer created before deploy. Seeded **once** into `lists.json` with their ids kept, so
   bindings resolve 1:1; an existing list with the same slug is reused.
 - `forms` — every frontend form bound to this CMS: `destination` (`list` → `listId`, or `inbox`), `fieldMap`
-  (`{ formField: email|name|firstName|lastName|sms|whatsapp|language|marketingAccept|message|subject|company|extra|skip }`),
-  `notify`, `successMessage`, `fields`, `pages`.
+  (`{ formField: email|name|firstName|lastName|sms|whatsapp|language|marketingAccept|message|subject|company|extra|skip|termsAccept }`),
+  `notify`, `successMessage`, `fields`, `pages`, and (since 2.3.0) `consentEvidence`: the visible consent box text
+  (`label`), terms box text (`termsLabel`), form heading (`formHeading`) and button text (`buttonText`) the visitor saw.
 - `pages` — the page map with kinds (`home`, `about`, …, `blog-post`, `product-page`, `cta`, `legal`); `isTemplate` marks
   the layouts the CMS fills.
 
@@ -168,7 +176,8 @@ GET  /api/cms/submissions?formId=&unread=true   admin; inbox log (PUT /:id {read
 ```
 
 `list` destinations upsert a lead (`formId`, unmapped fields in `extra`); `inbox` destinations store a submission and
-forward it to the hub's `/api/client-forms/:siteKey` so the client still gets the e-mail. Honeypot `_gotcha`.
+forward it to the hub's `/api/client-forms/:siteKey` so the client still gets the e-mail (a consent or terms box an
+inbox form maps is kept in `extra` as `yes`/`no`; submissions have no consent fields). Honeypot `_gotcha`.
 Admin UI: **General → Pages / Forms & inbox**; Email marketing lists show which website forms feed them.
 
 ---
@@ -185,7 +194,7 @@ That endpoint returns **404** when ecommerce is off. Product data stays on the c
 
 ## Hub config and heartbeats
 
-`GET /api/cms/config` proxies the hub and adds this package version:
+`GET /api/cms/config` asks the hub (one fetch shared by concurrent calls) and adds this package version and the effective feature tree. Every other route reads the hub's answer from a 60-second cache, and the last good answer is kept on disk, so a hub that is down never switches a site's features off. See [docs/platform.md](docs/platform.md).
 
 ```
 {
@@ -194,11 +203,12 @@ That endpoint returns **404** when ecommerce is off. Product data stays on the c
   ecommerceCatalogType,
   websitePlan,
   desiredCmsVersion,
-  packageVersion
+  packageVersion,
+  featureTree: { v, registryVersion, rev, clientRev, effective: [keys], values }
 }
 ```
 
-On each config load the CMS POSTs `{CMS_HUB_URL}/api/hub/heartbeat` with `site_key`, `packageVersion`, and `adminUrl` so the hub can show last-seen version for fleet updates.
+The CMS POSTs `{CMS_HUB_URL}/api/hub/heartbeat` at start, every 15 minutes (the scheduler) and on config loads (a repeat within 5 minutes is skipped) with `site_key`, `packageVersion`, `packageBuild`, and `adminUrl` so the hub can show last-seen version for fleet updates. It also sends `adminApplied`, `initialAdminPending`, the sign-in address mode (`loginAddressMode`, `loginForwardedFor`, `loginAddressFrom`; see [docs/security.md](docs/security.md)), the migrations report, the effective feature keys (`effective`, `effectiveHash`, `featuresRev`, `clientFeaturesRev`), the daily would-block counts (`featureBlocksDaily`) and the settings spec state (`settingsRevApplied`, `settingsConflicts`, `settingsDeferred`). Once the hub has sent an email block, it also sends the email engine's state (`email`, no addresses) and the site's `x-email-key` header; see [docs/email.md](docs/email.md).
 
 ---
 

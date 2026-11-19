@@ -1,16 +1,17 @@
 /** JSON files for users, catalog, orders, leads, posts, and settings under dataPath/cms. */
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import bcrypt from 'bcryptjs';
-import { normalizeCategory, normalizeProduct } from './catalog.js';
+import { assignHandles, inputText, nextHandle, normalizeCategory, normalizePrice, normalizeProduct, pruneProductRefs, slugifyHandle, upgradeLegacyProduct } from './catalog.js';
 import { normalizeOrder, normalizeSettings } from './orders.js';
 import { filterLeads, normalizeLead, normalizeList, slugifyListName } from './leads.js';
 import { normalizePost, publishDuePost, slugify as slugifyPost } from './blog.js';
-import { normalizeRank, publicUser } from './ranks.js';
+import { normalizeRank, normalizeUserLang, publicUser } from './ranks.js';
 import { normalizeAnalytics } from './analytics.js';
 import { normalizePayments } from './payments.js';
 import { normalizeSubmission } from './forms.js';
 import { appendPriceLog } from './shop/product.js';
+import { writeJsonAtomic } from './atomic-write.js';
 const SALT_ROUNDS = 12;
 /** CMS JSON store for one site data directory. */
 export function createStore(dataPath) {
@@ -44,12 +45,14 @@ export function createStore(dataPath) {
     }
     function writeJson(path, value) {
         ensureDir();
-        writeFileSync(path, JSON.stringify(value, null, 2), 'utf8');
+        // Temp file + rename (atomic-write.js): a crash or a killed process never leaves half a JSON file.
+        writeJsonAtomic(path, value);
     }
     function normalizeStoredUser(raw) {
         if (!raw || typeof raw !== 'object')
             return null;
         const createdAt = raw.createdAt || new Date().toISOString();
+        const lang = normalizeUserLang(raw.lang);
         return {
             id: String(raw.id || ''),
             username: String(raw.username || '').trim(),
@@ -58,6 +61,8 @@ export function createStore(dataPath) {
             email: String(raw.email || '').trim().toLowerCase(),
             avatarUrl: String(raw.avatarUrl || '').trim(),
             rank: normalizeRank(raw.rank),
+            // Stored only once the user picks an admin language, so older files stay as they were.
+            ...(lang ? { lang } : {}),
             createdAt,
         };
     }
@@ -72,6 +77,11 @@ export function createStore(dataPath) {
     }
     function writeAdmin(admin) {
         writeJson(ADMIN_PATH, admin);
+    }
+    /** { lang } when the owner has chosen an admin language, else {} (a new password keeps the choice). */
+    function adminLangField(admin) {
+        const lang = normalizeUserLang(admin?.lang);
+        return lang ? { lang } : {};
     }
     function migrateProducts(raw) {
         const rows = Array.isArray(raw) ? raw : [];
@@ -99,7 +109,19 @@ export function createStore(dataPath) {
         const { products, changed } = migrateProducts(readJson(PRODUCTS_PATH, []));
         if (changed)
             writeJson(PRODUCTS_PATH, products);
-        return products;
+        return pruneProductRefs(assignHandles(products));
+    }
+    function takenHandles(products, exceptId) {
+        const used = new Set();
+        for (const product of products) {
+            if (!product || product.id === exceptId)
+                continue;
+            if (product.handle)
+                used.add(product.handle);
+            if (product.id)
+                used.add(product.id);
+        }
+        return used;
     }
     function writeProducts(products) {
         writeJson(PRODUCTS_PATH, products.map((row) => normalizeProduct(row)).filter(Boolean));
@@ -128,9 +150,19 @@ export function createStore(dataPath) {
         async getAdmin() {
             return readAdmin();
         },
+        /** True when the name is the site admin's or a staff login's (case-insensitive), read now. */
+        isKnownUsername(username) {
+            const name = String(username || '').trim().toLowerCase();
+            if (!name)
+                return false;
+            const admin = readAdmin();
+            if (admin && String(admin.username || '').trim().toLowerCase() === name)
+                return true;
+            return readUsers().some((u) => String(u.username || '').toLowerCase() === name);
+        },
         async setAdminCredentials(username, password) {
             const hash = await this.hashPassword(password);
-            writeAdmin({ username, passwordHash: hash });
+            writeAdmin({ username, passwordHash: hash, ...adminLangField(readAdmin()) });
         },
         applyAdminHash(username, passwordHash) {
             if (!passwordHash)
@@ -139,8 +171,18 @@ export function createStore(dataPath) {
             writeAdmin({
                 username: String(username || current.username || 'admin').trim() || 'admin',
                 passwordHash,
+                ...adminLangField(current),
             });
             return { ok: true };
+        },
+        /** The site owner's admin language ('nb' or 'en'), kept next to the owner's login. */
+        setAdminLang(lang) {
+            const current = readAdmin();
+            const value = normalizeUserLang(lang);
+            if (!current || !value)
+                return { ok: false, error: current ? 'Unsupported language' : 'Admin not found' };
+            writeAdmin({ ...current, lang: value });
+            return { ok: true, lang: value };
         },
         async verifyAdmin(username, password) {
             const admin = readAdmin();
@@ -203,6 +245,8 @@ export function createStore(dataPath) {
                 users[i].avatarUrl = String(patch.avatarUrl || '').trim();
             if (patch.rank !== undefined)
                 users[i].rank = normalizeRank(patch.rank);
+            if (patch.lang !== undefined && normalizeUserLang(patch.lang))
+                users[i].lang = normalizeUserLang(patch.lang);
             if (patch.password)
                 users[i].passwordHash = await this.hashPassword(patch.password);
             writeUsers(users);
@@ -288,11 +332,14 @@ export function createStore(dataPath) {
             const products = readProducts();
             let changed = false;
             for (const product of products) {
-                if (product.categoryId === id) {
-                    product.categoryId = '';
-                    product.updatedAt = new Date().toISOString();
-                    changed = true;
-                }
+                const ids = Array.isArray(product.categoryIds) ? product.categoryIds : [];
+                if (product.categoryId !== id && !ids.includes(id))
+                    continue;
+                const categoryIds = ids.filter((item) => item !== id);
+                product.categoryIds = categoryIds;
+                product.categoryId = categoryIds[0] || '';
+                product.updatedAt = new Date().toISOString();
+                changed = true;
             }
             if (changed)
                 writeProducts(products);
@@ -304,17 +351,41 @@ export function createStore(dataPath) {
         getProductById(id) {
             return readProducts().find((p) => p.id === id) || null;
         },
+        isHandleAvailable(handle, exceptId) {
+            const slug = slugifyHandle(handle);
+            if (!slug)
+                return false;
+            return !takenHandles(readProducts(), exceptId).has(slug);
+        },
+        suggestHandle(handle, exceptId) {
+            return nextHandle(handle, takenHandles(readProducts(), exceptId));
+        },
         createProduct(input) {
-            const name = String(input?.name || '').trim();
+            const name = inputText(input?.name).trim();
             if (!name)
                 return { ok: false, error: 'Product name is required' };
             const products = readProducts();
             const now = new Date().toISOString();
             const maxSort = products.reduce((max, product) => Math.max(max, product.sortOrder || 0), -1);
+            const used = takenHandles(products);
+            const provided = input && Object.prototype.hasOwnProperty.call(input, 'handle') ? input.handle : undefined;
+            let handle;
+            if (provided == null || (typeof provided === 'string' && provided.trim() === ''))
+                handle = nextHandle(name, used);
+            else {
+                const slug = slugifyHandle(provided);
+                if (!slug)
+                    return { ok: false, error: 'Invalid handle', code: 'handle-invalid' };
+                if (used.has(slug))
+                    return { ok: false, error: 'Handle is taken', code: 'handle-taken', suggestion: nextHandle(slug, used) };
+                handle = slug;
+            }
             const product = normalizeProduct({
                 ...input,
                 id: nextId(),
                 name,
+                handle,
+                status: input?.status === 'draft' ? 'draft' : 'active',
                 productType: input?.productType || input?.layout || '',
                 sortOrder: input?.sortOrder !== undefined ? input.sortOrder : maxSort + 1,
                 createdAt: now,
@@ -331,14 +402,54 @@ export function createStore(dataPath) {
             if (i === -1)
                 return { ok: false, error: 'Product not found' };
             const current = products[i];
-            const next = normalizeProduct({
+            const body = input && typeof input === 'object' ? input : {};
+            let handleHistory = current.handleHistory;
+            if (Object.prototype.hasOwnProperty.call(body, 'handle')) {
+                const nextSlug = slugifyHandle(body.handle);
+                if (!nextSlug)
+                    return { ok: false, error: 'Invalid handle', code: 'handle-invalid' };
+                const used = takenHandles(products, id);
+                if (nextSlug !== current.handle && used.has(nextSlug))
+                    return { ok: false, error: 'Handle is taken', code: 'handle-taken', suggestion: nextHandle(nextSlug, used) };
+                if (nextSlug !== current.handle && current.handle) {
+                    handleHistory = [...(current.handleHistory || []).filter((item) => slugifyHandle(item) !== nextSlug), current.handle];
+                }
+            }
+            const merged = {
                 ...current,
-                ...input,
+                ...body,
                 id: current.id,
-                name: input?.name !== undefined ? input.name : current.name,
+                name: body.name !== undefined ? body.name : current.name,
+                handle: Object.prototype.hasOwnProperty.call(body, 'handle') ? body.handle : current.handle,
+                handleHistory,
                 createdAt: current.createdAt,
                 updatedAt: new Date().toISOString(),
-            });
+            };
+            if (Object.prototype.hasOwnProperty.call(body, 'imageUrl') && !Object.prototype.hasOwnProperty.call(body, 'images')) {
+                const url = String(body.imageUrl ?? '');
+                const images = (current.images || []).map((image) => ({ ...image }));
+                if (!url)
+                    images.shift();
+                else if (images.length)
+                    images[0] = { ...images[0], url };
+                else
+                    images.push({ url, alt: '' });
+                merged.images = images;
+                merged.imageUrl = url;
+            }
+            // A new price without a label (an admin form or the site editor that knows only `price`) must show:
+            // the old label would hide it.
+            if (Object.prototype.hasOwnProperty.call(body, 'price') && !Object.prototype.hasOwnProperty.call(body, 'priceLabel') &&
+                current.priceLabel && normalizePrice(body.price) !== current.price) {
+                merged.priceLabel = '';
+            }
+            if (Object.prototype.hasOwnProperty.call(body, 'categoryId') && !Object.prototype.hasOwnProperty.call(body, 'categoryIds')) {
+                const categoryId = String(body.categoryId || '');
+                const rest = (current.categoryIds || []).slice(1);
+                merged.categoryIds = categoryId ? [categoryId, ...rest.filter((item) => item !== categoryId)] : rest;
+                merged.categoryId = categoryId;
+            }
+            const next = normalizeProduct(merged);
             if (!String(next.name || '').trim())
                 return { ok: false, error: 'Product name is required' };
             next.priceLog = appendPriceLog(current, next);
@@ -372,7 +483,11 @@ export function createStore(dataPath) {
         getOrderById(id) {
             return this.getAllOrders().find((order) => order.id === id) || null;
         },
-        createOrder(input) {
+        /**
+         * Add an order. `assignNumber(order)` (optional) is called once the order is valid and returns its
+         * number, so an order that is refused never uses a number of a gap-free series.
+         */
+        createOrder(input, { assignNumber = null } = {}) {
             const orders = this.getAllOrders();
             const now = new Date().toISOString();
             const order = normalizeOrder({
@@ -388,9 +503,42 @@ export function createStore(dataPath) {
             if (!order.productName && !order.productId) {
                 return { ok: false, error: 'Product is required' };
             }
+            if (typeof assignNumber === 'function') {
+                order.number = String(assignNumber(order) || order.number);
+            }
             orders.push(order);
             writeJson(ORDERS_PATH, orders);
             return { ok: true, order };
+        },
+        /**
+         * Add many orders with one read and one write (the historic import). Each input is checked like
+         * createOrder; `assignNumber(order)` runs for the valid ones only. Returns { orders, rejected: [{ index, error }] }.
+         */
+        createOrders(inputs, { assignNumber = null } = {}) {
+            const orders = this.getAllOrders();
+            const created = [];
+            const rejected = [];
+            const now = new Date().toISOString();
+            (Array.isArray(inputs) ? inputs : []).forEach((input, index) => {
+                const order = normalizeOrder({ ...input, id: nextId(), createdAt: now, updatedAt: now, purchasedAt: input?.purchasedAt || now });
+                if (!order.customerName && !order.customerEmail) {
+                    rejected.push({ index, error: 'Customer name or email is required' });
+                    return;
+                }
+                if (!order.productName && !order.productId) {
+                    rejected.push({ index, error: 'Product is required' });
+                    return;
+                }
+                if (typeof assignNumber === 'function') {
+                    order.number = String(assignNumber(order) || order.number);
+                }
+                orders.push(order);
+                created.push(order);
+            });
+            if (created.length) {
+                writeJson(ORDERS_PATH, orders);
+            }
+            return { orders: created, rejected };
         },
         updateOrder(id, input) {
             const orders = this.getAllOrders();
@@ -475,11 +623,50 @@ export function createStore(dataPath) {
          * First boot only. Live products.json is the source of truth after that —
          * re-publish must never overwrite client-entered catalog rows.
          */
-        seedCatalog({ products = [], categories = [] } = {}) {
+        seedCatalog({ products = [], categories = [], catalogs = [] } = {}) {
             if (readProducts().length)
                 return { seeded: false, reason: 'already-has-products' };
-            const cats = (Array.isArray(categories) ? categories : []).map((row) => normalizeCategory(row)).filter((row) => row && row.id);
-            const prods = (Array.isArray(products) ? products : []).map((row) => normalizeProduct(row)).filter((row) => row && row.id && String(row.name || '').trim());
+            let seedN = 0;
+            const rowId = (row) => {
+                const id = String(row?.id || '').trim();
+                if (id)
+                    return id;
+                seedN += 1;
+                return `seed-${seedN}`;
+            };
+            const catRows = [];
+            const prodRows = [];
+            const addCategory = (row, layout) => {
+                if (!row || typeof row !== 'object')
+                    return;
+                const id = rowId(row);
+                const nested = Array.isArray(row.products) ? row.products : (Array.isArray(row.items) ? row.items : null);
+                catRows.push(normalizeCategory({ ...row, id, name: row.name || row.categoryName }));
+                for (const item of nested || []) {
+                    if (!item || typeof item !== 'object')
+                        continue;
+                    prodRows.push({
+                        ...item,
+                        id: rowId(item),
+                        categoryId: item.categoryId || id,
+                        productType: item.productType || item.layout || layout || '',
+                    });
+                }
+            };
+            for (const row of Array.isArray(categories) ? categories : [])
+                addCategory(row);
+            for (const row of Array.isArray(products) ? products : []) {
+                if (row && typeof row === 'object')
+                    prodRows.push({ ...row, id: rowId(row) });
+            }
+            for (const catalog of Array.isArray(catalogs) ? catalogs : []) {
+                for (const row of Array.isArray(catalog?.categories) ? catalog.categories : [])
+                    addCategory(row, catalog?.layout || '');
+            }
+            const prods = assignHandles(prodRows
+                .map((row) => upgradeLegacyProduct(normalizeProduct(row)))
+                .filter((row) => row && row.id && String(row.name || '').trim()));
+            const cats = catRows.filter((row) => row && row.id);
             if (!prods.length)
                 return { seeded: false, reason: 'empty' };
             if (cats.length)
@@ -562,6 +749,10 @@ export function createStore(dataPath) {
                     marketingAcceptAt: lead.marketingAccept
                         ? lead.marketingAcceptAt || now
                         : leads[existing].marketingAcceptAt,
+                    termsAccept: lead.termsAccept || leads[existing].termsAccept,
+                    termsAcceptedAt: lead.termsAccept
+                        ? lead.termsAcceptedAt || now
+                        : leads[existing].termsAcceptedAt,
                 });
                 leads[existing] = merged;
                 writeJson(LEADS_PATH, leads);
@@ -572,6 +763,14 @@ export function createStore(dataPath) {
             leads.push(lead);
             writeJson(LEADS_PATH, leads);
             return { ok: true, lead, created: true };
+        },
+        deleteLead(id) {
+            const leads = this.getAllLeads();
+            const next = leads.filter((row) => row.id !== String(id));
+            if (next.length === leads.length)
+                return { ok: false, error: 'Contact not found' };
+            writeJson(LEADS_PATH, next);
+            return { ok: true };
         },
         getAllPosts() {
             const now = new Date();

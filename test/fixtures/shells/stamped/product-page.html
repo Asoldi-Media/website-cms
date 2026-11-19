@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<title>Demo product page</title>
+<meta name="description" content="Demo description">
+<link rel="canonical" href="https://demo.example/produkt">
+<meta name="robots" content="index,follow">
+</head>
+<body data-asoldi-page-kind="product-page">
+<header class="top"><a href="/" class="brand">Fjellbakeriet Test</a><a class="cart" data-cms-slot="cart.link" href="/demo-cart">Kurv <span data-cms-slot="cart.count">7</span></a></header>
+<main data-cms-region="main">
+  <article class="product">
+    <img data-cms-slot="product.image" src="/demo/placeholder.jpg" srcset="/demo/placeholder.jpg 1x, /demo/placeholder@2x.jpg 2x" alt="Demo alt">
+    <h1 data-cms-slot="product.name">Demo Product Name</h1>
+    <p class="sub" data-cms-slot="product.subtitle">Demo subtitle text</p>
+    <div class="price-row">
+      <span class="price" data-cms-slot="product.price">kr 999,-</span>
+      <s class="old-price">før 499,-</s>
+      <span class="was">Før <s data-cms-slot="product.comparePrice">kr 1 499,-</s></span>
+    </div>
+    <p data-cms-slot="product.contactInsteadOfPrice" hidden>Demo contact</p>
+    <div class="desc" data-cms-slot="product.description"><p>Demo description paragraph that must go.</p></div>
+    <div data-cms-slot="product.included"><ul><li>Demo included line</li></ul></div>
+    <p data-cms-slot="product.allergens">Demo allergens</p>
+    <span data-cms-slot="product.category">Demo category</span>
+    <span data-cms-slot="product.soldOut" hidden>Demo sold out</span>
+    <div class="buy" data-cms-slot="product.buy"><button type="button">Demo buy button</button></div>
+    <a class="cta" data-cms-slot="product.cta" href="/demo-cta">Demo CTA</a>
+    <p data-cms-when="menu">Only for menus: allergen note</p>
+    <p data-cms-when="tiers" hidden>Only for tiers: plan note</p>
+    <p data-cms-when="closed" hidden>Shop is closed note</p>
+    <section class="related" data-cms-slot="product.related">
+      <h2>Related</h2>
+      <a class="card" data-cms-slot="listing.item" href="/demo-related">
+        <img data-cms-slot="listing.item.image" src="/demo/related.jpg" alt="Demo related alt">
+        <span data-cms-slot="listing.item.name">Demo related name</span>
+        <span data-cms-slot="listing.item.price">kr 111,-</span>
+      </a>
+    </section>
+  </article>
+</main>
+<footer><p data-asoldi-text="footer.copy">Fjellbakeriet Test AS</p></footer>
+</body>
+</html>

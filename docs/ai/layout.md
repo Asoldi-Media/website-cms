@@ -23,14 +23,17 @@ import { ClientCMS } from '@damianhch/client-cms/ClientCMS';
 
 - `server/` is the API and the scripts injected into public HTML.
 - `client/` is the React admin UI. JSX stays in `.jsx` files.
+- A client site gets `server/`, `admin-dist/` and `scripts/` but not `client/`, `docs/` or `test/`, and installs only `dependencies`. So a file under `server/` never imports from `client/`: code both sides need lives under `server/` and the admin imports it from there (`server/ranks.js`, `server/ui/color.js`). `test/server-ships-alone.test.js` checks this.
 - `admin-dist/` is the Vite build of `client/admin-main.jsx`. Generated. Do not edit.
-- `test/` is node:test against `server/`.
-- `admin/` is an unused second entry. It imports `client/ClientCMS.jsx`.
+- `test/` is node:test against `server/` and the admin modules (JSX is bundled with esbuild in `test/_jsx.js`).
 
 ## Server modules
 
 - `routes.js` mounts everything at `/api/cms`. This is the package entry.
-- `store.js` reads and writes JSON under `{dataPath}/cms/`.
+- `store.js` reads and writes JSON under `{dataPath}/cms/`. Every JSON write goes through `atomic-write.js` (temp file, then rename).
+- `backup.js` keeps expiring copies of the site's JSON in `{dataPath}/cms/backups/` (at most 10 sets, at most 30 days) and restores one.
+- `migrations.js` runs the data migrations of the running version at boot (after a backup) and keeps the ledger in `{dataPath}/cms/private/state/`. Release steps: [../release-trains.md](../release-trains.md), [../rollback.md](../rollback.md).
+- `feature-tree.json` is the one feature registry (CMS, email and SEO keys, service bundles keyed by the hub's service ids). `features.js` resolves it for a site. Rules: [../feature-entitlements.md](../feature-entitlements.md).
 - `capabilities.js` is the feeler list Website Creator Step 3 may bind to. Slot names match website-creator `lib/cms-content/slot-contract.js`.
 - `site-seed.js` loads `cms.site.json`. Field keys match website-creator `lib/cms-hookup/field-schema.js`.
 - `cms-slot-contract.js` is `data-cms-slot` and the public script order. Match website-creator `lib/cms-content/hydrator-contract.js`.
@@ -51,7 +54,9 @@ import { ClientCMS } from '@damianhch/client-cms/ClientCMS';
 
 ## Client modules
 
-`ClientCMS.jsx` is the shell. Panels: products, orders, payments, blog, analytics, email, media, general (pages and inbox), site editor. `admin-main.jsx` is only the Vite entry. The shop tab is `EcommercePanel.jsx`; its pages are in `Shop*.jsx`, with shared pieces in `shop-ui.jsx` and product shop fields in `ShopCommerceFields.jsx`.
+`ClientCMS.jsx` (the package export) renders `app/AdminApp.jsx`: sign-in, then the shell in `app/` (hash router, route table, access rules). Panels live by area in `panels/<area>/` (home, orders, products, shop, blog, marketing, site, analytics, settings, shared); each area's `screens.jsx` is what the route table loads lazily. Texts are in `i18n/` (nb and en). `admin-main.jsx` is only the Vite entry. See [../admin-shell.md](../admin-shell.md).
+
+New and moved panels use the design system in `client/ui/` (tokens, primitives, `#/__ui` gallery) and call the API only through `client/api.js`. See [../design-system.md](../design-system.md).
 
 ## Do not rename
 

@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "id": "quirks-overlay-header",
+  "source": {
+    "template": "synthetic",
+    "templateSetId": null,
+    "family": "hand-made",
+    "route": "/",
+    "pageType": "home",
+    "file": "shells/quirks-overlay-header.html",
+    "anonymizer": null,
+    "sourceSha256": null
+  },
+  "pageKind": "home",
+  "shell": true,
+  "quirks": [
+    "transparent-overlay-header",
+    "cart-drawer-outside-header",
+    "search-overlay",
+    "cookie-consent-block",
+    "head-has-title-description-canonical-og-jsonld"
+  ],
+  "expectShell": {
+    "headerOffsetPx": "> 0",
+    "excludeFromShell": [
+      "aside.drawer",
+      "div.search-overlay"
+    ],
+    "keepInShell": [
+      "div.cookie"
+    ]
+  },
+  "labels": {
+    "header": "fx-header",
+    "nav": "fx-nav",
+    "footer": "fx-footer",
+    "primaryCta": "fx-cta",
+    "cartLinks": [
+      "fx-cart-1"
+    ],
+    "addToCart": [
+      "fx-atc-1",
+      "fx-atc-2",
+      "fx-atc-3"
+    ],
+    "priceGroups": [
+      {
+        "id": "fx-g1",
+        "mode": "uniform",
+        "items": [
+          "fx-g1-1",
+          "fx-g1-2",
+          "fx-g1-3"
+        ],
+        "featured": null
+      }
+    ],
+    "negatives": [
+      "fx-neg-1"
+    ]
+  },
+  "draft": {
+    "method": "hand-written"
+  },
+  "review": {
+    "method": "construction",
+    "reviewedBy": "fixture author (labels written with the markup)",
+    "reviewedAt": "2026-10-23T10:30:00Z",
+    "basis": [
+      "labels authored with the page",
+      "deterministic-predicates"
+    ],
+    "changes": 0,
+    "notes": "Shell extraction: an overlay header must yield headerOffsetPx > 0 and then pass. The drawer checkout link is a negative for cart-link detection (not in the header)."
+  }
+}

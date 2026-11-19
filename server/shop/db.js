@@ -2,11 +2,12 @@
  * Shop data under {dataPath}/cms/shop/*.json. Single Node process per site, so
  * synchronous read-modify-write is race-free; writes go through a temp file + rename.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { randomBytes } from 'crypto';
 import { normalizeShopSettings } from './settings.js';
 import { normalizeDiscount } from './discounts.js';
+import { writeJsonAtomic } from '../atomic-write.js';
 
 const COLLECTIONS = ['discounts', 'giftcards', 'holds', 'bookings', 'subscriptions', 'reviews', 'customers', 'sessions', 'downloads', 'loginTokens', 'audit'];
 
@@ -34,11 +35,7 @@ export function createShopDb(dataPath) {
   }
 
   function write(name, value) {
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    const path = file(name);
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
-    renameSync(tmp, path);
+    writeJsonAtomic(file(name), value);
   }
 
   function list(name) {
@@ -78,15 +75,22 @@ export function createShopDb(dataPath) {
     return normalizeShopSettings(read('settings', {}));
   }
 
-  /** Shallow-merge per top-level section so the admin can save one card at a time. */
+  /**
+   * Shallow-merge per top-level section so the admin can save one card at a time. `modules` is not written
+   * any more (the feature registry holds those switches): a patch's `modules` is ignored, and a `modules`
+   * block an earlier version stored stays as it is, because the first-run migration still reads it.
+   */
   function saveSettings(patch = {}) {
     const current = read('settings', {}) || {};
     const next = { ...current };
     for (const [key, value] of Object.entries(patch || {})) {
+      if (key === 'modules') continue;
       next[key] = value && typeof value === 'object' && !Array.isArray(value) && current[key] && typeof current[key] === 'object' ? { ...current[key], ...value } : value;
     }
     const normalized = normalizeShopSettings(next);
-    write('settings', normalized);
+    const { modules: _derived, ...stored } = normalized;
+    if (current.modules && typeof current.modules === 'object' && !Array.isArray(current.modules)) stored.modules = current.modules;
+    write('settings', stored);
     return normalized;
   }
 
@@ -99,11 +103,20 @@ export function createShopDb(dataPath) {
     return value;
   }
 
+  /** Reserve `count` numbers of a series with one write. Returns the first; the block is first..first+count-1. */
+  function reserveNumbers(series, count, start = 1) {
+    const counters = read('counters', {}) || {};
+    const first = Math.max(Number(counters[series]) || 0, start - 1) + 1;
+    counters[series] = first + Math.max(0, count) - 1;
+    if (count > 0) write('counters', counters);
+    return first;
+  }
+
   function audit(entry) {
     const rows = list('audit');
     rows.push({ at: new Date().toISOString(), ...entry });
     save('audit', rows.slice(-1000));
   }
 
-  return { dir, read, write, list, save, upsert, remove, find, getSettings, saveSettings, nextNumber, audit };
+  return { dir, read, write, list, save, upsert, remove, find, getSettings, saveSettings, nextNumber, reserveNumbers, audit };
 }

@@ -88,7 +88,7 @@ export function summarizeTrafficEvents(events = [], { from, to } = {}) {
                 start: at,
                 end: at,
                 bounced: true,
-                device: deviceOf(event.ua),
+                device: event.device || deviceOf(event.ua),
                 referrer: String(event.referrer || ''),
             });
         }
@@ -148,14 +148,9 @@ export function analyticsTrackerScript({ ctaPath = '' } = {}) {
     const ctaJson = JSON.stringify(String(ctaPath || ''));
     return `(function(){
 if (window.__asoldiAnalytics) return; window.__asoldiAnalytics = true;
-function rid(){ try { var a=new Uint8Array(12); crypto.getRandomValues(a); return Array.from(a).map(function(b){return b.toString(16).padStart(2,'0');}).join(''); } catch(e){ return String(Math.random()).slice(2)+Date.now(); } }
-function read(k){ try { return localStorage.getItem(k)||''; } catch(e){ return ''; } }
-function write(k,v){ try { localStorage.setItem(k,v); } catch(e){} }
-var vid = read('asoldi_vid') || rid(); write('asoldi_vid', vid);
-var sid = read('asoldi_sid') || rid();
-var started = Number(read('asoldi_sid_at')||0);
-if (!started || Date.now()-started > 30*60*1000) { sid = rid(); started = Date.now(); }
-write('asoldi_sid', sid); write('asoldi_sid_at', String(started));
+// Nothing is stored in the browser: the server derives the visitor and session keys. Keys an older
+// version of this script left behind are removed.
+try { ['asoldi_vid','asoldi_sid','asoldi_sid_at'].forEach(function(k){ localStorage.removeItem(k); }); } catch(e){}
 var ctaPath = ${ctaJson};
 function norm(p){
   try {
@@ -171,18 +166,15 @@ function send(events){
   if (sending) return;
   sending=true;
   var batch=queue.splice(0,20);
-  fetch('/api/cms/analytics/collect', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ events: batch }), keepalive:true, credentials:'same-origin' })
+  fetch('/api/cms/analytics/collect', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ events: batch }), keepalive:true, credentials:'omit' })
     .catch(function(){})
     .then(function(){ sending=false; if (queue.length) send([]); });
 }
 function ev(type, extra){
   return Object.assign({
     type: type,
-    visitorId: vid,
-    sessionId: sid,
     path: location.pathname + location.search,
     referrer: document.referrer || '',
-    ua: navigator.userAgent || '',
     host: location.host,
     at: new Date().toISOString()
   }, extra||{});
@@ -191,9 +183,7 @@ send([ev('pageview')]);
 var last=Date.now();
 setInterval(function(){ if (document.visibilityState==='hidden') return; send([ev('ping',{ ms: Date.now()-last })]); last=Date.now(); }, 15000);
 document.addEventListener('visibilitychange', function(){ if (document.visibilityState==='hidden') send([ev('leave',{ ms: Date.now()-last })]); });
-document.addEventListener('click', function(e){
-  var el = e.target && e.target.closest && e.target.closest('a,button,[role=button]');
-  if (!el) return;
+function track(el, command){
   var href = (el.getAttribute && el.getAttribute('href')) || '';
   var label = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
   if (ctaPath && href) {
@@ -205,9 +195,18 @@ document.addEventListener('click', function(e){
     } catch (err) {}
   }
   var hrefLow = href.toLowerCase();
-  if (/legg i (handle)?kurv|add to cart|kjøp nå|buy now/.test(label) || (/cart|handlekurv/.test(hrefLow) && !/checkout|kasse/.test(hrefLow))) {
+  if (command === 'cart.add' || /legg i (handle)?kurv|add to cart|kjøp nå|buy now/.test(label) || (/cart|handlekurv/.test(hrefLow) && !/checkout|kasse/.test(hrefLow))) {
     send([ev('add_to_cart')]);
   }
+}
+document.addEventListener('click', function(e){
+  var el = e.target && e.target.closest && e.target.closest('a,button,[role=button]');
+  if (!el) return;
+  track(el, '');
+}, true);
+document.addEventListener('cms:command', function(e){
+  var el = e.target; if (!el || !el.getAttribute) return;
+  track(el, (e.detail && e.detail.command) || '');
 }, true);
 })();`;
 }
