@@ -1,0 +1,20 @@
+# Junk only. Do not hide product context.
+# Do NOT ignore .env — Ultra may read keys locally.
+# Never commit those files or paste secrets into git, chat, or GitHub.
+# Do NOT ignore server/, client/, docs/, test/, CONTEXT.md, or CONTRIBUTING.md.
+
+node_modules/
+admin-dist/
+.dev-data
+*.log
+
+package-lock.json
+**/package-lock.json
+
+*.map
+*.png
+*.jpg
+*.jpeg
+*.webp
+
+.git/
