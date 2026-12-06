@@ -57,6 +57,11 @@
     "beforePrice": "Førpris (laveste pris siste 30 dager): {price}",
     "saleUntil": "Tilbudet varer til {date}",
     "related": "Lignende produkter",
+    "notifyEmail": "E-post",
+    "notifyConsent": "Send meg e-post når jeg kan kjøpe dette.",
+    "notifySubmit": "Si ifra",
+    "notifyDone": "Takk. Vi sier ifra på e-post.",
+    "notifyFailed": "Vi fikk det ikke til. Prøv igjen.",
     "star": "★",
     "starEmpty": "☆",
     "productField": "Produkt",
@@ -325,13 +330,21 @@
   "owner": {
     "subscriptionCancelled": "Abonnement sagt opp av kunden: {names} ({email})"
   },
+  "booking": {
+    "title": "Bestill time",
+    "empty": "Ingen timer å bestille ennå."
+  },
   "content": {
     "productsTitle": "Produkter",
     "categoryTitle": "Kategori: {name}",
     "postsTitle": "Blogg",
+    "partnersTitle": "Partnere",
     "noProducts": "Ingen produkter ennå.",
     "noPosts": "Ingen innlegg ennå.",
     "readMore": "Les mer",
+    "pagerPrev": "Forrige side",
+    "pagerNext": "Neste side",
+    "pagerLabel": "Sider",
     "postNotFoundTitle": "Innlegget ble ikke funnet",
     "postNotFoundBody": "Innlegget finnes ikke eller er ikke publisert.",
     "categoryNotFoundTitle": "Kategorien ble ikke funnet",

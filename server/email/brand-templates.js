@@ -14,7 +14,7 @@
  * and a token that fails contrast is replaced by a readable one.
  */
 
-export const GENERATOR_VERSION = 1;
+export const GENERATOR_VERSION = 2;
 
 /** Template key -> { kind, marketing }. `marketing` kinds need the unsubscribe link and a sender identity. */
 export const SYSTEM_TEMPLATES = Object.freeze({
@@ -238,15 +238,17 @@ function header(d, siteName) {
     return `<span style="font-family:${esc(d.font)};font-size:22px;font-weight:bold;letter-spacing:1px;color:${d.link};">${name}</span>`;
 }
 
-function footer(d, copy) {
+function footer(d, copy, unsubscribeField = 'unsubscribeUrl') {
     const p = `font-family:${esc(d.font)};font-size:12px;line-height:18px;color:${d.muted};margin:0 0 6px 0;`;
     const address = d.addressOverride ? esc(d.addressOverride) : '{{senderAddress}}';
-    return `<p style="${p}">${d.footerText ? `${esc(d.footerText)}<br>` : ''}${esc(copy.footerTail)}</p>
-<p style="${p}">${esc(copy.sentBy)}: {{senderLegalName}}{{#if senderPersonalName}} · {{senderPersonalName}}{{/if}}{{#if senderOrgNumber}} · ${esc(copy.orgNr)} {{senderOrgNumber}}{{/if}}<br>${address} · {{senderEmail}}</p>
-<p style="${p}"><a href="{{unsubscribeUrl}}" style="color:${d.link};text-decoration:underline;">${esc(copy.unsubscribe)}</a> · <a href="{{preferencesUrl}}" style="color:${d.link};text-decoration:underline;">${esc(copy.preferences)}</a> · ${esc(copy.year)}</p>`;
+    const unsub = /^[A-Za-z][A-Za-z0-9_]*$/.test(unsubscribeField) ? unsubscribeField : 'unsubscribeUrl';
+    // Comments mark the pieces a relayed mail drops. Footer text and the year stay outside them, so removing the comments leaves the previous bytes.
+    return `<p style="${p}">${d.footerText ? `${esc(d.footerText)}<br>` : ''}<!--cms:footer-tail-->${esc(copy.footerTail)}<!--/cms:footer-tail--></p>
+<!--cms:footer-sender--><p style="${p}">${esc(copy.sentBy)}: {{senderLegalName}}{{#if senderPersonalName}} · {{senderPersonalName}}{{/if}}{{#if senderOrgNumber}} · ${esc(copy.orgNr)} {{senderOrgNumber}}{{/if}}<br>${address} · {{senderEmail}}</p><!--/cms:footer-sender-->
+<p style="${p}"><!--cms:footer-links--><a href="{{${unsub}}}" style="color:${d.link};text-decoration:underline;">${esc(copy.unsubscribe)}</a> · <a href="{{preferencesUrl}}" style="color:${d.link};text-decoration:underline;">${esc(copy.preferences)}</a> · <!--/cms:footer-links-->${esc(copy.year)}</p>`;
 }
 
-function wrap({ d, copy, siteName, preheader, body }) {
+function wrap({ d, copy, siteName, preheader, body, unsubscribeField = 'unsubscribeUrl' }) {
     return `<!doctype html>
 <html xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="X-UA-Compatible" content="IE=edge"><title>{{subject}}</title></head>
 <body style="margin:0;padding:0;background-color:${d.background};">
@@ -258,7 +260,7 @@ function wrap({ d, copy, siteName, preheader, body }) {
 ${body}
 </td></tr>
 <tr><td style="padding:16px 32px 24px 32px;border-top:1px solid ${d.background};">
-${footer(d, copy)}
+${footer(d, copy, unsubscribeField)}
 </td></tr></table></td></tr></table>
 </body></html>`;
 }
@@ -333,7 +335,7 @@ const NAMES = {
  * One generated system template: { key, name, kind, subject, preheader, html, version, system }.
  * `design` is resolved tokens (resolveDesign); `language` a site language code.
  */
-export function generateSystemTemplate(key, { design, language = 'nb', siteName = '' } = {}) {
+export function generateSystemTemplate(key, { design, language = 'nb', siteName = '', unsubscribeField = '' } = {}) {
     const meta = SYSTEM_TEMPLATES[key];
     if (!meta)
         throw new Error(`Unknown system template: ${key}`);
@@ -341,13 +343,15 @@ export function generateSystemTemplate(key, { design, language = 'nb', siteName 
     const copy = COPY[lang];
     const d = design || resolveDesign({ siteName });
     const { c, html } = bodyFor(key, copy, d);
+    // Only the back-in-stock mail may point its unsubscribe link at the CMS. Every other key, and this key without that field, stays as generated.
+    const field = key === 'back-in-stock' && unsubscribeField ? unsubscribeField : 'unsubscribeUrl';
     return {
         key,
         name: NAMES[lang][key],
         kind: meta.kind,
         subject: c.subject,
         preheader: c.preheader,
-        html: wrap({ d, copy, siteName, preheader: c.preheader, body: html }),
+        html: wrap({ d, copy, siteName, preheader: c.preheader, body: html, unsubscribeField: field }),
         system: true,
         version: GENERATOR_VERSION,
     };

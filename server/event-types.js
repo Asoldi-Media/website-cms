@@ -24,7 +24,7 @@ export const EVENT_TYPES = Object.freeze([
     { type: 'stock.changed', emittedBy: 'shop stock', since: '2.3.0', note: '{productId, variantId, prevQty, qty}' },
     { type: 'stock.low', emittedBy: 'shop stock', since: '2.3.0', note: '{productId, variantId, qty, lowStockAt}' },
     { type: 'product.updated', emittedBy: 'products', since: '2.3.0', note: '{productId, handle, status, changed}' },
-    { type: 'product.availability_changed', emittedBy: 'products', since: null, note: '{productId, from, to}' },
+    { type: 'product.availability_changed', emittedBy: 'products', since: '2.4.0', note: '{productId, from, to}' },
     { type: 'post.published', emittedBy: 'blog', since: null, note: 'blog' },
     { type: 'subscription.renewed', emittedBy: 'shop subscriptions', since: '2.3.0', note: '{subscriptionId, orderId, invoiceId}' },
     { type: 'subscription.cancelled', emittedBy: 'shop subscriptions', since: '2.3.0', note: '{subscriptionId, atPeriodEnd, status}' },

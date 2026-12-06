@@ -73,7 +73,7 @@ test('the deep links of the admin resolve, with query strings kept for the panel
     ['/home', 'home'], ['/orders', 'orders'], ['/orders/123', 'orders.item'], ['/orders/abandoned', 'orders.abandoned'],
     ['/products', 'products'], ['/products/new', 'products.new'], ['/products/p1', 'products.item'],
     ['/customers/c1', 'customers.item'], ['/bookings', 'bookings'], ['/blog', 'blog'], ['/blog/42', 'blog.item'], ['/reviews', 'reviews'],
-    ['/marketing/email', 'marketing.email'], ['/marketing/automations', 'marketing.automations'], ['/marketing/email/templates', 'marketing.email.templates'], ['/marketing/email/templates/t1', 'marketing.email.templates'],
+    ['/marketing/email', 'marketing.email'], ['/marketing/campaigns', 'marketing.campaigns'], ['/marketing/automations', 'marketing.automations'], ['/marketing/email/templates', 'marketing.email.templates'], ['/marketing/email/templates/t1', 'marketing.email.templates'],
     ['/site', 'site'], ['/site/pages', 'site.pages'], ['/settings/payments', 'settings.payments'], ['/settings/staff', 'settings.staff'],
   ]) {
     const result = resolvePath(path, ctx);
@@ -88,7 +88,7 @@ test('the deep links of the admin resolve, with query strings kept for the panel
   assert.deepEqual(resolvePath('/marketing', ctx), { kind: 'redirect', to: '/marketing/discounts' });
 });
 
-test('collections, content types and change requests have their deep links before their screens', () => {
+test('collections and content types keep their deep links before their screens, and change requests open', () => {
   const ctx = legacy('admin');
   const features = featuresFromLegacy({ features: LEGACY_SHOP }, ALL_MODULES);
   // A collection opens the product list (like the other detail links until their screens land).
@@ -97,19 +97,26 @@ test('collections, content types and change requests have their deep links befor
   assert.equal(collection.route.screen, 'ProductsScreen');
   assert.deepEqual(collection.params, { id: 'c1' });
   assert.equal(screenLock(collection, features), null);
-  // Content types and change requests keep their address and show "Ikke aktivert": coming later.
+  // Content types keep their address and show "Ikke aktivert": coming later.
   for (const [path, id, params] of [
     ['/content/projects/p1', 'content.entry', { type: 'projects', '*': 'p1' }],
     ['/content/projects', 'content.entry', { type: 'projects', '*': '' }],
-    ['/requests/new', 'requests', { '*': 'new' }],
-    ['/requests', 'requests', { '*': '' }],
   ]) {
-    const result = resolvePath(path, path.startsWith('/requests') ? { rank: 'admin', effective: new Set(['changeRequests']) } : ctx);
+    const result = resolvePath(path, ctx);
     assert.equal(result.kind, 'screen', path);
     assert.equal(result.route.id, id, path);
     assert.deepEqual(result.params, params, path);
     assert.deepEqual(screenLock(result, features), { key: 'locked.pending', node: null, pending: true }, path);
   }
+  const requestsOn = { rank: 'admin', effective: new Set(['changeRequests']) };
+  for (const [path, id] of [['/requests/new', 'requests.new'], ['/requests', 'requests']]) {
+    const result = resolvePath(path, requestsOn);
+    assert.equal(result.kind, 'screen', path);
+    assert.equal(result.route.id, id, path);
+    assert.equal(result.access, 'ok', path);
+    assert.equal(screenLock(result, features), null, path);
+  }
+  assert.ok(ids(requestsOn).includes('requests'));
   // Without the change requests feature the request link is plain "Ikke aktivert" (switched off).
   const off = resolvePath('/requests/new', ctx);
   assert.equal(off.access, 'off');
@@ -121,7 +128,7 @@ test('collections, content types and change requests have their deep links befor
   for (const path of ['/collections/c1', '/content/projects/p1', '/requests/new']) {
     assert.deepEqual(resolvePath(path, legacy('writer')), { kind: 'redirect', to: '/blog' }, path);
   }
-  // Pending routes are in no menu.
+  // Pending routes, and change requests on a legacy plan, are in no menu.
   assert.ok(!ids(ctx).some((id) => ['collections.item', 'content.entry', 'requests'].includes(id)));
 });
 
@@ -186,7 +193,7 @@ test('with the features endpoint absent, the legacy hub flags give the tabs the 
   const groups = navGroups(legacy('admin')).map((g) => g.id);
   assert.deepEqual(groups, ['home', 'orders', 'products', 'customers', 'bookings', 'content', 'reviews', 'marketing', 'site', 'analytics']);
   assert.deepEqual(navGroups(legacy('admin')).find((g) => g.id === 'site').items.map((r) => r.id), ['site', 'site.pages', 'site.media', 'site.forms']);
-  assert.deepEqual(settingsSections(legacy('admin')).map((r) => r.id), ['settings.general', 'settings.features', 'settings.shopStatus', 'settings.store', 'settings.payments', 'settings.shipping', 'settings.tax', 'settings.checkout', 'settings.bookings', 'settings.files', 'settings.test', 'settings.staff']);
+  assert.deepEqual(settingsSections(legacy('admin')).map((r) => r.id), ['settings.general', 'settings.email', 'settings.features', 'settings.shopStatus', 'settings.store', 'settings.payments', 'settings.shipping', 'settings.tax', 'settings.checkout', 'settings.bookings', 'settings.files', 'settings.test', 'settings.staff']);
   // A site without the shop, blog, email or analytics flags keeps the website tools only.
   const plain = legacy('admin', { users: true });
   assert.deepEqual(navGroups(plain).map((g) => g.id), ['home', 'site']);

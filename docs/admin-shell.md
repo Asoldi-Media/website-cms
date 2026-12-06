@@ -81,7 +81,7 @@ node scripts/admin-shell-smoke.mjs --cdp http://<browser container>:9222 --publi
 
 `--public-host auto` uses the container's own private address, so local-open still applies.
 
-`npm run test:admin` runs the same kind of browser pass on eight synthetic sites (a normal shop, one product, a site with no shop, and the other shapes). Presets, the seed command and the options are in [docs/admin-testing.md](docs/admin-testing.md).
+`npm run test:admin` runs the same kind of browser pass on eight synthetic sites (a normal shop, one product, a site with no shop, and the other shapes). Presets, the seed command and the options are in [admin-testing.md](admin-testing.md).
 
 ## Home, Generelt, Funksjoner and Butikkstatus
 

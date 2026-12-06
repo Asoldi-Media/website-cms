@@ -43,13 +43,14 @@ export function Page({ title, subtitle, back, actions, narrow = false, bleed = f
  * @param {string} [props.title] card heading (h2)
  * @param {import('react').ReactNode} [props.actions] header actions
  * @param {boolean} [props.padded] inner padding (default true)
+ * @param {import('react').Ref} [props.titleRef] the heading, so a step change can move focus to it
  */
-export function Card({ title, actions, padded = true, children, className, ...rest }) {
+export function Card({ title, actions, padded = true, children, className, titleRef, ...rest }) {
   return (
     <section className={cx('rounded-cms border border-subtle bg-surface shadow-cms', className)} {...rest}>
       {title || actions ? (
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-subtle px-4 py-3">
-          {title ? <h2 className="text-sm font-semibold">{title}</h2> : <span />}
+          {title ? <h2 ref={titleRef} tabIndex={titleRef ? -1 : undefined} className={cx('text-sm font-semibold', titleRef && 'cms-focus')}>{title}</h2> : <span />}
           {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
         </header>
       ) : null}

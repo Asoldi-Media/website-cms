@@ -14,7 +14,9 @@ entitled(k) = (some service's bundle carries k, closed over ancestors  OR  spec.
               AND spec.revoke does not have k AND (k is a root OR entitled(parent))
 default(k)  = a bundle of the site says defaults[k] = on, else the key's own default
 enabled(k)  = the client toggle (client-scope keys only, when entitled and not locked)
-              else spec.defaults[k] else default(k)            (enums are always enabled)
+              else spec.defaults[k]
+              else a stored boolean for an agency key in DARK_SITE_KEYS (server/features.js), when the spec names no default and the key is not locked
+              else default(k)            (enums are always enabled)
 effective(k)= entitled AND enabled AND effective(parent) AND every key in requires is effective
 value(k)    = spec.values[k], else the highest-ranked bundle value, else sitePlan.catalogType (shop.catalog), else the default
 ```
@@ -28,6 +30,7 @@ value(k)    = spec.values[k], else the highest-ranked bundle value, else sitePla
 - An old hub (no tree) sends the 7 legacy flags. `treeInputFromLegacy` maps each true flag to a service: `ecommerce → ecom`, `blog → blog`, `emailMarketing → email`, `analytics → seo`, `socialSync → social`, `general → site`, `users → site`. The legacy flags derived back from the tree (`legacyFromTree`) cover every flag that was true, except `socialSync`, which is always false (the stub tab is removed). When `analytics` is the only source of `seo` (the tier does not include it), the returned input carries `spec.defaults['blog.autoPosts'] = false`. Merge it under any agency spec with `mergeFeatureSpecs(input.spec, agencySpec)` (the agency's own defaults and values win per key, lists are joined); never replace `input.spec` with the agency spec.
 - `shopModeCap`: `sell` when `shop.checkout` is effective, `display` when only `shop` is, else none.
 - Scope `client` keys can be switched by the site owner inside the entitlement; `agency` keys only through the hub spec. A key in `spec.locks` is agency-controlled.
+- `DARK_SITE_KEYS` in `server/features.js` is the agency keys the 2.4.0 migration writes into `features.json` (`changeRequests`, `site.consent`, `seo.productFeed`). A stored boolean applies when the spec names no default, so an upgraded site stays off and an explicit value is kept. Client keys such as `site.legalPages` and `email.automations.backInStock` already honour the stored boolean.
 - The hub keeps a synced copy (feature tree): `lib/cms-features.js` (this `features.js`, byte for byte) and `data/cms-feature-tree.json`. If that tree is missing or fails validation, importing the hub copy does not throw: it logs the error, its constants are empty, each feature function throws the load error, and `featureRegistryStatus()` returns `{ ok: false, error }` for the hub to report at boot. In the CMS a broken `server/feature-tree.json` fails the import (a build error). `node scripts/release-train.mjs check <version> --hub <hub repo>` checks the pair; the feature tree sync script should build the copied tree with `createFeatureRegistry` before it writes either file.
 
 ## Reconciliation (CMS, email, SEO + owner decisions of 2026-10-23)
@@ -36,7 +39,7 @@ value(k)    = spec.values[k], else the highest-ranked bundle value, else sitePla
 |---|---|
 | Blog (owner decision) | `blog` and `blog.posts` are in the `site` and `blog` bundles, so every tier has the client-written blog. `blog.autoPosts` (automatic posts, owner SEO) is in the `seo` bundle only, so it starts at Tier 2. No other bundle may carry it (matches delivery's `SERVICE_EXCLUSIVE_FEATURES`). |
 | Old name `blog.localPosts` | Kept as an alias of `blog.autoPosts` (CMS revision 1 and SEO features used it). The validator rejects the alias and names the key; `normalizeFeatureKey` maps it. |
-| Backlink network (owner decision) | `seo.linkNetwork` (the name CMS, delivery, SEO already use) is entitled by delivery's `backlinks` service, which every Tier 2 and Tier 3 plan carries, and is on by default. `seo.backlinkNetwork` is an alias. A custom plan with `seo` but without `backlinks` has no network. |
+| Backlink network (owner decision) | `seo.linkNetwork` (the name CMS, delivery, SEO already use) is entitled by delivery's `backlinks` service, which every Tier 2 and Tier 3 plan carries, and is off by default from 2.4.0. `seo.backlinkNetwork` is an alias. A custom plan with `seo` but without `backlinks` has no network. |
 | Standalone mode (owner decision) | Cancelled. `site.standalone` and `email.ownProvider` are not keys; the `thirdpartyhost` add-on entitles no CMS key. Cancellation stops hub services through the hub (delivery), not through a feature. |
 | Tier services | Copied from delivery's `TIER_SERVICES`: Tier 1 has `site, changes, blog`; Tier 2 adds `seo, social, email, backlinks`; Tier 3 adds `ecom, dashboard, multilingual`. |
 | SEO keys (SEO features) | SEO's names are used as is. `seo.reports` is a parent with `seo.reports.basic` (seo bundle) and `seo.reports.advanced` (dashboard bundle, requires basic; SEO sends one report and advanced replaces basic). `seo.tracking.aiAssistants`, `seo.liveAudit` and `seo.multilingual` are added. `seo.meta` became `seo.contentHead` (alias kept). |
@@ -150,7 +153,7 @@ value(k)    = spec.values[k], else the highest-ranked bundle value, else sitePla
 | 68 | `seo.tracking.aiOverview` | bool | seo | agency | on |  | SEO | Google AI-oversikt |
 | 69 | `seo.tracking.aiAssistants` | bool | seo | agency | on |  | SEO | AI-assistenter |
 | 70 | `seo.localPack` | bool | seo | agency | on |  | SEO | Lokalt søk |
-| 71 | `seo.linkNetwork` | bool | backlinks | agency | on |  | SEO | Lenkenettverk |
+| 71 | `seo.linkNetwork` | bool | backlinks | agency | off |  | SEO | Lenkenettverk |
 | 72 | `seo.backlinkTargets` | bool | seo | agency | on |  | SEO | Lenkemål |
 | 73 | `seo.searchConsole` | bool | seo | agency | on |  | SEO | Search Console |
 | 74 | `seo.liveAudit` | bool | seo | agency | on |  | SEO | Månedlig SEO-sjekk |
@@ -255,7 +258,7 @@ E = effective, o = entitled but off, - = not entitled.
 | `seo.tracking.aiOverview` | - | E | E | - | - | - | - | E | E | E | E | E |
 | `seo.tracking.aiAssistants` | - | E | E | - | - | - | - | E | E | E | E | E |
 | `seo.localPack` | - | E | E | - | - | - | - | E | E | E | E | E |
-| `seo.linkNetwork` | - | E | E | - | - | - | - | E | E | E | E | E |
+| `seo.linkNetwork` | - | o | o | - | - | - | - | o | o | o | o | o |
 | `seo.backlinkTargets` | - | E | E | - | - | - | - | E | E | E | E | E |
 | `seo.searchConsole` | - | E | E | - | - | - | - | E | E | E | E | E |
 | `seo.liveAudit` | - | E | E | - | - | - | - | E | E | E | E | E |

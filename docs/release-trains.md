@@ -10,6 +10,25 @@ The CMS ships in three trains. Each train is released, canaried and rolled out a
 
 `scripts/release-train.mjs` holds the same table (`TRAINS`).
 
+## 2.4.0 is released (2026-12-06)
+
+2.4.0 is released. Its migrations are named `2.4.0-...`. These feature keys got their code in this train. Each is in the
+registry since 2.3.0, so the train added no key for them and needed no hub registry sync on their account:
+
+| Feature key | What the train built behind it |
+|---|---|
+| `forms.wizard` | The service-picker wizard on website forms |
+| `changeRequests` | Change requests from the admin to Asoldi |
+| `reviews`, `reviews.onsite`, `reviews.google` | Reviews: moderation, on-site display and Google reviews |
+| `site.media` | Media details (alt text, captions, usage) |
+| `site.consent`, `integrations.scripts` | The consent banner and the scripts it controls |
+| `site.legalPages` | Legal pages (terms, privacy, cookies) |
+
+`TRAINS['2.4.0'].featureKeys` holds the same list. `node scripts/release-train.mjs check 2.4.0 --from v2.3.1` prints
+it and fails when a key is missing from the registry. A feature key a train turns out to need is added to
+`server/feature-tree.json` by the integrator, never inside a work branch, and then the hub registry sync ships first
+(step 2).
+
 ## Checklist for one train
 
 Nothing here changes a Hostinger environment variable. Pushes are done by a developer, never by an automated agent.
@@ -49,3 +68,58 @@ If any stage fails, stop and follow [rollback.md](rollback.md).
 
 - New keys are appended to `server/feature-tree.json`; the hub copy is synced and pushed first (step 2).
 - A changed default affects every site that has not set the key. List it in the release note, and when an existing site should keep its old behaviour, ship a migration that writes the old value as the site's own setting.
+
+## 2.4.0: default-on keys
+
+A site that already has data and changes nothing keeps the behaviour it had. These keys default on. The migration writes an explicit false only for the ones that would otherwise change an existing site: change requests, legal pages, consent, back-in-stock mail and the product feed. The others stay on and do nothing without their own data. Agency keys in that set are honoured by the resolver (`DARK_SITE_KEYS` in `server/features.js`): an agency key otherwise ignores a value stored on the site, so a stored boolean applies when the spec names no default. Client keys already honour the stored value.
+
+| Key | Disposition |
+|---|---|
+| `changeRequests` | migration writes false on existing sites |
+| `site.legalPages` | migration writes false on existing sites |
+| `site.consent` | migration writes false on existing sites |
+| `email.automations.backInStock` | migration writes false on existing sites |
+| `seo.productFeed` | migration writes false on existing sites |
+| `integrations.scripts` | inert without per-site data (no scripts configured) |
+| `reviews` | inert without review rows and without a review slot in the template |
+| `reviews.onsite` | inert without review rows and without a review slot in the template |
+| `reviews.google` | inert without a place id |
+| `site.media` | inert (fields only on new uploads) |
+| `shop.preorder` | inert without preorder data on a product |
+| `site.customFields` | inert without defined fields |
+| `content.customTypes` | inert without defined types |
+| `shop.upsell` | inert without upsell data |
+| `blog.autoPosts` | unchanged from 2.3.x (it already gates the local posts by plan tier); the new hub pull is inert without hub enrolment. Registry default stays true |
+
+## 2.4.0: new-feature keys
+
+| Key | Disposition |
+|---|---|
+| `email.campaigns` | stays true: the 2.3.1 client reads it (the marketing email flag and the email screen) |
+| `seo.linkNetwork` | registry default false |
+| `integrations.metaCapi` | stays false |
+
+## 2.4.0
+
+What ships, and what gates it. The key tables are above.
+
+- Pinned off on a site that already has data: `changeRequests`, `site.consent`, `site.legalPages`, `email.automations.backInStock` and `seo.productFeed`. A new site gets the registry default unless the Maker seed's `setup.featureSpec.defaults` says otherwise.
+- `email.campaigns` stays true (2.3.1 reads it). The hub gates the campaign engine (`campaigns.allowed` on the email block).
+- The analytics SEO tabs appear only when the hub sends an SEO block. `analytics` stays default on.
+- One footer on relayed mail has no switch. Send paths set `hubFooter` when the email engine mode is `engine`.
+- `seo.linkNetwork` defaults off. Its registry default changed from true to false, the only default changed against 2.3.1. The partner pull also needs the hub's `linkNetwork.enabled`.
+- `integrations.metaCapi` and `forms.wizard` default off.
+- `blog.autoPosts` stays default on. The hub pull also needs `blogQueue.enabled` and an enrolled credential.
+- The legal pages settings page names each path where the template's own page is served instead of the generated one. That note, and the English line that the Norwegian text governs, follow `site.legalPages`.
+
+Live contract names in this release: the route keys `legalTerms`, `legalPrivacy`, `legalCookies` and `partners`; `GET /api/cms/collections` and `GET /api/cms/collections/:handle`; `POST /api/cms/email/waitlist` (2.3.1 has no waitlist code); `GET /api/cms/discount/:code` (feature `shop.discounts`); `GET /api/cms/feeds/google-products.xml` (feature `seo.productFeed`).
+
+Moved to 2.5.0, because the name is not in the live lists: `product.images`, `product.gallery.item`, `product.custom`, `product.rating`, `product.upsell`, `product.availability`, `product.waitlist`, `listing.category`, `listing.item.badge`, `listing.item.rating`, `post.categories`, `post.tags`, `post.readingTime`, the route keys `search` and `blogCategory`, `data-cms-field`, `data-cms-content-type`, the `waitlist` endpoint, the `seo.productFeed` feeler, the review slots `reviews.item`, `reviews.item.stars`, `reviews.item.author`, `reviews.item.text`, `reviews.item.date`, `reviews.item.reply`, `reviews.item.verified`, `reviews.aggregate.onsite`, `reviews.aggregate.google` and `reviews.policy`, the family names `reviews.*` and `content.*`, and `blog.autoQueue`.
+
+Check this release with:
+
+```sh
+node scripts/release-train.mjs check 2.4.0 --from v2.3.1
+```
+
+To roll it back, follow [rollback.md](rollback.md).

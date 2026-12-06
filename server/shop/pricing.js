@@ -26,7 +26,7 @@ export function lineKey(item) {
 function buildLine(item, ctx) {
   const product = ctx.getProduct(item.productId);
   if (!product) return { error: 'Produktet finnes ikke lenger.' };
-  if (!isBuyable(product)) return { error: `${product.name} kan ikke kjøpes nå.` };
+  if (!isBuyable(product, { allowPreorder: ctx.allowPreorder })) return { error: `${product.name} kan ikke kjøpes nå.` };
   const variant = findVariant(product, item.variantId);
   if (!variant) return { error: `Velg en variant av ${product.name}.` };
   const max = Math.min(ctx.settings.checkout.maxQuantity, product.maxPerOrder || Infinity);
@@ -112,6 +112,7 @@ function buildLine(item, ctx) {
       giftcard,
       recurring: product.kind === 'subscription' ? { ...product.subscription } : null,
       digital: product.kind === 'digital' && product.digitalFiles.length > 0,
+      ...(product.availability === 'preorder' ? { preorder: true } : {}),
     },
   };
 }
@@ -276,6 +277,7 @@ export function priceCart(input) {
     getProduct: input.getProduct,
     available: input.available,
     checkBooking: input.checkBooking,
+    allowPreorder: input.allowPreorder !== false,
   };
   const errors = [];
   const lines = [];

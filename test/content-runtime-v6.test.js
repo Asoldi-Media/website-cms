@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseHTML } from 'linkedom';
+import { publicPost } from '../server/blog.js';
 import { cmsConfigTag, cmsRuntimeConfig, contentRuntimeScript } from '../server/content-runtime.js';
+import { normalizeBlockV2 } from '../server/posts/model.js';
 import { contentRuntimeScript as legacyScript } from './fixtures/legacy-content-runtime.mjs';
 import { fillPage, fillProduct, makeContext } from '../server/ssr-fill.js';
 import { normalizeProduct, publicProduct } from '../server/catalog.js';
@@ -240,4 +242,45 @@ test('a version 2 post body drops scripts, event handlers and javascript: links 
   } finally {
     POSTS[0].blocks = saved;
   }
+});
+
+test('a heading block renders as a heading and escaped text stays text', () => {
+  const src = contentRuntimeScript();
+  const start = src.indexOf('function postBody(post){');
+  const end = src.indexOf('function coverUrl(post){');
+  const fn = src.slice(start, end);
+  const compact = (value) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+  const postBody = new Function('V2', 'safeHtml', 'badUrl', 'compact', `${fn}; return postBody;`)(false, (html) => html, () => false, compact);
+  const authored = normalizeBlockV2({ type: 'heading', level: 2, text: '&lt;img src=x onerror=alert(1)&gt;' });
+  const hostile = postBody(publicPost({ id: 'p', title: 'T', slug: 't', status: 'published', blocks: [authored] }));
+  assert.match(hostile, /<h2>/);
+  assert.doesNotMatch(hostile, /<img\b[^>]*onerror/i);
+  const plain = postBody(publicPost({
+    id: 'p', title: 'T', slug: 't', status: 'published',
+    blocks: [
+      { type: 'heading', level: 2, text: 'Tegn' },
+      { type: 'text', text: '<p>Se etter flekker.</p>' },
+      { type: 'heading', level: 3, text: 'Mer' },
+    ],
+  }));
+  assert.match(plain, /<h2[^>]*>Tegn<\/h2>/);
+  assert.match(plain, /<h3[^>]*>Mer<\/h3>/);
+  const raw = postBody({
+    blocks: [
+      { type: 'heading', level: 2, text: 'Fisk & chips' },
+      { type: 'quote', text: "It's fresh" },
+    ],
+  });
+  assert.match(raw, /<h2>Fisk & chips<\/h2>/);
+  assert.match(raw, /<blockquote>It's fresh<\/blockquote>/);
+  assert.doesNotMatch(raw, /<h2>[^<]*It's fresh/);
+  const stored = postBody({
+    blocks: [
+      normalizeBlockV2({ type: 'heading', level: 2, text: 'Fisk & chips' }),
+      normalizeBlockV2({ type: 'quote', text: "It's fresh" }),
+    ],
+  });
+  assert.match(stored, /<h2>Fisk &amp; chips<\/h2>/);
+  assert.match(stored, /<blockquote>It&#39;s fresh<\/blockquote>/);
+  assert.doesNotMatch(stored, /&amp;amp;|&amp;#39/);
 });

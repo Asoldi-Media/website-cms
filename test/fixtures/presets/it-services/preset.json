@@ -46,12 +46,14 @@
   },
   "expect": {
     "flows": [
-      "publish-post"
+      "publish-post",
+      "post-edit"
     ],
     "navGroups": [
       "home",
       "content",
-      "site"
+      "site",
+      "requests"
     ]
   },
   "id": "it-services",

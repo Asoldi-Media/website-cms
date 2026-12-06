@@ -22,11 +22,15 @@ const load = Object.freeze({
   orders: () => import('../panels/orders/screens.jsx'),
   products: () => import('../panels/products/screens.jsx'),
   shop: () => import('../panels/shop/screens.jsx'),
+  customers: () => import('../panels/customers/screens.jsx'),
   blog: () => import('../panels/blog/screens.jsx'),
   marketing: () => import('../panels/marketing/screens.jsx'),
   site: () => import('../panels/site/screens.jsx'),
   analytics: () => import('../panels/analytics/screens.jsx'),
   settings: () => import('../panels/settings/screens.jsx'),
+  reviews: () => import('../panels/reviews/screens.jsx'),
+  requests: () => import('../panels/requests/screens.jsx'),
+  email: () => import('../panels/email/screens.jsx'),
 });
 
 /** Sidebar groups in menu order; settings sits at the bottom of the sidebar. */
@@ -65,8 +69,8 @@ export const ROUTES = Object.freeze([
   // A collection opens the product list until collections have their own screen.
   route('/collections/:id', { id: 'collections.item', group: 'products', label: 'nav.products', feature: 'shop', tab: 'products', load: load.products, screen: 'ProductsScreen' }),
 
-  route('/customers', { id: 'customers', group: 'customers', label: 'nav.customers', feature: 'shop', tab: 'customers', nav: true, load: load.shop, screen: 'CustomersScreen' }),
-  route('/customers/:id', { id: 'customers.item', group: 'customers', label: 'nav.customers', feature: 'shop', tab: 'customers', load: load.shop, screen: 'CustomersScreen' }),
+  route('/customers', { id: 'customers', group: 'customers', label: 'nav.customers', feature: 'shop', tab: 'customers', nav: true, load: load.customers, screen: 'CustomersScreen' }),
+  route('/customers/:id', { id: 'customers.item', group: 'customers', label: 'nav.customers', feature: 'shop', tab: 'customers', load: load.customers, screen: 'CustomersScreen' }),
 
   route('/bookings', { id: 'bookings', group: 'bookings', label: 'nav.bookings', feature: 'shop.bookings', tab: 'bookings', nav: true, load: load.shop, screen: 'BookingsScreen' }),
 
@@ -75,14 +79,16 @@ export const ROUTES = Object.freeze([
   // Content types (#/content/:type and #/content/:type/:id).
   route('/content/:type/*', { id: 'content.entry', group: 'content', label: 'nav.content', feature: 'content', tab: 'content', pending: true }),
 
-  route('/reviews', { id: 'reviews', group: 'reviews', label: 'nav.reviews', feature: 'reviews.onsite', tab: 'reviews', nav: true, load: load.shop, screen: 'ReviewsScreen' }),
+  route('/reviews', { id: 'reviews', group: 'reviews', label: 'nav.reviews', feature: 'reviews.onsite', tab: 'reviews', nav: true, load: load.reviews, screen: 'ReviewsScreen' }),
 
   route('/marketing', { id: 'marketing', group: 'marketing', label: 'nav.marketing', tab: 'marketing', redirect: 'group' }),
   route('/marketing/discounts', { id: 'marketing.discounts', group: 'marketing', label: 'nav.discounts', feature: 'shop.discounts', tab: 'marketing', nav: true, load: load.shop, screen: 'DiscountsScreen' }),
   route('/marketing/giftcards', { id: 'marketing.giftcards', group: 'marketing', label: 'nav.giftcards', feature: 'shop.giftcards', tab: 'marketing', nav: true, load: load.shop, screen: 'GiftcardsScreen' }),
   route('/marketing/subscriptions', { id: 'marketing.subscriptions', group: 'marketing', label: 'nav.subscriptions', feature: 'shop.subscriptions', tab: 'marketing', nav: true, load: load.shop, screen: 'SubscriptionsScreen' }),
   route('/marketing/email', { id: 'marketing.email', group: 'marketing', label: 'nav.email', feature: EMAIL, tab: 'marketing', nav: true, load: load.marketing, screen: 'EmailScreen', view: 'lists' }),
+  route('/marketing/campaigns', { id: 'marketing.campaigns', group: 'marketing', label: 'nav.campaigns', feature: 'email.campaigns', tab: 'marketing', owner: true, nav: true, load: load.marketing, screen: 'CampaignsScreen' }),
   route('/marketing/automations', { id: 'marketing.automations', group: 'marketing', label: 'nav.automations', feature: 'email.automations', tab: 'marketing', nav: true, load: load.marketing, screen: 'AutomationsScreen' }),
+  route('/marketing/overview', { id: 'marketing.overview', group: 'marketing', label: 'nav.emailOverview', feature: EMAIL, tab: 'marketing', nav: true, load: load.email, screen: 'EmailOverviewScreen' }),
   // The only routes that load the GrapesJS email editor. Both email routes use one screen, so moving
   // between the lists and the templates keeps the panel (and unsaved template work) mounted.
   route('/marketing/email/templates/*', { id: 'marketing.email.templates', group: 'marketing', label: 'nav.email', feature: EMAIL, tab: 'marketing', load: load.marketing, screen: 'EmailScreen', view: 'templates' }),
@@ -96,10 +102,16 @@ export const ROUTES = Object.freeze([
   route('/analytics', { id: 'analytics', group: 'analytics', label: 'nav.analytics', feature: 'analytics', tab: 'analytics', nav: true, load: load.analytics, screen: 'AnalyticsScreen' }),
 
   // Change requests (#/requests/new?ref=<element>, from the site editor).
-  route('/requests/*', { id: 'requests', group: 'requests', label: 'nav.requests', feature: 'changeRequests', tab: 'requests', pending: true }),
+  route('/requests/new', { id: 'requests.new', group: 'requests', label: 'nav.requests', feature: 'changeRequests', tab: 'requests', load: load.requests, screen: 'RequestsScreen', view: 'new' }),
+  route('/requests', { id: 'requests', group: 'requests', label: 'nav.requests', feature: 'changeRequests', tab: 'requests', nav: true, load: load.requests, screen: 'RequestsScreen', view: 'list' }),
 
   route('/settings', { id: 'settings', group: 'settings', label: 'nav.settings', tab: 'settings', redirect: 'group' }),
   route('/settings/general', { id: 'settings.general', group: 'settings', label: 'settings.general', tab: 'settings', nav: true, load: load.settings, screen: 'GeneralScreen' }),
+  route('/settings/privacy', { id: 'settings.privacy', group: 'settings', label: 'settings.privacy', feature: 'site.consent', tab: 'settings', nav: true, load: load.settings, screen: 'PrivacyScreen' }),
+  route('/settings/legal', { id: 'settings.legal', group: 'settings', label: 'settings.legal', feature: 'site.legalPages', tab: 'settings', nav: true, load: load.settings, screen: 'LegalScreen' }),
+  route('/settings/email', { id: 'settings.email', group: 'settings', label: 'settings.email', feature: 'email', tab: 'settings', owner: true, nav: true, load: load.email, screen: 'EmailSettingsScreen' }),
+  route('/settings/integrations', { id: 'settings.integrations', group: 'settings', label: 'settings.integrations', feature: 'integrations.scripts', tab: 'settings', nav: true, load: load.settings, screen: 'IntegrationsScreen' }),
+  route('/settings/integrations/meta', { id: 'settings.integrations.meta', group: 'settings', label: 'settings.meta', feature: 'integrations.metaCapi', tab: 'settings', nav: true, load: load.settings, screen: 'MetaScreen' }),
   route('/settings/features', { id: 'settings.features', group: 'settings', label: 'settings.features', tab: 'settings', nav: true, load: load.settings, screen: 'FeaturesScreen' }),
   route('/settings/shop-status', { id: 'settings.shopStatus', group: 'settings', label: 'settings.shopStatus', feature: 'shop', tab: 'settings', nav: true, load: load.settings, screen: 'ShopStatusScreen' }),
   route('/settings/store', { id: 'settings.store', group: 'settings', label: 'settings.store', feature: 'shop', tab: 'settings', nav: true, load: load.settings, screen: 'ShopSettingsScreen', section: 'store' }),

@@ -7,7 +7,7 @@
  */
 import { formatMinor, fmt, localizeSetting, storefrontStrings } from '../i18n/index.js';
 import { productVariants, variantLabel, variantPricing, variantStockQty } from './product.js';
-import { WITHDRAWAL_FORM_PATH, legalCard, lineName, sellerLine, totalsTable as totalsHtml } from './fragments.js';
+import { WITHDRAWAL_FORM_PATH, legalCard, lineName, notifyFormFragment, sellerLine, totalsTable as totalsHtml } from './fragments.js';
 import { descriptionHtml } from '../catalog.js';
 import { isDescriptionMarkup } from '../description.js';
 
@@ -77,7 +77,7 @@ function priceBlock(product, variant, currency, now, copy) {
 }
 
 /** Product page with variants, booking slots, reviews and add to cart. */
-export function productPage({ product, settings, providers, siteName, cartCount, error = '', variantId = '', date = '', slots = null, reviews = [], rating = null, jsonLd = null, now = Date.now(), shell = null, kind = '', strings = null }) {
+export function productPage({ product, settings, providers, siteName, cartCount, error = '', variantId = '', date = '', slots = null, reviews = [], rating = null, jsonLd = null, now = Date.now(), shell = null, kind = '', strings = null, notify = false, notified = false }) {
   const copy = stringsOf(strings);
   const currency = settings.currency;
   const accent = settings.checkout.accentColor;
@@ -144,11 +144,12 @@ ${reviews.map((r) => `<div class="review"><span class="stars">${copy.product.sta
     : product.kind === 'subscription'
       ? `<p class="muted">${esc(copy.product.renews)}</p>`
       : '';
+  const notifyHtml = notifyFormFragment({ product, strings: copy, notify, notified });
   const body = `${settings.orders.testMode ? testBanner(copy) : ''}${error ? `<div class="err">${esc(error)}</div>` : ''}<div class="grid"><div>${product.imageUrl ? `<img class="hero" src="${esc(chosen.imageUrl || product.imageUrl)}" alt="${esc(product.name)}">` : ''}</div>
 <div><div class="card"><h1>${esc(product.name)}</h1>${product.subtitle ? `<p class="muted">${esc(product.subtitle)}</p>` : ''}
 ${product.kind === 'giftcard' ? '' : priceBlock(product, chosen, currency, now, copy)}
 ${subscription}
-${buy}
+${buy}${notifyHtml}
 ${product.description ? (isDescriptionMarkup(product.description) ? descriptionHtml(product.description) : `<p>${esc(product.description)}</p>`) : ''}
 ${product.included?.length ? `<ul>${product.included.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}
 ${product.allergens ? `<p class="muted small">${esc(fmt(copy.product.allergens, { text: product.allergens }))}</p>` : ''}

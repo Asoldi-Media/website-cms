@@ -304,6 +304,9 @@ async function main() {
           // GET /api/cms/features answers 404 on a CMS without the features endpoint: the shell falls back on
           // purpose. The 503 is the failing-features check below.
           if (/status of (404|503)/.test(m.text()) && /\/api\/cms\/features$/.test(source)) return;
+          // A deep link to a record the fixture does not hold (the fixed id sample-1) opens the screen with a calm
+          // "not found" text; the one request by id answers 404 on purpose.
+          if (/status of 404/.test(m.text()) && /\/api\/cms\/(orders|shop\/admin\/customers)\/sample-1$/.test(source)) return;
           // This network has no way out; calls to other hosts are listed as notes below, not failures.
           if (/^https?:/.test(source) && !ownHosts.has(new URL(source).host)) return;
           errors.push(`console on ${where()}: ${m.text()} ${source}`);
@@ -423,11 +426,12 @@ async function main() {
     }
 
     // (a) Deep links survive a reload and the back button.
+    // A create screen carries its own title; list and detail placeholders keep the section label.
     const deepLinks = [
       // An "Ikke aktivert" page carries the route's own title; the settings frame says "Innstillinger".
       ['/orders?tab=unfulfilled', NB['nav.ordersAll']],
       ['/settings/payments', expected.isOff(routes.find((r) => r.id === 'settings.payments').route) ? NB['settings.payments'] : NB['nav.settings']], ['/site/pages', null],
-      ['/marketing/email/templates', null], ['/blog?tab=pending', null], ['/products/new', NB['nav.products']],
+      ['/marketing/email/templates', null], ['/blog?tab=pending', null], ['/products/new', TEXTS.nb['products.editor.titleNew']],
       ['/customers/sample-1', NB['nav.customers']], ['/reviews?tab=pending', NB['nav.reviews']], ['/bookings?view=week&date=2026-11-10', NB['nav.bookings']],
       ['/site?route=/', null],
       // Registered ahead of their screens: the product list for a collection, "Ikke aktivert" for the others.

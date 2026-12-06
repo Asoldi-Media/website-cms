@@ -2,7 +2,7 @@
 
 Use this when a canary stage fails, a migration fails, or a released version misbehaves on a site. Nothing here changes a Hostinger environment variable.
 
-Order matters: CMS versions before 2.3.0 ignore `restore-request.json` and the migration ledger. So when data has to go back too, restore it **while the release being rolled back (2.3.0 or later) still runs**, check the restore, and only then pin the old version.
+Order matters: CMS versions before 2.3.0 ignore `restore-request.json` and the migration ledger. So when data has to go back too, restore it **while the release being rolled back (2.3.0 or later) still runs**, check the restore, and only then put the old version back.
 
 ## 1. Restore the data, only if it is needed
 
@@ -29,17 +29,16 @@ If the site already runs a version before 2.3.0, a restore request waits unread 
 
 ## 2. Put the previous code back
 
-1. In the hub's superadmin, set the site's `desiredCmsVersion` to the previous version (for a fleet-wide problem, on every affected site).
-2. The fleet (Maker `POST /api/cms-fleet`, or fleet v2) pushes that version to the site's repository; Hostinger deploys it.
-3. Check the next heartbeat: `packageVersion` is the previous version.
+1. In the site's repository, revert the commit that updated the CMS (`git revert <commit>`) and push it. The previous vendored copy is then in the repository and the host redeploys it. The target is the version the site ran before (2.3.0 for sites built by the website maker). There is no pinned downgrade: nothing reads a `desiredCmsVersion`, and the Maker fleet only pushes its own vendored version and refuses to go back to an older one.
+2. Check the next heartbeat: `packageVersion` is the previous version.
 
-Every data change in a train is additive (new fields, new files), and older versions ignore fields and files they do not know, so the previous code runs on migrated data too; step 1 is needed only for damaged data.
+Most data changes in a train are additive (new fields, new files), and older versions ignore fields and files they do not know, so the previous code runs on migrated data too; step 1 is needed only for damaged data. The one exception is the posts migration of 2.4.0 (see below).
 
 ## 3. Fix forward
 
 - A failed migration is retried at every start. Fix it in a patch release of the same train; migrations that already finished are not run again.
 - A new version releases the hold: the patch release runs the reverted migrations again on the restored data. Re-releasing the very same version keeps them held; release the hold with `node scripts/cms-backup.mjs release-hold --data <dataPath>` or by deleting `migrations-hold.json`.
-- After the fix, clear the version pin (`desiredCmsVersion`) and repeat the canary stage that failed.
+- After the fix, push the fixed version to the site again and repeat the canary stage that failed.
 
 ## Backups
 
@@ -47,3 +46,17 @@ Every data change in a train is additive (new fields, new files), and older vers
 - At most 10 sets are kept and none older than 30 days; an erasure request reaches the copies when they expire. Pruning runs whenever a set is made, at every start and once a day, so this holds on a site that takes no new backup for months.
 - A set pinned by boot migrations (`pin.json` in the set) is kept outside those limits until the migrations succeed, and for 30 days after that. It is the `firstBackup` of the heartbeat.
 - A restore keeps the replaced data, including the files it removed, as a `pre-restore` set. A set whose manifest has no file list is refused.
+
+## 2.4.0
+
+Roll back by reverting the CMS-update commit in the site's repository (step 2). The dark-defaults migration only writes explicit false values for the keys it pins (`changeRequests`, `site.legalPages`, `site.consent`, `email.automations.backInStock`, `seo.productFeed`). They do not have to be removed before the older code runs: 2.3.1 ignores a stored value for an agency key and reads a stored false on a client key as off (see below). `2.4.0-categories-v2` adds a parent and a handle on each category. `2.4.0-posts-v2` adds categories, tags and a reading time, and leaves the original posts file as `posts.v1-copy.json`. After a rollback to 2.3.1, that version applies a stored false only to client-scope keys: the features API and the heartbeat list `site.legalPages` and `email.automations.backInStock` as off, while `changeRequests`, `site.consent` and `seo.productFeed` read as they did on 2.3.1 before the upgrade. `clientRev` is bumped (the heartbeat reports that same revision as `clientFeaturesRev`). Public pages are the same as before the upgrade.
+
+The 2.4.0 migrations add fields and files, but the posts migration rewrites `posts.json`: it normalises every post, sanitises rich text, drops blocks of an unknown type and image blocks without an http(s) or relative address, and drops a post without an id. Before it changes anything it copies the original file once, byte for byte, to `cms/posts.v1-copy.json`. To get the exact original bytes back after a rollback, copy `cms/posts.v1-copy.json` over `cms/posts.json` (the migration's `reverse` does the same). Older code reads the normalised posts, so this is needed only when something that was dropped has to come back.
+
+A data directory the migrations have changed still serves the same product list, categories, posts, config and admin order list on 2.3.1 and 2.2.2, apart from the `expected` lines described below. Check that with:
+
+```sh
+node scripts/migration-downgrade.mjs --ref v2.3.1 --ref v2.2.2
+```
+
+The script builds an invented shop, runs every `server/migrations/2.4.0-*.js` migration on a copy, and starts each older server twice (the data from before those migrations, then the migrated copy). Each ref prints `endpoints compared N, differences D`. A difference of 0 means those payloads match. A line that starts with `expected` is one of the pinned keys above reading as off, or `clientRev` moving from 1 to 2. Any other difference, or a ref that compared no endpoints, makes the command fail. `--keep` leaves the temporary copies on disk.

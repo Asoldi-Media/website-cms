@@ -94,7 +94,8 @@ test('owner decisions: blog on every tier, auto posts and the link network from 
   assert.ok(!tiers[0].entitled.has('blog.autoPosts'), 'tier 1 gets no automatic posts');
   assert.ok(tiers[1].effective.has('blog.autoPosts') && tiers[2].effective.has('blog.autoPosts'));
   assert.ok(!tiers[0].entitled.has('seo.linkNetwork'));
-  assert.ok(tiers[1].effective.has('seo.linkNetwork') && tiers[2].effective.has('seo.linkNetwork'), 'backlink network on by default from tier 2');
+  assert.ok(tiers[1].entitled.has('seo.linkNetwork') && !tiers[1].effective.has('seo.linkNetwork'), 'backlink network is entitled from tier 2 and off until the site turns it on');
+  assert.ok(tiers[2].entitled.has('seo.linkNetwork') && !tiers[2].effective.has('seo.linkNetwork'));
   // Only the seo service may entitle automatic posts (delivery SERVICE_EXCLUSIVE_FEATURES).
   for (const [id, bundle] of BUNDLES) {
     if (id !== 'seo') assert.ok(!bundle.keys.has('blog.autoPosts'), `${id} must not entitle blog.autoPosts`);

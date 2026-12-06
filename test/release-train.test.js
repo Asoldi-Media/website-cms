@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TRAINS, appendOnlyErrors, evaluateCanary, hubPairStatus, hubSyncStatus, missingRequiredMigrations, registryDiff, releaseNotes, trainMigrations } from '../scripts/release-train.mjs';
+import { TRAINS, appendOnlyErrors, evaluateCanary, hubPairStatus, hubSyncStatus, missingRequiredMigrations, missingTrainFeatureKeys, registryDiff, releaseNotes, trainMigrations } from '../scripts/release-train.mjs';
 import { MIGRATIONS } from '../server/migrations.js';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/release-train.mjs', import.meta.url));
@@ -18,12 +18,34 @@ test('the three trains of the plan', () => {
   assert.deepEqual(TRAINS['2.5.0'].canaryStages, ['local-golden', 'canary-site', 'three-clients-72h', 'fleet']);
 });
 
+test('the 2.4.0 train names the feature keys it gives code to, and the check fails when one is missing', () => {
+  const keys = TRAINS['2.4.0'].featureKeys;
+  assert.deepEqual(keys, ['forms.wizard', 'changeRequests', 'reviews', 'reviews.onsite', 'reviews.google', 'site.media', 'site.consent', 'integrations.scripts', 'site.legalPages']);
+  const tree = JSON.parse(readFileSync(new URL('../server/feature-tree.json', import.meta.url), 'utf8'));
+  assert.deepEqual(missingTrainFeatureKeys('2.4.0', tree), [], 'every key is in the registry');
+  // Each key is in the registry since 2.3.0: the train adds no key for them.
+  const byKey = new Map(tree.nodes.map((node) => [node.key, node]));
+  for (const key of keys) assert.equal(byKey.get(key)?.since, '2.3.0', key);
+  // Control: a registry without one of the keys is reported.
+  const without = { ...tree, nodes: tree.nodes.filter((node) => node.key !== 'forms.wizard') };
+  assert.deepEqual(missingTrainFeatureKeys('2.4.0', without), ['forms.wizard']);
+  assert.deepEqual(missingTrainFeatureKeys('2.3.0', tree), [], 'a train without a key list has nothing to miss');
+  // The command prints the line, finds the changelog section, and leaves the version as a to-do until the release.
+  const check = spawnSync(process.execPath, [SCRIPT, 'check', '2.4.0', '--from', 'v2.3.0'], { encoding: 'utf8' });
+  assert.match(check.stdout, /ok {3}2\.4\.0 is a planned train - Commerce and content/);
+  assert.match(check.stdout, /ok {3}the 9 feature keys of 2\.4\.0 are in the registry - forms\.wizard, changeRequests, /);
+  assert.match(check.stdout, /ok {3}CHANGELOG\.md has a 2\.4\.0 section/);
+  const packageVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+  assert.match(check.stdout, packageVersion === '2.4.0' ? /ok {3}package\.json is 2\.4\.0/ : /TODO package\.json is 2\.4\.0/);
+});
+
 test('registry diff: the first registry only adds; removals, retyping and lost enum values are append-only errors', () => {
   const first = registryDiff(null, TREE);
   assert.equal(first.added.length, TREE.nodes.length);
   assert.deepEqual(appendOnlyErrors(first), []);
   const next = clone(TREE);
-  next.registryVersion = '2.4.0';
+  const nextVersion = '9.9.9';
+  next.registryVersion = nextVersion;
   next.nodes = next.nodes.filter((n) => n.key !== 'experiments');
   next.nodes.find((n) => n.key === 'blog').type = 'enum';
   next.nodes.find((n) => n.key === 'shop.catalog').values = ['normal', 'menu'];
@@ -35,7 +57,7 @@ test('registry diff: the first registry only adds; removals, retyping and lost e
   assert.deepEqual(diff.removed, ['experiments']);
   assert.deepEqual(diff.defaultsChanged, [{ key: 'shop.giftcards', from: false, to: true }]);
   assert.deepEqual(diff.bundlesChanged, ['ecom']);
-  assert.deepEqual(diff.registryVersion, { from: '2.3.0', to: '2.4.0' });
+  assert.deepEqual(diff.registryVersion, { from: TREE.registryVersion, to: nextVersion });
   assert.deepEqual(appendOnlyErrors(diff), [
     'feature key experiments was removed or renamed',
     'feature key blog changed type bool -> enum',
@@ -46,7 +68,8 @@ test('registry diff: the first registry only adds; removals, retyping and lost e
 
 test('hub registry sync must ship first when keys or bundles change', () => {
   const next = clone(TREE);
-  next.registryVersion = '2.4.0';
+  const nextVersion = '9.9.9';
+  next.registryVersion = nextVersion;
   next.nodes.push({ key: 'shop.newThing', type: 'bool' });
   const diff = registryDiff(TREE, next);
   const none = hubSyncStatus({ diff, cmsTree: next });
@@ -56,8 +79,8 @@ test('hub registry sync must ship first when keys or bundles change', () => {
   const stale = hubSyncStatus({ diff, cmsTree: next, hubTree: TREE });
   assert.equal(stale.ok, false);
   assert.match(stale.problems[0], /push the hub first/);
-  assert.equal(hubSyncStatus({ diff, cmsTree: next, siteConfig: { featureTree: { registryVersion: '2.4.0' } } }).ok, true);
-  assert.equal(hubSyncStatus({ diff, cmsTree: next, siteConfig: { featureTree: { registryVersion: '2.3.0' } } }).ok, false);
+  assert.equal(hubSyncStatus({ diff, cmsTree: next, siteConfig: { featureTree: { registryVersion: nextVersion } } }).ok, true);
+  assert.equal(hubSyncStatus({ diff, cmsTree: next, siteConfig: { featureTree: { registryVersion: TREE.registryVersion } } }).ok, false);
   assert.equal(hubSyncStatus({ diff, cmsTree: next, siteConfig: {} }).ok, false, 'an old hub without a tree');
   const same = hubSyncStatus({ diff: registryDiff(TREE, clone(TREE)), cmsTree: TREE });
   assert.deepEqual([same.needed, same.ok], [false, true]);
@@ -143,7 +166,7 @@ test('release notes list migrations, feature changes and canary evidence', () =>
   assert.match(notes, /`2\.3\.0-remove-stale-temp-files`: Remove temp files/);
   assert.match(notes, new RegExp(`Keys added \\(${TREE.nodes.length}\\)`));
   assert.match(notes, /- PASS canary-site/);
-  assert.match(releaseNotes({ version: '2.4.0', diff: null }), /- None\.[\s\S]*Not attached yet/);
+  assert.match(releaseNotes({ version: '2.5.0', diff: null }), /- None\.[\s\S]*Not attached yet/);
 });
 
 test('CLI: check reports the train state; canary exits non-zero on a failing site', () => {

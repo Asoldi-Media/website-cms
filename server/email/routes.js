@@ -11,6 +11,8 @@
  *   GET  /email/settings      owner: the email settings with meta.editedAt
  *   PUT  /email/settings      owner: change parts; each changed part is stamped as edited, so a
  *                             later settings spec leaves it alone
+ *   GET  /email/owner-recipients  owner: alert addresses ({ mode, recipients }); empty when the engine is off
+ *   PUT  /email/owner-recipients  owner: { emails } (at most 3); the actor is the signed-in owner, never the body
  *   POST /email/reconnect     owner: "Koble til e-post på nytt" (pull and confirm a new key; the key
  *                             in use stays until the new one is confirmed)
  *   POST /email/test          owner: { to, subject?, text? } a test mail (kind test)
@@ -20,7 +22,16 @@
  * Templates and consent (any engine mode; the engine's contacts and templates, server/email/email-state.js):
  *   POST /email/templates/:id/preview     staff: { kind?, sample? } the template rendered with sample data -> { subject, html, text, check }
  *   POST /email/templates/reset/:key      owner: put a system template back to what the generator makes
- *   POST /email/test-send                 owner: { templateId | automation | campaignId, to? } a [TEST] mail of a template
+ *   POST /email/test-send                 owner: { templateId | automation | campaignId, to? } a [TEST] mail of a template or a saved campaign
+ * Campaigns (server/email/campaigns.js; 404 while the engine is off; 404 while the campaigns feature is
+ * off, except cancel, which only stops a send; owner and admin only, staff get 403 on every campaign route):
+ *   GET/POST /email/campaigns             the campaigns, and whether the hub allows a send (and why)
+ *   GET/PUT/DELETE /email/campaigns/:id   one campaign; a change only while it is a draft, a delete only of a draft or a cancelled campaign
+ *   POST /email/campaigns/:id/preview     how many eligible contacts, and at most five masked addresses
+ *   POST /email/campaigns/:id/send        { at? } send now, or at a time, after the hub's wording check
+ *   POST /email/campaigns/:id/copy        a new draft: the same subject, preheader, html and lists, name plus " (kopi)"
+ *   POST /email/campaigns/:id/cancel      stop a send, also while the feature is off; the next tick sends nothing
+ *   GET  /email/campaigns/:id/results     the hub's stats for this campaign
  *   GET  /email/confirm?token=            public: the double opt-in page (changes nothing)
  *   POST /email/confirm { token }         public: confirm the double opt-in
  *   POST /email/signups/resume            owner: let the double opt-in mail go again after a signup surge
@@ -41,6 +52,7 @@ import express from 'express';
 import { formatMoney } from '../shop/money.js';
 import { layout } from '../shop/pages.js';
 import { AUTOMATION_FIELDS, AUTOMATION_KEYS } from './automations.js';
+import { createEmailCampaigns } from './campaigns.js';
 import { privacyLanguage, privacyNoticeHtml } from './privacy.js';
 import { generateSystemTemplate, SYSTEM_TEMPLATES } from './brand-templates.js';
 import { escapeHtml, renderEmail } from './render.js';
@@ -57,6 +69,38 @@ const SIGNED_BODY_LIMIT = '64kb';
 
 function isPlainObject(value) {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** The hub's owner-recipient rows as { email, status: 'pending'|'confirmed' }. An unknown status stays pending. */
+function ownerRecipientRows(body) {
+    const rows = Array.isArray(body) ? body : (Array.isArray(body?.recipients) ? body.recipients : null);
+    if (!rows)
+        return [];
+    const out = [];
+    for (const row of rows) {
+        const email = String(row?.email ?? '').trim();
+        if (!email)
+            continue;
+        out.push({ email, status: row?.status === 'confirmed' ? 'confirmed' : 'pending' });
+    }
+    return out;
+}
+
+/** { emails: [<=3 strings] }, or null when the body is not that shape. */
+function ownerRecipientEmails(body) {
+    if (!isPlainObject(body) || !Array.isArray(body.emails) || body.emails.length > 3)
+        return null;
+    const emails = [];
+    for (const value of body.emails) {
+        if (typeof value !== 'string')
+            return null;
+        emails.push(value);
+    }
+    return emails;
+}
+
+function hubFailureCode(body) {
+    return isPlainObject(body) && body.code ? String(body.code).slice(0, 80) : 'hub_error';
 }
 
 /** The request body as the text the hub signed (raw when this route read it, else the compact JSON the hub sends). */
@@ -97,7 +141,7 @@ function parsedBody(req) {
  * Mount the routes. deps: engine (server/email/index.js), dataPath, adminAuth (staff), ownerAuth
  * (any signed-in rank; the route checks the owner), settingsSpec, clock.
  */
-export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAuth, settingsSpec, clock = () => Date.now(), testClock = false, emailState = null, templates = null, store = null, shop = null, siteOrigin = () => '', recovery = null, attribution = null, automations = null, featureCheck = async () => ({ effective: true }) }) {
+export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAuth, settingsSpec, clock = () => Date.now(), testClock = false, emailState = null, templates = null, store = null, shop = null, siteOrigin = () => '', recovery = null, attribution = null, automations = null, featureCheck = async () => ({ effective: true }), getSeed = () => null }) {
     const rawText = express.text({ type: () => true, limit: SIGNED_BODY_LIMIT });
 
     function signedByHub(req, res, next) {
@@ -117,6 +161,8 @@ export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAut
         }
         next();
     }
+
+    const campaigns = emailState ? createEmailCampaigns({ dataPath, clock, engine, emailState, customers: shop?.customers || null, store, shop, featureCheck, getSeed }) : null;
 
     router.post('/email/tick', rawText, signedByHub, async (_req, res) => {
         const result = await engine.wake({ now: clock() });
@@ -170,6 +216,41 @@ export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAut
             return [...parts, ...others];
         });
         res.json({ ...settingsView(), changed });
+    });
+
+    router.get('/email/owner-recipients', ownerAuth, owner, async (_req, res) => {
+        res.set('Cache-Control', 'no-store');
+        const current = engine.mode();
+        if (current.mode !== 'engine') {
+            res.json({ mode: current.mode, reason: current.reason || '', recipients: [] });
+            return;
+        }
+        const answer = await engine.hub.ownerRecipients();
+        if (!answer || answer.status !== 200) {
+            res.status(502).json({ code: hubFailureCode(answer?.body) });
+            return;
+        }
+        res.json({ mode: 'engine', recipients: ownerRecipientRows(answer.body) });
+    });
+
+    router.put('/email/owner-recipients', ownerAuth, owner, async (req, res) => {
+        const current = engine.mode();
+        if (current.mode !== 'engine') {
+            res.status(409).json({ code: 'engine_off' });
+            return;
+        }
+        const emails = ownerRecipientEmails(req.body);
+        if (!emails) {
+            res.status(400).json({ code: 'bad_recipients' });
+            return;
+        }
+        // The actor is whoever the session token named. body.actor is never forwarded.
+        const answer = await engine.hub.setOwnerRecipients({
+            emails,
+            actor: { username: String(req.actor?.username || ''), rank: 'owner' },
+        });
+        const status = Number.isInteger(answer?.status) && answer.status >= 200 && answer.status <= 599 ? answer.status : 502;
+        res.status(status).json(answer?.body === undefined ? { code: 'hub_error' } : answer.body);
     });
 
     router.post('/email/reconnect', ownerAuth, owner, async (_req, res) => {
@@ -295,14 +376,25 @@ export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAut
             const now = clock();
             const values = { ...sampleValues(ctx, siteOrigin(req), now), ...(isPlainObject(body.sample) ? body.sample : {}) };
             const kind = String(body.kind || template.kind || 'campaign');
-            const mail = renderEmail(template, { kind, values, identity: ctx.identity, design: ctx.design, imageHosts: engine.status().emailConfig?.imageHosts || null, now });
+            const hubFooter = engine.mode().mode === 'engine';
+            const mail = renderEmail(template, { kind, values, identity: ctx.identity, design: ctx.design, imageHosts: engine.status().emailConfig?.imageHosts || null, hubFooter, now });
             res.json({ kind, subject: mail.subject, html: mail.html, text: mail.text, check: mail.check });
         });
 
         router.post('/email/test-send', ownerAuth, owner, async (req, res) => {
             const body = isPlainObject(req.body) ? req.body : {};
             if (body.campaignId) {
-                res.status(400).json({ ok: false, code: 'campaign_unavailable' });
+                // A campaign that is not stored is the same refusal as before campaigns existed.
+                if (!campaigns) {
+                    res.status(400).json({ ok: false, code: 'campaign_unavailable' });
+                    return;
+                }
+                const result = await campaigns.testSend(body.campaignId, { to: body.to, actorEmail: req.admin?.email || req.actor?.email, now: clock() });
+                if (result.body?.code === 'not_found') {
+                    res.status(400).json({ ok: false, code: 'campaign_unavailable' });
+                    return;
+                }
+                res.status(result.status || 502).json(result.body || { ok: false });
                 return;
             }
             const ctx = await emailState.renderContext();
@@ -324,7 +416,8 @@ export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAut
             }
             const now = clock();
             // A test mail is not marketing: it needs no unsubscribe link or sender block, but it still has to be a sound email.
-            const mail = renderEmail(template, { kind: 'test', values: sampleValues(ctx, siteOrigin(req), now), identity: ctx.identity, design: ctx.design, imageHosts: engine.status().emailConfig?.imageHosts || null, now });
+            const hubFooter = engine.mode().mode === 'engine';
+            const mail = renderEmail(template, { kind: 'test', values: sampleValues(ctx, siteOrigin(req), now), identity: ctx.identity, design: ctx.design, imageHosts: engine.status().emailConfig?.imageHosts || null, hubFooter, now });
             if (!mail.check.ok) {
                 res.status(422).json({ ok: false, code: 'quality', errors: mail.check.errors });
                 return;
@@ -505,6 +598,83 @@ export function mountEmailRoutes(router, { engine, dataPath, adminAuth, ownerAut
             res.json({ now: new Date(now).toISOString(), tick, ...(daily ? { daily } : {}) });
         });
     }
+
+    function campaignAnswer(res, result) {
+        res.status(result?.status || 500).json(result?.body || { ok: false, code: 'disabled' });
+    }
+
+    // Owner and admin. While the engine is off, or campaigns are switched off, the handler answers 404.
+    router.get('/email/campaigns', ownerAuth, owner, async (_req, res) => {
+        if (!campaigns) {
+            res.status(404).json({ ok: false, code: 'disabled', message: 'Not found' });
+            return;
+        }
+        campaignAnswer(res, await campaigns.list());
+    });
+    router.post('/email/campaigns', ownerAuth, owner, async (req, res) => {
+        if (!campaigns) {
+            res.status(404).json({ ok: false, code: 'disabled', message: 'Not found' });
+            return;
+        }
+        campaignAnswer(res, await campaigns.create(req.body));
+    });
+    router.get('/email/campaigns/:id', ownerAuth, owner, async (req, res) => {
+        if (!campaigns) {
+            res.status(404).json({ ok: false, code: 'disabled', message: 'Not found' });
+            return;
+        }
+        campaignAnswer(res, await campaigns.get(req.params.id));
+    });
+    router.put('/email/campaigns/:id', ownerAuth, owner, async (req, res) => {
+        if (!campaigns) {
+            res.status(404).json({ ok: false, code: 'disabled', message: 'Not found' });
+            return;
+        }
+        campaignAnswer(res, await campaigns.update(req.params.id, req.body));
+    });
+    router.delete('/email/campaigns/:id', ownerAuth, owner, async (req, res) => {
+        if (!campaigns) {
+            res.status(404).json({ ok: false, code: 'disabled', message: 'Not found' });
+            return;
+        }
+        campaignAnswer(res, await campaigns.remove(req.params.id));
+    });
+    router.post('/email/campaigns/:id/preview', ownerAuth, owner, async (req, res) => {
+        if (!campaigns) {
+            res.status(404).json({ ok: false, code: 'disabled', message: 'Not found' });
+            return;
+        }
+        campaignAnswer(res, await campaigns.preview(req.params.id));
+    });
+    router.post('/email/campaigns/:id/send', ownerAuth, owner, async (req, res) => {
+        if (!campaigns) {
+            res.status(404).json({ ok: false, code: 'disabled', message: 'Not found' });
+            return;
+        }
+        const body = isPlainObject(req.body) ? req.body : {};
+        campaignAnswer(res, await campaigns.send(req.params.id, { at: body.at }));
+    });
+    router.post('/email/campaigns/:id/copy', ownerAuth, owner, async (req, res) => {
+        if (!campaigns) {
+            res.status(404).json({ ok: false, code: 'disabled', message: 'Not found' });
+            return;
+        }
+        campaignAnswer(res, await campaigns.copy(req.params.id));
+    });
+    router.post('/email/campaigns/:id/cancel', ownerAuth, owner, async (req, res) => {
+        if (!campaigns) {
+            res.status(404).json({ ok: false, code: 'disabled', message: 'Not found' });
+            return;
+        }
+        campaignAnswer(res, await campaigns.cancel(req.params.id));
+    });
+    router.get('/email/campaigns/:id/results', ownerAuth, owner, async (req, res) => {
+        if (!campaigns) {
+            res.status(404).json({ ok: false, code: 'disabled', message: 'Not found' });
+            return;
+        }
+        campaignAnswer(res, await campaigns.results(req.params.id));
+    });
 
     router.get('/email/outbox', adminAuth, (_req, res) => {
         res.set('Cache-Control', 'no-store');

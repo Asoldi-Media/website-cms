@@ -209,12 +209,12 @@ test('EX-7 reviews: pending until approved, verified purchase flag, rating in JS
     assert.equal((await v.post('/reviews', { product: bag.id, rating: '9', name: 'A', email: 'a@example.com', text: 'x' })).status, 400);
     assert.doesNotMatch((await v.get(`/shop/product/${bag.id}`)).text, /Supert!/, 'pending reviews are hidden');
     const rows = (await api(base, admin, 'GET', '/shop/admin/reviews')).data;
-    assert.equal(rows.find((r) => r.name === 'Ola').verified, true);
+    assert.equal(rows.find((r) => r.name === 'Ola').verified, false, 'a typed buyer address is not a verifier');
     assert.equal(rows.find((r) => r.name === 'Per').verified, false);
     for (const r of rows) await api(base, admin, 'PUT', `/shop/admin/reviews/${r.id}`, { status: 'approved', reply: r.name === 'Per' ? 'Takk!' : '' });
     const page = (await v.get(`/shop/product/${bag.id}`)).text;
     assert.match(page, /Supert!/);
-    assert.match(page, /Verifisert kjøp/);
+    assert.doesNotMatch(page, /Verifisert kjøp/, 'no verifier, no badge');
     assert.match(page, /Svar fra butikken: Takk!/);
     const ld = JSON.parse(page.match(/<script type="application\/ld\+json">(.*?)<\/script>/s)[1].replace(/\\u003c/g, '<'));
     assert.equal(ld.aggregateRating.reviewCount, 2);

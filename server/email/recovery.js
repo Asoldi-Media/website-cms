@@ -935,12 +935,14 @@ export function createRecovery({ dataPath, clock = () => Date.now(), engine, ema
         const view = await emailState.renderContext();
         const template = await emailState.templateFor(step.template || 'cart-recovery-1', view);
         const currency = intent.priced?.currency || 'nok';
+        const hubFooter = (ctx.mode ?? engine.mode().mode) === 'engine';
         const mail = renderEmail(template, {
             kind: KIND,
             identity: view.identity,
             design: view.design,
             now: ctx.now,
             imageHosts: engine.status().emailConfig?.imageHosts || null,
+            hubFooter,
             values: {
                 firstName: clean(intent.name, 120).split(/\s+/)[0] || '',
                 shopName: view.name || '',

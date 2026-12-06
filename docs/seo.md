@@ -1,15 +1,13 @@
 # SEO
 
-These modules build the search head, `robots.txt`, `sitemap.xml`, the host guard and the redirect list. Nothing is
-mounted yet. A later change mounts the factories and passes `applyHead` into the page shell. Until then a running site
-is unchanged.
+These modules build the search head, `robots.txt`, `sitemap.xml`, the host guard and the redirect list.
+`mountCmsAdmin` in `server/admin-static.js` mounts them in this order: redirects, then robots, then sitemap, then the
+host guard, then the public HTML tracker. Static files come after that mount. The sitemap factory receives the site's
+store or data path, and a `partnerPath` when the partner page is public ([site-routes.md](site-routes.md)).
 
 Everything is a no-op unless the normalized seed has an `seo` object whose `version` is an integer of at least 1.
 `normalizeSiteSeed` drops `seo` on a version 1 seed, so a version 1 file that still contains the block behaves exactly
-as before.
-
-Mount order, when a later change wires it: redirects, then robots, then sitemap, then the host guard, then the HTML
-tracker, then static files. Pass the site's resolved data path or its store into the sitemap factory.
+as before. With no active block a running site is unchanged: each middleware calls `next()` and does not write the response.
 
 ## Hosts (`server/seo-host-guard.js`)
 
@@ -83,9 +81,9 @@ sent here and does not pass the host guard. Without an active block the handler 
 `buildSitemapXml({ seed, publicPath, store })` builds the document. It reads the pages file; the rest does not depend
 on the clock.
 
-`createSeoSitemap({ siteSeed, siteSeedPath, publicPath, store, dataPath, ttlMs = 600000, clock = Date.now })` is an
+`createSeoSitemap({ siteSeed, siteSeedPath, publicPath, store, dataPath, ttlMs = 600000, clock = Date.now, partnerPath = null })` is an
 Express router with `GET /sitemap.xml` and `router.invalidate()`. `store` needs `getAllPosts`, `getAllProducts` and
-`getAllCategories`. When only `dataPath` is passed, the factory uses `createStore(dataPath)`.
+`getAllCategories`. When only `dataPath` is passed, the factory uses `createStore(dataPath)`. `partnerPath(seed)` may return one extra path (the partner page); an empty string adds nothing. The cache key includes that path.
 
 No active `seo` block, or no valid `canonicalOrigin`, calls `next()` so the static file is served as before. Otherwise
 the body is `application/xml; charset=utf-8`. A host that is not indexable gets `X-Robots-Tag: noindex`.
@@ -106,6 +104,10 @@ index row uses the newest `updatedAt` of its items.
 Every loc is the canonical origin, with no trailing slash, plus the path. Duplicates are removed, first wins. The body
 is cached for `ttlMs` (ten minutes). It is rebuilt earlier when the seed, the pages file, or (when `dataPath` is set)
 `cms/posts.json`, `cms/products.json` or `cms/categories.json` changes, and when `invalidate()` is called.
+
+## Product feed (`server/seo-feed.js`)
+
+`GET /api/cms/feeds/google-products.xml` is an RSS product feed for Google Merchant. It is served only when the site has an active SEO block, a canonical origin, the feature `seo.productFeed` is switched on, and the shop is open for sale. It stays off until that feature is on. Otherwise the address answers like any unknown address. Each public product that has a title, a price and an https image becomes one item (one item per variant when a product has several). A product that is missing one of those is left out. Prices are the gross price the shop shows, with the sale price added when a sale is on. The product link is the same path the sitemap uses.
 
 ## Content head (`server/seo-head.js`)
 
@@ -167,7 +169,6 @@ through `esc`. With no `<head>`, the tags go just after the `<html>` start tag, 
 Body content, including a `<title>` inside an `<svg>` in the body, is not touched. The edit is a splice, so every byte
 outside those tags stays.
 
-The page shell still has its own stand-in `applyHead` with the same signature. A later change passes this module's
-`applyHead` in its place. The JSON-LD then becomes that one `data-cms-seo` script instead of one script per object.
-The same change mounts `createSeoRedirects`, `createSeoRobots`, `createSeoSitemap` and `createSeoHostGuard` in the
-order above, with the site's data path or store.
+The page shell still has its own stand-in `applyHead` with the same signature. The storefront and the public HTML
+tracker pass this module's `applyHead` when `buildContentHead` returns a head, so the JSON-LD on those pages is that
+one `data-cms-seo` script. A head the shell builds itself (a title and robots only) still uses the stand-in.

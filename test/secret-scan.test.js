@@ -30,8 +30,17 @@ test.after(() => {
   for (const dir of temps) rmSync(dir, { recursive: true, force: true });
 });
 
+function gitEnv(extra = {}) {
+  // A parent worktree sets these. A temp repo must not write into that git dir.
+  const env = { ...process.env, ...extra };
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  delete env.GIT_INDEX_FILE;
+  return env;
+}
+
 function git(cwd, args) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], env: gitEnv() });
 }
 
 function makeRepo() {
@@ -89,7 +98,14 @@ test('the scan finds keys, retired secrets, client data and planning words, and 
     `export const hub = 'https://hub.test/api?token=${retiredValue}';`,
   ].join('\n'));
   git(dir, ['add', 'a.js']);
-  const result = await runScan(['--staged'], { cwd: dir, env: { ...NO_ENV(dir), ASOLDI_RETIRED_SECRETS: retiredFile } });
+  // The scanner's git calls inherit the process, so this scan runs in its own process
+  // without the parent worktree's git dir.
+  const run = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/security/secret-scan.mjs'), '--staged'], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: gitEnv({ ...NO_ENV(dir), ASOLDI_RETIRED_SECRETS: retiredFile }),
+  });
+  const result = { code: run.status, out: `${run.stdout ?? ''}${run.stderr ?? ''}` };
   assert.equal(result.code, 1);
   for (const expected of [/a\.js:1 {2}anthropic-key/, /a\.js:2 {2}email/, /a\.js:2 {2}phone/, /a\.js:3 {2}plan-id/, /a\.js:5 {2}retired-secret {2}\(old site secret\)/]) {
     assert.match(result.out, expected);
@@ -134,7 +150,7 @@ function copyTooling(dir, testScript) {
 test('installed hooks refuse a staged task id, a staged fake key and a commit message with a task id', { timeout: 120_000 }, () => {
   const dir = makeRepo();
   copyTooling(dir, 'node -e "process.exit(0)"');
-  const env = { ...process.env, ...NO_ENV(dir) };
+  const env = gitEnv(NO_ENV(dir));
   const run = (cmd, args) => spawnSync(cmd, args, { cwd: dir, env, encoding: 'utf8' });
   assert.equal(run(process.execPath, ['scripts/security/install-git-hooks.mjs']).status, 0);
   assert.equal(git(dir, ['config', '--get', 'core.hooksPath']).trim(), '.githooks');
@@ -181,7 +197,7 @@ test('pre-push refuses a planning word in a pushed merge message and a failing n
   git(remote, ['init', '-q', '--bare']);
   git(dir, ['remote', 'add', 'origin', remote]);
   copyTooling(dir, 'node -e "process.exit(0)"');
-  const env = { ...process.env, ...NO_ENV(dir) };
+  const env = gitEnv(NO_ENV(dir));
   const run = (cmd, args) => spawnSync(cmd, args, { cwd: dir, env, encoding: 'utf8' });
   assert.equal(run(process.execPath, ['scripts/security/install-git-hooks.mjs']).status, 0);
   run('git', ['add', '-A']);

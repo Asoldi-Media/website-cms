@@ -7,7 +7,7 @@ import path from 'node:path';
 import { api, shopSettings } from './_shop-harness.js';
 import { withEmailSite } from './_email-site.js';
 import { generateSystemTemplate, resolveDesign } from '../server/email/brand-templates.js';
-import { CHECK_CODES, HTML_FIELDS, MAX_HTML_BYTES, checkEmail, htmlToText, renderEmail, renderMerge, rewriteLinks } from '../server/email/render.js';
+import { CHECK_CODES, HTML_FIELDS, MAX_HTML_BYTES, MIN_TEXT_CHARS, checkEmail, htmlToText, relayFooterStrip, renderEmail, renderMerge, rewriteLinks } from '../server/email/render.js';
 
 const IDENTITY = { legalName: 'Eksempel Handel AS', orgNumber: '123 456 780', address: 'Eksempelgata 1, 0000 Testby', email: 'post@example.com' };
 const GOOD = '<p>Hei <a href="https://shop.example.com/x">se her</a> og <a href="{{unsubscribeUrl}}">meld deg av</a>. Eksempel Handel AS, org. 123 456 780, Eksempelgata 1, 0000 Testby.</p>';
@@ -77,6 +77,7 @@ test('checkEmail: every code fires on its own failure and a good mail passes', (
   assert.deepEqual(codes(checkEmail('<a href="">k</a>', { kind: 'test' })), ['link_not_absolute']);
   assert.deepEqual(codes(checkEmail('<p>Eksempel Handel AS 123 456 780 Eksempelgata 1, 0000 Testby</p>', { kind: 'campaign', identity: IDENTITY })), ['unsubscribe_missing']);
   assert.deepEqual(codes(checkEmail('<p>ingen lenke</p>', { kind: 'campaign', identity: IDENTITY, hubFooter: true })), [], 'the hub footer is acknowledged');
+  assert.deepEqual(codes(checkEmail('<p>x</p>', { kind: 'campaign', identity: IDENTITY, hubFooter: true, text: 'x' })), [], 'the text floor waits for the hub footer');
   assert.deepEqual(codes(checkEmail(GOOD, { kind: 'campaign', identity: { ...IDENTITY, address: '' } })), ['sender_identity_missing']);
   assert.deepEqual(codes(checkEmail(GOOD, { kind: 'winback', identity: null })), ['sender_identity_missing']);
   assert.deepEqual(codes(checkEmail('<a href="{{unsubscribeUrl}}">u</a>', { kind: 'campaign', identity: IDENTITY })), ['sender_block_missing']);
@@ -113,6 +114,7 @@ test('preview renders with sample data and the check; a template with a failing 
     const full = (await api(base, admin, 'POST', `/email/templates/${welcome.id}/preview`, { sample: { firstName: 'Ola' } })).data;
     assert.deepEqual(full.check.errors, []);
     assert.ok(full.html.includes('Eksempel Handel AS') && full.html.includes('123 456 780') && full.html.includes('Eksempelgata 1, 0000 Testby'));
+    assert.ok(full.html.includes('{{unsubscribeUrl}}'), 'local preview keeps the CMS unsubscribe link');
     assert.ok(full.text.includes('Hei Ola'));
     assert.ok(full.subject.startsWith('Velkommen til'));
     const cart = list.templates.find((t) => t.key === 'cart-recovery-1');
@@ -178,6 +180,7 @@ test('test send: local and legacy modes write the outbox with a [TEST] subject; 
       assert.equal(email.sends.length, 0, 'nothing reached the hub');
       const html = readFileSync(path.join(cms.emailEngine.outbox.dir, `${mail.messageId.replace(/^local_/, '')}.html`), 'utf8');
       assert.ok(html.includes('<table'), 'the rendered template');
+      assert.match(html, /\{\{\s*unsubscribeUrl\s*\}\}/, `${mode}: the test mail keeps the CMS footer`);
     }, { mode });
   }
   await withEmailSite(async ({ base, admin, cms, email }) => {
@@ -189,6 +192,9 @@ test('test send: local and legacy modes write the outbox with a [TEST] subject; 
     assert.ok(call.subject.startsWith('[TEST] '));
     assert.equal(call.to.email, 'eier@example.com');
     assert.ok(call.html.includes('<table') && call.text.length > 100);
+    assert.match(call.html, /Avsender:/, 'a test mail keeps the sender block');
+    assert.doesNotMatch(call.html, /\{\{\s*unsubscribeUrl\s*\}\}/);
+    assert.doesNotMatch(call.html, /\{\{\s*preferencesUrl\s*\}\}/);
     assert.equal(cms.emailEngine.outbox.list(5).length, 0, 'the local outbox stays empty in engine mode');
   }, { mode: 'engine' });
 });
@@ -220,4 +226,158 @@ test('negative control: with the engine off the template routes answer as before
     assert.equal(cms.emailState.active(), false);
     assert.equal((await cms.emailState.ensureMigrated()).ran, false);
   }, { mode: 'unknown' });
+});
+
+const RELAY_NOW = Date.UTC(2026, 5, 15);
+const LOCAL_FOOTER = new URL('./fixtures/email/campaign-local-footer.html', import.meta.url);
+const STORED_CAMPAIGN = new URL('./fixtures/email/campaign-stored-unmarked.html', import.meta.url);
+const RELAYED_CAMPAIGN = new URL('./fixtures/email/relayed-campaign.html', import.meta.url);
+
+function campaignFixture() {
+  const design = resolveDesign({
+    design: {
+      logoText: 'EKSEMPEL',
+      accent: '#1E2A5A',
+      background: '#F4F4F2',
+      surface: '#FFFFFF',
+      text: '#151515',
+      muted: '#6B6B6B',
+      font: 'Arial, Helvetica, sans-serif',
+      radius: 8,
+      footerText: 'Eksempelhandel · Testby',
+    },
+    siteName: 'Eksempelhandel',
+  });
+  const identity = { legalName: 'Eksempelhandel AS', orgNumber: '123 456 780', address: 'Eksempelgata 1, 0001 Testby', email: 'post@example.invalid' };
+  const values = { firstName: 'Kari', shopName: 'Eksempelhandel', shopUrl: 'https://shop.example.invalid', email: 'kari@example.invalid' };
+  const template = generateSystemTemplate('campaign-base', { design, language: 'nb', siteName: 'Eksempelhandel' });
+  return { design, identity, values, template };
+}
+
+function renderCampaign({ html = null, kind = 'campaign', hubFooter = false, values = {} } = {}) {
+  const fixture = campaignFixture();
+  const template = html ? { ...fixture.template, html } : fixture.template;
+  return renderEmail(template, { identity: fixture.identity, design: fixture.design, kind, now: RELAY_NOW, hubFooter, values: { ...fixture.values, ...values } });
+}
+
+function withoutFooterMarkers(html) {
+  return html.replace(/<!--\/?cms:footer-(?:tail|sender|links)-->/g, '');
+}
+
+test('a relayed campaign drops the CMS footer the hub replaces and still passes the gate', () => {
+  const mail = renderCampaign({ hubFooter: true });
+  assert.equal(mail.html.includes('{{unsubscribeUrl}}'), false);
+  assert.equal(mail.html.includes('{{preferencesUrl}}'), false);
+  assert.equal(mail.html.includes('Eksempelhandel AS'), false);
+  assert.equal(mail.html.includes('Du får denne e-posten fordi du har gitt Eksempelhandel din e-postadresse.'), false);
+  assert.ok(mail.html.includes('Eksempelhandel · Testby'));
+  assert.ok(mail.html.includes('© 2026'));
+  assert.equal(mail.text.includes('{{unsubscribeUrl}}'), false);
+  assert.equal(mail.text.includes('Eksempelhandel AS'), false);
+  assert.deepEqual(mail.check.errors, []);
+});
+
+test('a local campaign footer matches the mail from before the markers, apart from the markers', () => {
+  const mail = renderCampaign({ hubFooter: false });
+  assert.equal(withoutFooterMarkers(mail.html), readFileSync(LOCAL_FOOTER, 'utf8'));
+  assert.ok(mail.html.includes('<!--cms:footer-tail-->'));
+  assert.ok(mail.html.includes('{{unsubscribeUrl}}'));
+});
+
+test('relayed test and double opt-in keep the sender block and drop the links', () => {
+  for (const kind of ['test', 'double-opt-in']) {
+    const mail = renderCampaign({ kind, hubFooter: true, values: kind === 'double-opt-in' ? { confirmUrl: 'https://shop.example.invalid/bekreft' } : {} });
+    assert.ok(mail.html.includes('Eksempelhandel AS'), kind);
+    assert.ok(mail.html.includes('123 456 780'), kind);
+    assert.equal(mail.html.includes('{{unsubscribeUrl}}'), false, kind);
+    assert.equal(mail.html.includes('{{preferencesUrl}}'), false, kind);
+    assert.equal(mail.html.includes('Du får denne e-posten'), false, kind);
+    assert.ok(mail.html.includes('© 2026'), kind);
+    assert.deepEqual(mail.check.errors, [], kind);
+  }
+});
+
+test('a template stored before the markers strips to the same relayed mail', () => {
+  const stored = readFileSync(STORED_CAMPAIGN, 'utf8');
+  assert.equal(stored.includes('<!--cms:footer'), false);
+  const fromStored = renderCampaign({ html: stored, hubFooter: true });
+  const fromMarked = renderCampaign({ hubFooter: true });
+  assert.equal(fromStored.html, fromMarked.html);
+  const kept = renderCampaign({ html: stored, kind: 'double-opt-in', hubFooter: true });
+  assert.ok(kept.html.includes('Eksempelhandel AS'));
+  assert.equal(kept.html.includes('{{preferencesUrl}}'), false);
+});
+
+test('a last-cell paragraph with the reader name beside the preferences link is kept', () => {
+  const html = '<table><tr><td><p>Hei {{firstName}} fra butikken. <a href="{{preferencesUrl}}">Innstillinger</a></p></td></tr></table>';
+  const out = relayFooterStrip(html, { kind: 'campaign' });
+  assert.ok(out.includes('Hei {{firstName}} fra butikken.'));
+  assert.ok(out.includes('href="{{preferencesUrl}}"'));
+});
+
+test('an unsubscribe link in the body survives the footer strip', () => {
+  const { template } = campaignFixture();
+  const needle = '</td></tr>\n<tr><td style="padding:16px';
+  const html = template.html.replace(needle, `<p><a href="{{unsubscribeUrl}}">Egen avmelding</a></p>\n${needle}`);
+  const mail = renderCampaign({ html, hubFooter: true });
+  assert.ok(mail.html.includes('Egen avmelding'));
+  assert.ok(mail.html.includes('href="{{unsubscribeUrl}}"'));
+  assert.equal(mail.html.includes('{{preferencesUrl}}'), false);
+  assert.equal(mail.html.includes('Eksempelhandel AS'), false);
+});
+
+test('a relayed campaign whose only text is <p>Hei</p> fails the text floor', () => {
+  const mail = renderEmail({ subject: 'Hei', html: '<p>Hei</p>', kind: 'campaign' }, { identity: IDENTITY, kind: 'campaign', hubFooter: true });
+  assert.deepEqual(mail.check.errors.map((e) => e.code), ['text_too_short']);
+});
+
+test('a relayed system mail under 200 characters of text still passes the gate', () => {
+  const design = resolveDesign({ siteName: 'X' });
+  const template = generateSystemTemplate('review-request', { design, language: 'en', siteName: 'X' });
+  const mail = renderEmail(template, { identity: IDENTITY, design, kind: 'review-request', hubFooter: true, values: { firstName: 'K', shopName: 'X', shopUrl: 'https://shop.example.invalid', productName: 'P', orderNumber: '1' } });
+  assert.ok(mail.text.length < MIN_TEXT_CHARS, `text is ${mail.text.length}`);
+  assert.deepEqual(mail.check.errors, []);
+});
+
+test('relayed campaign fixture matches byte for byte; hubFooter false does not', () => {
+  const fixture = readFileSync(RELAYED_CAMPAIGN, 'utf8');
+  assert.equal(renderCampaign({ hubFooter: true }).html, fixture);
+  assert.notEqual(renderCampaign({ hubFooter: false }).html, fixture);
+});
+
+test('relayFooterStrip stays under 200 ms on a 200 KB mail', () => {
+  const piece = '<p>En lang brødtekst. <a href="{{unsubscribeUrl}}">i brødteksten</a></p>';
+  const parts = [];
+  let bytes = 0;
+  while (bytes < 200 * 1024) {
+    parts.push(piece);
+    bytes += piece.length;
+  }
+  const html = `${parts.join('')}<table><tr><td><p>Avsender: {{senderLegalName}}</p><p><a href="{{waitlistUnsubscribeUrl}}">x</a> <a href="{{preferencesUrl}}">y</a> © {{year}}</p><p>Du får denne e-posten fordi du har gitt {{shopName}} din e-postadresse.</p></td></tr></table>`;
+  const started = performance.now();
+  const out = relayFooterStrip(html, { kind: 'campaign' });
+  assert.ok(performance.now() - started < 200, 'strip took too long');
+  assert.ok(out.includes('i brødteksten'));
+  assert.ok(out.includes('href="{{unsubscribeUrl}}"'));
+  const cell = out.slice(out.lastIndexOf('<td'));
+  assert.equal(cell.includes('{{preferencesUrl}}'), false);
+  assert.equal(cell.includes('{{senderLegalName}}'), false);
+  assert.equal(cell.includes('Du får denne e-posten'), false);
+  assert.ok(cell.includes('© {{year}}'));
+});
+
+test('preview in engine mode shows the relayed footer', async () => {
+  await withEmailSite(async ({ base, admin, cms }) => {
+    await cms.emailState.settled();
+    await cms.emailState.ensureMigrated();
+    await shopSettings(base, admin, { seller: { legalName: 'Eksempel Handel AS', orgNumber: '123 456 780', address: 'Eksempelgata 1', postal: '0000', city: 'Testby', email: 'post@example.com' } });
+    const welcome = (await api(base, admin, 'GET', '/email-templates')).data.templates.find((t) => t.key === 'welcome');
+    assert.ok(welcome, 'the welcome template is stored');
+    const preview = (await api(base, admin, 'POST', `/email/templates/${welcome.id}/preview`, {})).data;
+    assert.deepEqual(preview.check.errors, []);
+    assert.equal(preview.html.includes('{{unsubscribeUrl}}'), false);
+    assert.equal(preview.html.includes('{{preferencesUrl}}'), false);
+    assert.equal(preview.html.includes('Eksempel Handel AS'), false);
+    assert.match(preview.html, /© \d{4}/);
+  }, { mode: 'engine' });
 });

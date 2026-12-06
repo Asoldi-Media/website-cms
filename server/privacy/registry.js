@@ -12,9 +12,11 @@
  *   [e-post] instead (reasonWithoutAddress; the routes pass the same text to the sign-in audit).
  * - applyRetention(now) is the daily privacy.retention job. A store's retentionCandidates(now) lists
  *   the rows past their keep time ([{ ref, email }]); its applyRetention(now) removes exactly those.
- *   In `report` mode (the default; server/privacy/settings.js) the job only counts the candidates per
- *   store and saves the report (cms/private/state/privacy-retention.json, also in the heartbeat). In
- *   `delete` mode it first makes one backup set before it removes anything: before the site's first
+ *   In `report` mode (the default; server/privacy/settings.js) the job counts the candidates per
+ *   store and saves the report (cms/private/state/privacy-retention.json, also in the heartbeat).
+ *   A store that deletes while it counts (retention.removesOnCount, the Conversions API pending
+ *   file) has those rows reported as removed.
+ *   In `delete` mode it first makes one backup set before it removes anything: before the site's first
  *   deletion, and again before the first time a store that asks for it loses rows (the visit day
  *   files), even when the site has already deleted from other stores. Nothing is removed when the
  *   backup fails. It then removes, and writes one audit row per store with the tombstones of the
@@ -35,12 +37,49 @@ import { createCustomerAccessLog, customerAccessStore } from './access-log.js';
 import { createPiiHasher } from './ip-hash.js';
 import { addressMatcher } from './match.js';
 import { readPrivacySettings } from './settings.js';
+import { changeRequestOutboxStore } from '../change-requests.js';
+import { capiPersonalStores } from '../integrations/meta-capi.js';
+import { waitlistPersonalStore } from '../waitlist.js';
 
 /** At most this many address tombstones go into one retention audit row. */
 export const RETENTION_AUDIT_EMAILS_MAX = 500;
+/** Pulled item ids are kept a year, then the retention job drops them. */
+export const BLOG_PULL_TOMBSTONE_DAYS = 365;
+
+/**
+ * The pulled-post tombstone file. It holds item ids, not addresses. A post the client deleted
+ * is acked again from this list and is not created a second time.
+ * @param {object} store the CMS store (blogPullTombstones / dropExpiredBlogPullTombstones)
+ */
+export function registerBlogPullTombstones(registry, store) {
+    const day = 24 * 60 * 60 * 1000;
+    registry.register({
+        id: 'blog-queue-tombstones',
+        owner: 'blog',
+        path: 'cms/blog-queue-tombstones.json',
+        fields: ['queue item id', 'content hash', 'when it was pulled', 'post fingerprint'],
+        retention: { days: BLOG_PULL_TOMBSTONE_DAYS, action: 'delete', note: 'a year after the pull, so a deleted post is not created again' },
+        export() {
+            return [];
+        },
+        erase() {
+            return { action: 'none', changed: 0 };
+        },
+        retentionCandidates(now) {
+            const cutoff = Number(now) - BLOG_PULL_TOMBSTONE_DAYS * day;
+            return (store.blogPullTombstones?.() || []).filter((row) => {
+                const at = Date.parse(row?.pulledAt);
+                return Number.isFinite(at) && at < cutoff;
+            }).map((row) => ({ ref: String(row.id || ''), email: '' }));
+        },
+        applyRetention(now) {
+            return store.dropExpiredBlogPullTombstones?.(now) || { action: 'delete', removed: 0 };
+        },
+    });
+}
 /**
  * One backup set before a deletion this site has not made before: the usual CMS JSON, plus the
- * e-mail step rows, the customer access log, the test archives and the visit day files past their
+ * e-mail step rows, campaign rows, the customer access log, the test archives and the visit day files past their
  * keep time (the stores the same run removes from), kept under extra/ in the set. The same set is
  * made before the first removal of visit day files even when other stores were deleted earlier.
  * The set is pinned so the backup prune keeps it.
@@ -48,7 +87,7 @@ export const RETENTION_AUDIT_EMAILS_MAX = 500;
 function retentionBackup(dataPath, now) {
     const set = backupDataDir(dataPath, RETENTION_BACKUP_LABEL, { now: new Date(now) });
     const privateDir = join(dataPath, 'cms', 'private');
-    const extras = [join('cms', 'email', 'intents.json'), join('cms', 'private', 'state', 'customer-access.jsonl')];
+    const extras = [join('cms', 'email', 'intents.json'), join('cms', 'email', 'campaigns.json'), join('cms', 'private', 'state', 'customer-access.jsonl')];
     if (existsSync(privateDir))
         for (const name of readdirSync(privateDir))
             if (/^test-archive-.+.json$/.test(name))
@@ -257,9 +296,12 @@ export function createPrivacyRegistry({ dataPath, clock = () => Date.now(), log 
                 try {
                     const list = await store.retentionCandidates(now);
                     const rows = Array.isArray(list) ? list : [];
+                    // Deleted while counting, so report mode would otherwise say nothing was removed.
+                    const removedNow = mode !== 'delete' && store.retention?.removesOnCount === true ? rows.length : 0;
                     found.set(store.id, rows);
-                    report.stores[store.id] = { action, candidates: rows.length, removed: 0 };
+                    report.stores[store.id] = { action, candidates: rows.length, removed: removedNow };
                     report.totals.candidates += rows.length;
+                    report.totals.removed += removedNow;
                 }
                 catch (error) {
                     report.stores[store.id] = { action, candidates: null, removed: 0, error: clean(error?.message || error, 120) };
@@ -358,5 +400,9 @@ export function createPrivacyRegistry({ dataPath, clock = () => Date.now(), log 
 
     register({ ...BACKUPS_STORE, owner: 'platform' });
     register(customerAccessStore(accessLog));
+    register(changeRequestOutboxStore(dataPath));
+    register(waitlistPersonalStore(dataPath));
+    for (const store of capiPersonalStores(dataPath))
+        register(store);
     return { register, list, exportFor, erase, applyRetention, retentionReport, retentionHeartbeat, retentionMode: currentMode, auditRows, noteExport, accessLog, has: (id) => stores.has(id) };
 }

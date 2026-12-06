@@ -1,3 +1,4 @@
+/* global Buffer, localStorage, location */
 /**
  * The flows a preset names in expect.flows. Each one checks the result through the API.
  * approve-post and discount-link are not in this version: they are notes, not failures.
@@ -7,7 +8,7 @@ export const NOT_IN_THIS_VERSION = new Set(['approve-post', 'discount-link']);
 export const PENDING_FLOWS = Object.freeze({
   'toggle-feature-ui': 'the Funksjoner page still saves shop modules; the feature switches come with the settings rebuild',
 });
-export const IMPLEMENTED_FLOWS = new Set(['product-variants', 'publish-post', 'ship-order', 'toggle-feature', 'toggle-feature-ui', 'discount-code']);
+export const IMPLEMENTED_FLOWS = new Set(['product-variants', 'product-edit', 'publish-post', 'post-edit', 'ship-order', 'toggle-feature', 'toggle-feature-ui', 'discount-code']);
 
 /** implemented, pending, not in this version, or unknown. */
 export function classifyFlow(name) {
@@ -46,7 +47,9 @@ export async function runFlows(page, { flows = [], origin, token, ok, fail, note
         continue;
       }
       if (name === 'product-variants') await productVariants(page, { origin, headers, ok, fail });
+      else if (name === 'product-edit') await productEdit(page, { origin, headers, ok, fail });
       else if (name === 'publish-post') await publishPost(page, { origin, ok, fail });
+      else if (name === 'post-edit') await postEdit(page, { origin, headers, ok, fail });
       else if (name === 'ship-order') await shipOrder(page, { origin, headers, ok, fail });
       else if (name === 'toggle-feature') await toggleFeature(page, { origin, headers, ok, fail });
       else if (name === 'toggle-feature-ui') await toggleFeatureUi(page, { origin, headers, ok, note });
@@ -61,48 +64,113 @@ export async function runFlows(page, { flows = [], origin, token, ok, fail, note
 }
 
 async function productVariants(page, { origin, headers, ok, fail }) {
+  await page.evaluate(() => { try { localStorage.setItem('cms.products.legacy', '1'); } catch { /* a private window may block the store */ } });
+  try {
+    await page.evaluate(() => { location.hash = '#/'; });
+    await page.evaluate(() => { location.hash = '#/products'; });
+    await page.getByRole('button', { name: 'Add product' }).click({ timeout: 15000 });
+    const field = (label) => page.locator('label', { hasText: new RegExp(`^${label}$`) }).locator('xpath=..').locator('input, textarea').first();
+    await field('Name').fill('Rutevest');
+    await field('Price').fill('199');
+    await page.locator('summary', { hasText: 'Advanced' }).click();
+    await page.getByLabel(/Varianter/).fill('Størrelse: S, M, L');
+    await page.getByRole('button', { name: 'Lag varianter' }).click();
+    await page.getByRole('button', { name: 'Publish' }).click();
+    await page.getByRole('button', { name: 'Add product' }).waitFor({ timeout: 15000 });
+    const { data } = await json(page, `${origin}/api/cms/products`, { headers });
+    const product = (Array.isArray(data) ? data : []).find((p) => p.name === 'Rutevest');
+    if (product && Array.isArray(product.variants) && product.variants.length === 3) ok('product-variants: the API has Rutevest with 3 variants');
+    else fail(`product-variants: API product ${JSON.stringify(product ? { name: product.name, variants: (product.variants || []).length } : null)}`);
+  }
+  finally {
+    await page.evaluate(() => { try { localStorage.removeItem('cms.products.legacy'); } catch { /* a private window may block the store */ } });
+  }
+}
+
+async function productEdit(page, { origin, headers, ok, fail }) {
+  await page.evaluate(() => { try { localStorage.removeItem('cms.products.legacy'); } catch { /* a private window may block the store */ } });
+  await page.evaluate(() => { location.hash = '#/'; });
   await page.evaluate(() => { location.hash = '#/products'; });
-  await page.getByRole('button', { name: 'Add product' }).click({ timeout: 15000 });
-  const field = (label) => page.locator('label', { hasText: new RegExp(`^${label}$`) }).locator('xpath=..').locator('input, textarea').first();
-  await field('Name').fill('Rutevest');
-  await field('Price').fill('199');
-  await page.locator('summary', { hasText: 'Advanced' }).click();
-  await page.getByLabel(/Varianter/).fill('Størrelse: S, M, L');
-  await page.getByRole('button', { name: 'Lag varianter' }).click();
-  await page.getByRole('button', { name: 'Publish' }).click();
-  await page.getByRole('button', { name: 'Add product' }).waitFor({ timeout: 15000 });
+  await page.getByRole('button', { name: 'Nytt produkt' }).click({ timeout: 15000 });
+  await page.getByLabel(/^Navn( \*)?$/).fill('Testbord');
+  await page.getByLabel('Pris', { exact: true }).fill('100');
+  await page.getByRole('button', { name: 'Legg til egenskap' }).click();
+  await page.getByLabel('Navn på egenskap', { exact: true }).fill('Farge');
+  const values = page.getByLabel('Verdier', { exact: true });
+  await values.fill('Hvit, Svart');
+  await values.press('Enter');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  await page.locator('input[type="file"]').first().setInputFiles({ name: 'prikk.png', mimeType: 'image/png', buffer: png });
+  await page.getByLabel('Alternativ tekst').waitFor({ timeout: 15000 });
+  await page.getByLabel('Kategorinavn').fill('Testgruppe');
+  await page.getByRole('button', { name: 'Legg til kategori' }).click();
+  await page.getByRole('checkbox', { name: 'Testgruppe' }).check();
+  await page.getByRole('button', { name: 'Publiser' }).click();
+  await page.getByText('Produktet er lagret').waitFor({ timeout: 15000 });
   const { data } = await json(page, `${origin}/api/cms/products`, { headers });
-  const product = (Array.isArray(data) ? data : []).find((p) => p.name === 'Rutevest');
-  if (product && Array.isArray(product.variants) && product.variants.length === 3) ok('product-variants: the API has Rutevest with 3 variants');
-  else fail(`product-variants: API product ${JSON.stringify(product ? { name: product.name, variants: (product.variants || []).length } : null)}`);
+  const product = (Array.isArray(data) ? data : []).find((p) => p.name === 'Testbord');
+  const images = Array.isArray(product?.images) ? product.images.length : 0;
+  const variants = Array.isArray(product?.variants) ? product.variants.length : 0;
+  if (product && product.status === 'active' && variants === 2 && images === 1) ok('product-edit: Testbord is active with 2 variants and 1 image');
+  else fail(`product-edit: API product ${JSON.stringify(product ? { name: product.name, status: product.status, variants, images } : null)}`);
 }
 
 async function publishPost(page, { origin, ok, fail }) {
   const title = 'Notat fra roykproven';
+  await page.evaluate(() => { try { localStorage.setItem('cms.blog.legacy', '1'); } catch { /* a private window may block the store */ } });
+  try {
+    await page.evaluate(() => { location.hash = '#/'; });
+    await page.evaluate(() => { location.hash = '#/blog'; });
+    await page.getByRole('button', { name: 'New post' }).click({ timeout: 15000 });
+    await page.getByPlaceholder('Title').fill(title);
+    await page.locator('select').filter({ has: page.locator('option[value="published"]') }).first().selectOption('published');
+    await page.getByRole('button', { name: 'Publish' }).click();
+    const { data } = await json(page, `${origin}/api/cms/posts`);
+    const post = (Array.isArray(data) ? data : []).find((p) => p.title === title);
+    if (post) ok('publish-post: the public post list has the new post');
+    else fail('publish-post: GET /api/cms/posts does not list the new post');
+  } finally {
+    await page.evaluate(() => { try { localStorage.removeItem('cms.blog.legacy'); } catch { /* a private window may block the store */ } });
+  }
+}
+
+async function postEdit(page, { origin, headers, ok, fail }) {
+  await page.evaluate(() => { try { localStorage.removeItem('cms.blog.legacy'); } catch { /* a private window may block the store */ } });
+  await page.evaluate(() => { location.hash = '#/'; });
   await page.evaluate(() => { location.hash = '#/blog'; });
-  await page.getByRole('button', { name: 'New post' }).click({ timeout: 15000 });
-  await page.getByPlaceholder('Title').fill(title);
-  await page.locator('select').filter({ has: page.locator('option[value="published"]') }).first().selectOption('published');
-  await page.getByRole('button', { name: 'Publish' }).click();
-  const { data } = await json(page, `${origin}/api/cms/posts`);
-  const post = (Array.isArray(data) ? data : []).find((p) => p.title === title);
-  if (post) ok('publish-post: the public post list has the new post');
-  else fail('publish-post: GET /api/cms/posts does not list the new post');
+  await page.getByRole('button', { name: 'Nytt innlegg', exact: true }).click({ timeout: 15000 });
+  await page.getByLabel(/^Tittel( \*)?$/).fill('Testinnlegg');
+  const body = page.getByRole('textbox', { name: 'Innhold', exact: true });
+  await body.click({ timeout: 15000 });
+  await body.pressSequentially('En kort linje.');
+  const categories = page.getByRole('combobox', { name: 'Kategorier', exact: true });
+  await categories.click();
+  await categories.pressSequentially('Nyheter');
+  await categories.press('ArrowDown');
+  await categories.press('Enter');
+  await page.getByRole('button', { name: 'Lagre', exact: true }).click();
+  await page.waitForFunction(() => /#\/blog\/(?!new(?:$|\?))/.test(location.hash), null, { timeout: 15000 });
+  await page.getByRole('button', { name: 'Send til godkjenning', exact: true }).click({ timeout: 15000 });
+  await page.getByText('Sendt til godkjenning').waitFor({ timeout: 15000 });
+  const { data } = await json(page, `${origin}/api/cms/admin/posts`, { headers });
+  const post = (Array.isArray(data) ? data : []).find((p) => p.title === 'Testinnlegg');
+  if (post && post.status === 'pending') ok('post-edit: Testinnlegg is pending');
+  else fail(`post-edit: API post ${JSON.stringify(post ? { title: post.title, status: post.status } : null)}`);
 }
 
 async function shipOrder(page, { origin, headers, ok, fail }) {
   await page.evaluate(() => { location.hash = '#/orders'; });
-  const row = page.locator('tr, li, div').filter({ has: page.getByRole('button', { name: '1001' }) }).first();
-  const select = row.locator('select').first();
   try {
-    await select.waitFor({ timeout: 15000 });
-    await select.selectOption('shipped');
+    // The order number opens the detail drawer; its ship section has the button that marks the order as shipped.
+    await page.getByRole('button', { name: '1001' }).first().click({ timeout: 15000 });
+    const drawer = page.getByRole('dialog');
+    await drawer.getByRole('button', { name: /^(Mark as shipped|Merk som sendt)$/ }).first().click({ timeout: 15000 });
   }
   catch (error) {
     fail(`ship-order: could not set order 1001 to shipped (${error.message || error})`);
     return;
   }
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(800);
   const { data } = await json(page, `${origin}/api/cms/orders`, { headers });
   const order = (Array.isArray(data) ? data : data?.orders || []).find((o) => String(o.number) === '1001');
   if (order?.status === 'shipped') ok('ship-order: the API says order 1001 is shipped');

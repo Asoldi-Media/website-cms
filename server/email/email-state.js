@@ -357,7 +357,8 @@ export function createEmailState({ dataPath, clock = () => Date.now(), customers
         if (!/^https?:\/\//i.test(base))
             return { sent: false, reason: 'no_origin' };
         const confirmUrl = `${base}/api/cms/email/confirm?token=${encodeURIComponent(doiToken(address, now))}`;
-        const mail = renderEmail(template, { kind: 'double-opt-in', identity: ctx.identity, design: ctx.design, now, values: { firstName: clean(row.name).split(/\s+/)[0] || '', shopName: ctx.name, shopUrl: base, confirmUrl, email: address } });
+        const hubFooter = engine.mode().mode === 'engine';
+        const mail = renderEmail(template, { kind: 'double-opt-in', identity: ctx.identity, design: ctx.design, now, hubFooter, values: { firstName: clean(row.name).split(/\s+/)[0] || '', shopName: ctx.name, shopUrl: base, confirmUrl, email: address } });
         if (!mail.check.ok)
             return { sent: false, reason: 'quality', errors: mail.check.errors };
         const answer = await engine.send({ kind: 'double-opt-in', ref: `doi:${hmac(engine.secrets.deriveKey('doi-ref'), address)}`, step: sentTotal + 1, to: { email: address }, subject: mail.subject, html: mail.html, text: mail.text });

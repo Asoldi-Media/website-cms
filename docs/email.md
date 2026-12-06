@@ -13,7 +13,7 @@ mail provider key. The engine lives in `server/email/` and is created once per s
 | `server/email/jobs.js` | the tick's step executor, the `email.tick` scheduler job and the daily jobs |
 | `server/email/secrets.js` | the engine's own secret and `deriveKey(purpose)` |
 | `server/email/settings.js` | `cms/email/settings.json` and the settings spec's `email` section |
-| `server/email/routes.js` | `/api/cms/email/*` |
+| `server/email/routes.js` | the email routes |
 
 ## Mode
 
@@ -257,6 +257,7 @@ that is not absolute https, has no alt text or sits on a host outside the hub's 
 relative link, a button with contrast below 4.5, a missing unsubscribe link or sender block in a marketing mail, an
 incomplete sender identity (`sender_identity_missing`: legal name, an org number or a personal name, address and e-mail from the shop's seller block, then
 `identity` in the email settings), a subject outside 1 to 150 characters and a text part under 200 characters.
+When the mail is relayed, the hub adds that footer itself: the CMS HTML then drops its own reason line, unsubscribe line and (except for a test or a confirmation) sender block. The text-length floor uses the text from before those pieces are removed.
 
 | Route | Who | |
 |---|---|---|
@@ -264,6 +265,37 @@ incomplete sender identity (`sender_identity_missing`: legal name, an org number
 | `POST /api/cms/email/templates/reset/:key` | owner | put a system template back to the generator's output |
 | `POST /api/cms/email/test-send` | owner | `{ templateId \| automation, to? }`: a `[TEST]` mail (kind `test`); engine mode through the hub, otherwise into the local outbox; 422 when the mail fails the gate |
 | `PUT /api/cms/email-templates/:id` | staff | a system template that fails the gate is refused with 422 and the reasons; other templates are saved and the answer carries `check` as a hint |
+
+## Campaigns
+
+Campaigns stay off until the feature `email.campaigns` is switched on. While it is off, every campaign route answers 404 except cancel, which only stops a send that is already going. A send also needs the owner's `campaigns.enabled` switch (false answers `campaigns_disabled`) and the hub's allowance (`campaigns_not_allowed` while the hub does not allow campaigns). Staff get 403 on every campaign route. While the email engine is off, every route answers 404 and nothing is written.
+
+| Route | What it does |
+|---|---|
+| `GET /api/cms/email/campaigns` | the list, plus whether the hub allows a send |
+| `POST /api/cms/email/campaigns` | a new draft |
+| `GET /api/cms/email/campaigns/:id` | one campaign |
+| `PUT /api/cms/email/campaigns/:id` | edit a draft (`name`, `subject`, `preheader`, `html`, `listIds`) |
+| `DELETE /api/cms/email/campaigns/:id` | remove a draft or a cancelled campaign |
+| `POST /api/cms/email/campaigns/:id/preview` | the eligible count and at most five masked addresses |
+| `POST /api/cms/email/campaigns/:id/send` | send now, or at a time |
+| `POST /api/cms/email/campaigns/:id/copy` | a new draft from a sent, failed, cancelled or expired campaign |
+| `POST /api/cms/email/campaigns/:id/cancel` | stop a send; stays available when the feature is off |
+| `GET /api/cms/email/campaigns/:id/results` | the hub's results |
+
+The audience is the eligible contacts on the chosen lists, each address once, at most 2,000. The body cannot name recipients. A send is also refused while another campaign is sending or scheduled, or when this one is already sent, failed or cancelled (`not_draft`). An expired campaign can be scheduled again. A send still waiting more than a day after it started, after it was due, or after the hub's retry time, expires instead of going out late. A hub 429 still goes out at the time the hub gives.
+
+The campaigns panel lists each campaign and then walks through the mail, the audience, a test send,
+send now or a later time, and the results. Send now and schedule are offered only for a draft or an
+expired campaign. A sent or failed campaign stays as a record: the panel hides those send actions,
+and a send the server refuses with `not_draft` tells the owner to make a copy. Sent, failed,
+cancelled and expired campaigns can be copied into a new draft (`POST /email/campaigns/:id/copy`).
+
+Cancel stays on a campaign that is already sending. The panel offers cancel only if it was already
+open when campaigns were switched off; a fresh load with campaigns off shows only the banner.
+While campaigns stay off, nothing is sent and the campaign keeps its status. When they are switched
+on again, a send more than a day past its start, its due time or the hub's retry time expires instead
+of going out late. The owner can schedule an expired campaign again, or make a copy.
 
 ## Cart recovery
 

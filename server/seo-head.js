@@ -535,15 +535,132 @@ function insertAt(index) {
   return doctype ? doctype[0].length : 0;
 }
 
+const HEAD_REGION = new Set(['html', 'head', 'meta', 'link', 'title', 'style', 'script', 'base']);
+const VOID_REGION = new Set(['meta', 'link', 'base']);
+const RAW_REGION = new Set(['script', 'style', 'title']);
+
+function tagNameAt(html, i) {
+  const closing = html[i + 1] === '/';
+  let j = i + 1 + (closing ? 1 : 0);
+  if (j >= html.length || !/[A-Za-z]/.test(html[j])) return null;
+  const start = j;
+  while (j < html.length && /[A-Za-z0-9:-]/.test(html[j])) j += 1;
+  return { closing, name: html.slice(start, j).toLowerCase(), nameEnd: j };
+}
+
+/** End of a raw-text element (`script`, `style`, `title`), or -1 when it never closes. */
+function rawEnd(html, from, name) {
+  const needle = `</${name}`;
+  for (let i = from; i < html.length; i += 1) {
+    if (html.charCodeAt(i) !== 60) continue;
+    let matches = true;
+    for (let k = 0; k < needle.length; k += 1) {
+      const code = html.charCodeAt(i + k);
+      const folded = code >= 65 && code <= 90 ? code + 32 : code;
+      if (folded !== needle.charCodeAt(k)) {
+        matches = false;
+        break;
+      }
+    }
+    if (!matches) continue;
+    const after = html[i + needle.length];
+    if (after !== '>' && after !== '/' && !/\s/.test(after || '')) continue;
+    const gt = html.indexOf('>', i + needle.length);
+    if (gt < 0) return -1;
+    return gt + 1;
+  }
+  return -1;
+}
+
+function bodyStackOk(stack) {
+  if (stack.length === 0) return true;
+  if (stack.length === 1) return stack[0] === 'html' || stack[0] === 'head';
+  return stack.length === 2 && stack[0] === 'html' && stack[1] === 'head';
+}
+
 /**
- * Replace the managed head tags in `html` (a `<head>` element or a whole document) with `head`.
- * Null or a non-object `head` returns `html` unchanged. Bytes outside the removed tags stay as they were.
- * One `application/ld+json` script with `data-cms-seo` holds the JSON-LD object, or the array when there are several.
+ * First byte that is not part of the head region, or -1 when that cut is not certain.
+ * A real `<body` counts only after a `<head>` start tag, and only when the open elements are `html` and `head`.
+ * The byte after `</head>` counts when no `head` is still open and the document has no body.
+ * `<![CDATA[` runs through `]]>`. Comments, raw text and uppercase tags are skipped; anything else
+ * (no head, a tag that is not head content, a body nested in something else) is not certain.
  * @param {string} html
- * @param {object|null} head
+ * @returns {number}
  */
-export function applyHead(html, head) {
-  if (!head || typeof head !== 'object') return html;
+function headCut(html) {
+  const stack = [];
+  let headClose = -1;
+  let sawHead = false;
+  let i = 0;
+  while (i < html.length) {
+    if (html.charCodeAt(i) !== 60) {
+      i += 1;
+      continue;
+    }
+    if (html.startsWith('<!--', i)) {
+      const end = html.indexOf('-->', i + 4);
+      if (end < 0) return -1;
+      i = end + 3;
+      continue;
+    }
+    if (html.startsWith('<![CDATA[', i)) {
+      const end = html.indexOf(']]>', i + 9);
+      if (end < 0) return -1;
+      i = end + 3;
+      continue;
+    }
+    if (html.startsWith('<!', i) || html.startsWith('<?', i)) {
+      const end = html.indexOf('>', i + 2);
+      if (end < 0) return -1;
+      i = end + 1;
+      continue;
+    }
+    const tag = tagNameAt(html, i);
+    if (!tag) {
+      i += 1;
+      continue;
+    }
+    let j = tag.nameEnd;
+    let quote = '';
+    while (j < html.length) {
+      const ch = html[j];
+      if (quote) {
+        if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === '>') break;
+      j += 1;
+    }
+    if (j >= html.length || quote) return -1;
+    const tagEnd = j + 1;
+    if (tag.closing) {
+      const at = stack.lastIndexOf(tag.name);
+      if (at < 0) return -1;
+      stack.length = at;
+      if (tag.name === 'head' && !stack.includes('head') && bodyStackOk(stack)) headClose = tagEnd;
+      i = tagEnd;
+      continue;
+    }
+    if (tag.name === 'body') return sawHead && bodyStackOk(stack) ? i : -1;
+    if (!HEAD_REGION.has(tag.name)) return -1;
+    if (VOID_REGION.has(tag.name)) {
+      i = tagEnd;
+      continue;
+    }
+    stack.push(tag.name);
+    if (tag.name === 'head') sawHead = true;
+    if (RAW_REGION.has(tag.name)) {
+      const end = rawEnd(html, tagEnd, tag.name);
+      if (end < 0) return -1;
+      stack.pop();
+      i = end;
+      continue;
+    }
+    i = tagEnd;
+  }
+  return headClose;
+}
+
+function rewriteHead(html, head) {
   const index = compileHtml(html);
   const headEl = index.find((el) => el.tag === 'head');
   const bodyEl = index.find((el) => el.tag === 'body');
@@ -563,4 +680,21 @@ export function applyHead(html, head) {
   }
   if (!placed) splicer.insertAt(at, tags);
   return splicer.apply();
+}
+
+/**
+ * Replace the managed head tags in `html` (a `<head>` element or a whole document) with `head`.
+ * Null or a non-object `head` returns `html` unchanged. Bytes outside the removed tags stay as they were.
+ * One `application/ld+json` script with `data-cms-seo` holds the JSON-LD object, or the array when there are several.
+ * The body is not parsed: only the bytes up to `<body` (or through `</head>` when there is no body) are indexed,
+ * and the rest is joined back unchanged. An uncertain cut parses the whole document.
+ * @param {string} html
+ * @param {object|null} head
+ */
+export function applyHead(html, head) {
+  if (!head || typeof head !== 'object') return html;
+  const text = String(html ?? '');
+  const cut = headCut(text);
+  if (cut < 0) return rewriteHead(text, head);
+  return rewriteHead(text.slice(0, cut), head) + text.slice(cut);
 }

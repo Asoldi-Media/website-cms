@@ -10,6 +10,60 @@ function lineTitle(line) {
   return name;
 }
 
+const BUILTIN_ACCENT = '#1e2a5a';
+
+function clip(value, max) {
+  const text = String(value ?? '').trim();
+  return text ? text.slice(0, max) : '';
+}
+
+/** #rgb or #rrggbb, lower-cased and expanded to 6 digits, or ''. */
+function accentColor(value) {
+  const text = String(value ?? '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(text)) return text.toLowerCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(text)) {
+    const h = text.slice(1).toLowerCase();
+    return `#${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}`;
+  }
+  return '';
+}
+
+/** https URL, or ''. http, data, javascript and relative addresses are dropped. */
+function httpsLogo(value) {
+  try {
+    const url = new URL(String(value ?? '').trim());
+    return url.protocol === 'https:' ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+/** A brand object with only the fields that passed, or null when none did. */
+export function sanitizeBrand(brand) {
+  if (!brand || typeof brand !== 'object' || Array.isArray(brand)) return null;
+  const out = {};
+  const accent = accentColor(brand.accent);
+  const logoUrl = httpsLogo(brand.logoUrl);
+  const logoText = clip(brand.logoText, 120);
+  const footerText = clip(brand.footerText, 300);
+  if (accent) out.accent = accent;
+  if (logoUrl) out.logoUrl = logoUrl;
+  if (logoText) out.logoText = logoText;
+  if (footerText) out.footerText = footerText;
+  return Object.keys(out).length ? out : null;
+}
+
+/**
+ * Email design tokens as a receipt brand, or null when nothing was set (the built-in accent alone counts as unset).
+ * @param {object} [design]
+ */
+export function brandFromDesign(design) {
+  const brand = sanitizeBrand(design);
+  if (!brand) return null;
+  if (Object.keys(brand).length === 1 && brand.accent === BUILTIN_ACCENT) return null;
+  return brand;
+}
+
 /** Legal seller details printed on documents. */
 export function sellerBlock(settings, siteName) {
   const s = settings.seller;
@@ -25,7 +79,7 @@ export function sellerBlock(settings, siteName) {
 }
 
 /** Structured document the hub turns into the receipt PDF and email. */
-export function orderDocument(order, { settings, siteName, origin, kind = 'order', refund = null, shipment = null, extra = {} }) {
+export function orderDocument(order, { settings, siteName, origin, kind = 'order', refund = null, shipment = null, extra = {}, brand = null }) {
   const base = {
     kind,
     number: order.number,
@@ -74,6 +128,8 @@ export function orderDocument(order, { settings, siteName, origin, kind = 'order
     base.amountPaidMinor = refund.amountMinor - (refund.giftcardMinor || 0);
   }
   if (kind === 'shipped' && shipment) base.shipment = shipment;
+  const cleanBrand = sanitizeBrand(brand);
+  if (cleanBrand) base.brand = cleanBrand;
   return base;
 }
 

@@ -159,7 +159,7 @@ test('admin: the list keeps its array shape with filters and X-Total-Count; the 
     assert.match(lines[1], /^a@example\.com;/);
     assert.match(lines[1], /"'=HYPERLINK\(""x""\)"/, 'a formula is neutralized');
     const comma = await (await fetch(`${base}/shop/admin/customers/export.csv`, { headers: admin })).text();
-    assert.equal(comma.replace(/^\uFEFF/, '').split('\r\n')[0].split(',').length, 10);
+    assert.equal(comma.replace(/^\uFEFF/, '').split('\r\n')[0].split(',').length, 14);
     const detail = await api(base, admin, 'GET', `/shop/admin/customers/${a.id}`);
     assert.equal(detail.data.orders.length, 2);
   });

@@ -177,7 +177,7 @@ test('seo passes through up to 64 KB; a larger or non-object seo is left out', (
 
 test('setup keeps rev, features and sections; a bad feature value or key is dropped', () => {
   const seed = exampleSeed();
-  seed.setup = { rev: -1, source: 'hub spec!', features: { legacy: { blog: 'yes', users: true }, tree: { 'shop.checkout': true, 'bad key': true, 'blog.posts': 'on' } }, sections: { 'shop.mode': 'display' } };
+  seed.setup = { rev: -1, source: 'hub spec!', features: { legacy: { blog: 'yes', users: true }, tree: { 'shop.checkout': true, 'bad key': true, 'blog.posts': 'on' }, 'forms.wizard': true }, sections: { 'shop.mode': 'display' } };
   assert.deepEqual(normalizeSiteSeed(seed).setup, { features: { legacy: { users: true }, tree: { 'shop.checkout': true, 'blog.posts': 'on' } }, sections: { 'shop.mode': 'display' } });
 });
 

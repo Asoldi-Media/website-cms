@@ -107,6 +107,7 @@ function normalizeOrderLine(raw) {
         booking: raw.booking && typeof raw.booking === 'object' ? { start: text(raw.booking.start, 40), end: text(raw.booking.end, 40), staffId: text(raw.booking.staffId, 60), staffName: text(raw.booking.staffName, 80), bookingId: text(raw.booking.bookingId, 60) } : null,
         giftcard: raw.giftcard && typeof raw.giftcard === 'object' ? { amount: Number(raw.giftcard.amount) || 0, recipientName: text(raw.giftcard.recipientName, 80), recipientEmail: text(raw.giftcard.recipientEmail, 160), message: text(raw.giftcard.message, 300), giftcardId: text(raw.giftcard.giftcardId, 60) } : null,
         recurring: raw.recurring && typeof raw.recurring === 'object' ? { interval: text(raw.recurring.interval, 10), intervalCount: minor(raw.recurring.intervalCount) || 1, trialDays: minor(raw.recurring.trialDays) } : null,
+        ...(raw.preorder === true ? { preorder: true } : {}),
     };
 }
 /** The email-attribution block, or null when the order has none. Short text, like the other fields. */

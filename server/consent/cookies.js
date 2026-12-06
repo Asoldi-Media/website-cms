@@ -32,6 +32,28 @@ export function parseCookieHeader(header = '') {
     return out;
 }
 
+/**
+ * The banner version a cookie must match. Only a positive integer below 1e6 counts; anything
+ * else is 1, the same rule as the browser banner.
+ */
+export function activeConsentVersion(version) {
+    return Number.isInteger(version) && version > 0 && version < 1e6 ? version : 1;
+}
+
+/**
+ * The version written in a consent cookie. A missing or non-numeric version is 0, the same rule as
+ * the consent runtime (`Number(v) || 0`).
+ */
+export function storedConsentVersion(value) {
+    const n = Number(value);
+    return n || 0;
+}
+
+/** True when the banner would activate this cookie: its version equals the site's current one. */
+export function consentVersionMatches(cookieVersion, siteVersion) {
+    return storedConsentVersion(cookieVersion) === activeConsentVersion(siteVersion);
+}
+
 /** What the visitor chose; nothing is granted when the cookie is missing or damaged. */
 export function readConsent(req) {
     const none = { v: CONSENT_VERSION, analytics: false, marketing: false, embeds: [], chosen: false };
@@ -45,7 +67,7 @@ export function readConsent(req) {
         const embeds = Array.isArray(data.embeds)
             ? [...new Set(data.embeds.map((h) => String(h).toLowerCase().slice(0, 100)).filter((h) => /^[a-z0-9.-]+$/.test(h)))].slice(0, MAX_EMBED_HOSTS)
             : [];
-        return { v: CONSENT_VERSION, analytics: data.analytics === true, marketing: data.marketing === true, embeds, chosen: true };
+        return { v: storedConsentVersion(data.v), analytics: data.analytics === true, marketing: data.marketing === true, embeds, chosen: true };
     }
     catch {
         return none;
@@ -117,3 +139,11 @@ export function saveConsent(res, req, change = {}) {
 
 /** Cookie names the site may write without a choice by the visitor (the shop and the choice itself). */
 export const NECESSARY_COOKIES = Object.freeze([CONSENT_COOKIE, 'asoldi_cart', 'asoldi_cart_count', 'asoldi_account', 'cms_order_ref']);
+
+/** Expire a first-party cookie the visitor no longer allows. Only names that match the cookie name rule. */
+export function clearVisitorCookie(res, name, { path = '/', sameSite = 'Lax', httpOnly = true } = {}) {
+    if (!NAME_RE.test(String(name || '')))
+        return false;
+    res.append('Set-Cookie', [`${name}=`, `Path=${path}`, 'Max-Age=0', `SameSite=${sameSite}`, ...(httpOnly ? ['HttpOnly'] : [])].join('; '));
+    return true;
+}

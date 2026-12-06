@@ -67,6 +67,14 @@ export const EVENTS_PERSONAL_DATA_STORE = Object.freeze({
     erase: () => ({ action: 'redact', method: 'eraseEmail', withinDays: EVENT_KEEP_DAYS }),
 });
 
+const busPlugins = [];
+
+/** Work that needs each new bus. The module calls this at load; createEventBus runs it. */
+export function onEventBus(plugin) {
+    if (typeof plugin === 'function')
+        busPlugins.push(plugin);
+}
+
 let sequence = 0;
 function newEventId(now) {
     sequence = (sequence + 1) % 46656;
@@ -414,7 +422,7 @@ export function createEventBus({ dataPath, clock = () => Date.now(), log = conso
         }
     }
 
-    return {
+    const api = {
         emit,
         subscribe,
         dispatch,
@@ -427,4 +435,13 @@ export function createEventBus({ dataPath, clock = () => Date.now(), log = conso
         /** Whether a durable subscriber is registered in this process (the dispatch job runs only then). */
         hasDurable: () => [...subscribers.values()].some((s) => s.durable),
     };
+    for (const plugin of busPlugins) {
+        try {
+            plugin(api, { dataPath, clock, log });
+        }
+        catch (error) {
+            log.warn?.(`[cms] An event subscriber could not be registered: ${error?.message || error}`);
+        }
+    }
+    return api;
 }

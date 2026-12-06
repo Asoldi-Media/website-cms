@@ -2,7 +2,7 @@
 
 Client CMS for Asoldi client sites: **users**, **typed ecommerce** (menu / tiers / normal), and hub-driven feature flags (users, ecommerce, blog, social sync, analytics). Install in any client project; mount at `/api/cms`, show UI at `/admin`.
 
-Package version: **2.3.1**. Changes: [CHANGELOG.md](CHANGELOG.md).
+Package version: **2.4.0**. Changes: [CHANGELOG.md](CHANGELOG.md).
 
 Source is plain JavaScript in `server/` and `client/`. Install lines stay `import createCmsRoutes from '@damianhch/client-cms'` and `import { ClientCMS } from '@damianhch/client-cms/ClientCMS'`.
 
@@ -218,9 +218,42 @@ If a client’s domain changes, update the **Domain** in the hub for that site. 
 
 ---
 
-## See also
+## Docs
 
-- **CONTEXT.md** – Overview for developers / Cursor so a new environment understands the setup.
-- **docs/ai/layout.md** – Where the JavaScript lives and which files Website Creator imports.
-- **docs/ai/typescript-revert.md** – Why this package stays plain JavaScript.
-- **docs/** – Strategy and implementation notes (single per client + hub, where data lives, etc.).
+- [docs/CLIENT-CMS-IMPLEMENTATION.md](docs/CLIENT-CMS-IMPLEMENTATION.md)
+- [docs/SETUP-HUB-AND-CLIENTS.md](docs/SETUP-HUB-AND-CLIENTS.md)
+- [docs/UNIVERSAL-CMS-STRATEGY.md](docs/UNIVERSAL-CMS-STRATEGY.md)
+- [docs/admin-shell.md](docs/admin-shell.md)
+- [docs/admin-testing.md](docs/admin-testing.md)
+- [docs/ai/layout.md](docs/ai/layout.md)
+- [docs/ai/typescript-revert.md](docs/ai/typescript-revert.md)
+- [docs/analytics-seo.md](docs/analytics-seo.md)
+- [docs/blog-auto.md](docs/blog-auto.md)
+- [docs/cms-contract.md](docs/cms-contract.md)
+- [docs/consent.md](docs/consent.md)
+- [docs/design-system.md](docs/design-system.md)
+- [docs/email-automations.md](docs/email-automations.md)
+- [docs/email-gdpr.md](docs/email-gdpr.md)
+- [docs/email.md](docs/email.md)
+- [docs/feature-entitlements.md](docs/feature-entitlements.md)
+- [docs/local-blog.md](docs/local-blog.md)
+- [docs/media-metadata.md](docs/media-metadata.md)
+- [docs/meta-capi.md](docs/meta-capi.md)
+- [docs/orders.md](docs/orders.md)
+- [docs/performance.md](docs/performance.md)
+- [docs/personal-data.md](docs/personal-data.md)
+- [docs/platform.md](docs/platform.md)
+- [docs/products.md](docs/products.md)
+- [docs/regulated.md](docs/regulated.md)
+- [docs/release-trains.md](docs/release-trains.md)
+- [docs/rendering.md](docs/rendering.md)
+- [docs/reviews.md](docs/reviews.md)
+- [docs/rollback.md](docs/rollback.md)
+- [docs/security.md](docs/security.md)
+- [docs/seo-keywords.md](docs/seo-keywords.md)
+- [docs/seo-strategy.md](docs/seo-strategy.md)
+- [docs/seo.md](docs/seo.md)
+- [docs/site-routes.md](docs/site-routes.md)
+- [docs/storefront.md](docs/storefront.md)
+
+[CONTEXT.md](CONTEXT.md) is the short overview for a new checkout. Changes are in [CHANGELOG.md](CHANGELOG.md).

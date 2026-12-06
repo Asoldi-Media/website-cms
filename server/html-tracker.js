@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { injectAnalyticsTracker } from './analytics-tracker.js';
 import { isPublicAnalyticsEnabled } from './analytics-flag.js';
-import { injectSiteRuntimes } from './site-hydrator.js';
+import { injectSiteRuntimes, wizardContactFrom } from './site-hydrator.js';
 import { loadSiteSeed } from './site-seed.js';
 import { contentKindFromPath, templateRouteForKind } from './content-pages.js';
 import { fallbackHtmlForKind } from './cms-templates.js';
@@ -40,13 +40,25 @@ export function isSiteEditorRequest(req) {
     const flag = req?.query?.['asoldi-edit'];
     return flag === '1' || flag === 'true';
 }
-/** HTML with the public CMS scripts inserted. */
-export function preparePublicHtml(html, { editor = false, analytics = false, siteHost = '', cookiesUrl = '' } = {}) {
+function wizardEnabled(cms) {
+    try {
+        if (!cms?.featureStore?.isEffective)
+            return false;
+        return cms.featureStore.isEffective(cms.hubConfig?.current?.() || {}, 'forms.wizard') === true;
+    }
+    catch {
+        return false;
+    }
+}
+/** HTML with the public CMS scripts inserted. The wizard script is added only where a slot exists and the feature is on. */
+export function preparePublicHtml(html, { editor = false, analytics = false, siteHost = '', cookiesUrl = '', wizard = false, seed = null } = {}) {
     return injectSiteRuntimes(html, {
         editor,
         analytics,
         siteHost,
         cookiesUrl,
+        wizard,
+        wizardContact: wizard ? wizardContactFrom(seed) : null,
         injectAnalytics: injectAnalyticsTracker,
     });
 }
@@ -86,7 +98,7 @@ function v2TrackerFor(app, publicPath, cms) {
         publicPath,
         getCms: () => cms || cmsFromApp(app),
         resolvePublicHtml,
-        preparePublicHtml,
+        preparePublicHtml: (html, opts) => preparePublicHtml(html, { ...opts, wizard: wizardEnabled(cms || cmsFromApp(app)) }),
         isSiteEditorRequest,
     });
 }
@@ -133,7 +145,9 @@ export function mountPublicHtmlTracker(app, publicPath, { siteSeed, siteSeedPath
                 editor,
                 analytics: !editor && isPublicAnalyticsEnabled(),
                 siteHost: req.hostname || '',
-                cookiesUrl: cookiesPageRoute(seed()),
+                cookiesUrl: cookiesPageRoute(current),
+                wizard: wizardEnabled(cms || cmsFromApp(app)),
+                seed: current,
             });
             res.setHeader('Content-Type', 'text/html; charset=utf-8');
             res.send(html);

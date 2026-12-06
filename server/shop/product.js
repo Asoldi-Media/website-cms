@@ -215,11 +215,12 @@ export function variantStockQty(product, variant) {
   return variant.stockQty;
 }
 
-/** Can this product be put in the cart at all (ignores live holds)? */
-export function isBuyable(product) {
+/** Can this product be put in the cart at all (ignores live holds)? `allowPreorder` false treats preorder like coming soon. */
+export function isBuyable(product, { allowPreorder = true } = {}) {
   if (!product) return false;
   if (product.status && product.status !== 'active') return false;
   if (product.availability === 'coming_soon') return false;
+  if (product.availability === 'preorder' && allowPreorder === false) return false;
   if (product.contactInsteadOfPrice || product.soldOut) return false;
   if (product.kind === 'giftcard') return product.giftcard.amounts.length > 0 || product.giftcard.allowCustom;
   const variants = productVariants(product);

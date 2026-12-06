@@ -66,7 +66,7 @@ test('feature routes: every key is a registry key (no aliases) or a route class'
   }
   // What must keep working whatever is switched off.
   for (const route of ['GET /config', 'GET /features', 'PUT /features', 'POST /admin/login', 'GET /angreskjema', 'POST /angreskjema']) assert.equal(ROUTE_FEATURES[route], 'core', route);
-  for (const route of ['POST /checkout/notify', 'GET /checkout/return', 'POST /orders/:id/refund', 'GET /orders/:id', 'GET /downloads/:token', 'GET /shop/admin/reports/vat']) assert.equal(ROUTE_FEATURES[route], 'retained', route);
+  for (const route of ['POST /checkout/notify', 'GET /checkout/return', 'POST /orders/:id/refund', 'GET /orders/:id', 'GET /downloads/:token', 'GET /shop/admin/reports/vat', 'GET /email/waitlist/unsubscribe', 'POST /email/waitlist/unsubscribe']) assert.equal(ROUTE_FEATURES[route], 'retained', route);
 });
 
 test('feature routes: requests resolve to their row (static paths before parameters, HEAD as GET, mounts by prefix)', () => {

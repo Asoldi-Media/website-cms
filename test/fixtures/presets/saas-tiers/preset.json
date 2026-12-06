@@ -156,7 +156,8 @@
       "reviews",
       "marketing",
       "site",
-      "analytics"
+      "analytics",
+      "requests"
     ]
   },
   "id": "saas-tiers",

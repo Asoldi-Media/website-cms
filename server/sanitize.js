@@ -12,7 +12,25 @@ import sanitizeHtml from 'sanitize-html';
 /** Schemes a link or image may use. Relative URLs are allowed; protocol-relative and `data:` are not. */
 export const SAFE_SCHEMES = Object.freeze(['http', 'https', 'mailto', 'tel']);
 
-const NON_TEXT_TAGS = ['script', 'style', 'textarea', 'option', 'noscript', 'svg', 'math', 'template', 'iframe', 'object', 'embed', 'title'];
+export const NON_TEXT_TAGS = ['script', 'style', 'textarea', 'option', 'noscript', 'svg', 'math', 'template', 'iframe', 'object', 'embed', 'title'];
+
+/** `rel` tokens an anchor may keep. Anything else is dropped, never rewritten into a token. */
+export const ANCHOR_REL_TOKENS = Object.freeze(['noopener', 'noreferrer', 'nofollow', 'sponsored', 'ugc']);
+
+/**
+ * The safe `rel` tokens in `value`, in a stable order, or ''.
+ * A token that is not on the list is ignored.
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function anchorRel(value) {
+  const allow = new Set(ANCHOR_REL_TOKENS);
+  const tokens = [];
+  for (const part of String(value ?? '').toLowerCase().split(/\s+/)) {
+    if (allow.has(part) && !tokens.includes(part)) tokens.push(part);
+  }
+  return tokens.join(' ');
+}
 
 /** Block and inline markup of a post body or product description (decision: allow-list, h2 to h4 only). */
 export const RICH_PROFILE = Object.freeze({
@@ -31,6 +49,19 @@ export const INLINE_PROFILE = Object.freeze({
 
 /** No markup at all. */
 export const TEXT_PROFILE = Object.freeze({ tags: Object.freeze([]), attributes: Object.freeze({}), rename: Object.freeze({}) });
+
+/**
+ * Pulled posts only. The same tags as rich text, so a client edit keeps `br`, `h4`, tables and `b`/`i`,
+ * plus `rel` on links. Ordinary posts stay on `RICH_PROFILE`, which does not keep `rel`.
+ */
+export const PULL_PROFILE = Object.freeze({
+  tags: RICH_PROFILE.tags,
+  attributes: Object.freeze({
+    a: Object.freeze(['href', 'rel']),
+    img: RICH_PROFILE.attributes.img,
+  }),
+  rename: RICH_PROFILE.rename,
+});
 
 /** Control characters and the whitespace browsers ignore inside a URL scheme. */
 // eslint-disable-next-line no-control-regex
@@ -107,12 +138,30 @@ export function createSanitizer(profile) {
     // An image with no usable source is dropped, not left empty.
     exclusiveFilter: (frame) => frame.tag === 'img' && !frame.attribs.src,
   };
+  const keepRel = (profile.attributes.a || []).includes('rel');
   return (value) => {
     const text = String(value ?? '');
     if (!text) return '';
     const cleaned = quoteSafeText(sanitizeHtml(text, options));
-    return tags.includes('a') || tags.includes('img') ? recheckUrls(cleaned) : cleaned;
+    const checked = tags.includes('a') || tags.includes('img') ? recheckUrls(cleaned) : cleaned;
+    return keepRel ? filterAnchorRel(checked) : checked;
   };
+}
+
+/**
+ * Keep only safe `rel` tokens on anchors. A tag with no `rel` is returned unchanged, so a page that
+ * never set one stays byte for byte the same.
+ * @param {string} html
+ */
+function filterAnchorRel(html) {
+  return String(html).replace(/<a\b[^>]*>/gi, (tag) => {
+    const match = /\srel\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+    if (!match) return tag;
+    const rel = anchorRel(match[1] ?? match[2] ?? '');
+    const without = tag.replace(/\srel\s*=\s*(?:"[^"]*"|'[^']*')/i, '');
+    if (!rel) return without;
+    return without.replace(/<a\b/i, `<a rel="${rel}"`);
+  });
 }
 
 /** Quotes in text become entities, so the result also cannot break out of an attribute it is pasted into. */
@@ -133,6 +182,7 @@ function recheckUrls(html) {
 
 export const sanitizeRich = createSanitizer(RICH_PROFILE);
 export const sanitizeInline = createSanitizer(INLINE_PROFILE);
+export const sanitizePulled = createSanitizer(PULL_PROFILE);
 
 /** Text with every tag dropped and the result escaped for use as text or in an attribute. */
 export function sanitizeText(value) {
@@ -190,6 +240,18 @@ export function richText(value, sanitizer = sanitizeRich) {
 }
 
 /**
+ * Heading text for a page. Stored headings are already escaped (`sanitizeText`), so a second escape would show
+ * `&amp;amp;`. Raw `<` still gets escaped, so a heading that skipped storage cannot become a tag.
+ * @param {unknown} value
+ * @returns {string}
+ */
+function headingText(value) {
+  const raw = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (!raw || !/[<>]/.test(raw)) return raw;
+  return esc(raw);
+}
+
+/**
  * Post body blocks as safe markup. Text and html blocks go through the sanitizer, image blocks keep only an http(s) or
  * relative `url` and an escaped `alt`; any other block type is dropped.
  * @param {unknown} blocks
@@ -202,6 +264,12 @@ export function renderBlocks(blocks, sanitizer = sanitizeRich) {
     if (block.type === 'image') {
       const url = safeUrl(block.url, { schemes: ['http', 'https'] });
       if (url) out.push(`<figure><img src="${esc(url)}" alt="${esc(String(block.alt ?? '').replace(/\s+/g, ' ').trim())}"></figure>`);
+      continue;
+    }
+    if (block.type === 'heading') {
+      const level = Number(block.level) === 3 ? 3 : 2;
+      const text = headingText(block.text);
+      if (text) out.push(`<h${level}>${text}</h${level}>`);
       continue;
     }
     const html = sanitizer(String(block.html ?? block.text ?? ''));

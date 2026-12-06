@@ -158,6 +158,26 @@ test('template agnostic: the seed class names are never read, and the same token
   assert.equal(a, generateSystemTemplate('welcome', { design: withClasses, language: 'nb', siteName: 'x' }).html, 'deterministic');
 });
 
+test('footer markers wrap the tail, the sender and the links, and the year stays outside the links', () => {
+  const design = designFor(FIXTURES[0]);
+  for (const language of ['nb', 'en']) {
+    for (const template of generateSystemTemplates({ design, language, siteName: 'x' })) {
+      const html = template.html;
+      for (const name of ['cms:footer-tail', 'cms:footer-sender', 'cms:footer-links']) {
+        assert.ok(html.includes(`<!--${name}-->`) && html.includes(`<!--/${name}-->`), `${language}/${template.key} ${name}`);
+      }
+      const linksAt = html.indexOf('<!--cms:footer-links-->');
+      const linksEnd = html.indexOf('<!--/cms:footer-links-->');
+      assert.equal(html.slice(linksAt, linksEnd).includes('{{year}}'), false, `${language}/${template.key}`);
+      assert.ok(html.slice(linksEnd, linksEnd + 40).includes('{{year}}'), `${language}/${template.key}`);
+      const visible = html.replace(/<!--\/?cms:footer-(?:tail|sender|links)-->/g, '');
+      assert.ok(visible.includes(language === 'nb' ? 'Du får denne e-posten' : 'You receive this email'));
+      assert.ok(visible.includes(language === 'nb' ? 'Avsender:' : 'Sender:'));
+      assert.ok(visible.includes('{{preferencesUrl}}'));
+    }
+  }
+});
+
 test('snapshots: the generator output per fixture is pinned (UPDATE_EMAIL_SNAPSHOTS=1 rewrites them)', () => {
   const update = process.env.UPDATE_EMAIL_SNAPSHOTS === '1';
   const manifest = {};

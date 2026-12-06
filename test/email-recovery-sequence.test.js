@@ -67,9 +67,11 @@ test('(a) (j) steps at 60 minutes and 14 days: two sends, then done, then exhaus
     assert.equal(sends(email)[0].ref, rows(dataPath)[0].id);
     for (const send of sends(email)) {
       assert.equal(send.kind, 'cart-recovery');
-      assert.match(send.html, /\{\{\s*unsubscribeUrl\s*\}\}/);
-      assert.match(send.html, /Nordlys Handel AS/);
-      assert.match(send.html, /123 456 780/);
+      assert.doesNotMatch(send.html, /\{\{\s*unsubscribeUrl\s*\}\}/);
+      assert.doesNotMatch(send.html, /\{\{\s*preferencesUrl\s*\}\}/);
+      assert.doesNotMatch(send.html, /Nordlys Handel AS/);
+      assert.match(send.html, /Lue/);
+      assert.match(send.html, /© \d{4}/);
     }
     assert.equal(rows(dataPath)[0].status, 'done');
     await tickAt(cms, T + 14 * DAY + 2 * MIN);
@@ -78,6 +80,23 @@ test('(a) (j) steps at 60 minutes and 14 days: two sends, then done, then exhaus
     await tickAt(cms, sentAt + 7 * DAY);
     assert.equal(rows(dataPath)[0].status, 'exhausted');
   });
+});
+
+test('a local recovery mail keeps the CMS footer', async () => {
+  await withEmailSite(async ({ base, admin, cms, dataPath }) => {
+    const product = await prepare(base, admin, { steps: [{ delayMinutes: 60 }] });
+    await capture(base, product, 'lokal@example.com');
+    const last = Date.parse(rows(dataPath)[0].lastActivityAt);
+    const T = last + 61 * MIN;
+    await tickAt(cms, T);
+    await tickAt(cms, T + 61 * MIN);
+    const row = cms.emailEngine.outbox.list(5).find((item) => item.kind === 'cart-recovery');
+    assert.ok(row);
+    const html = readFileSync(path.join(cms.emailEngine.outbox.dir, `${row.messageId.replace(/^local_/, '')}.html`), 'utf8');
+    assert.match(html, /\{\{\s*unsubscribeUrl\s*\}\}/);
+    assert.match(html, /Nordlys Handel AS/);
+    assert.match(html, /123 456 780/);
+  }, { mode: 'local' });
 });
 
 test('(b) paying between the steps sends no step 1 and closes the intent (recovered: the same address after a send)', async () => {

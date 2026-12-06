@@ -71,3 +71,7 @@ GET /api/cms/catalog?q=boxer&sort=price-asc&page=1&limit=12
 `GET /api/cms/products/:handleOrId` returns the public product plus `buyable` and `rating` (`{ average, count }` from approved reviews, or `null`). The value may be the handle, the id, or an old handle. A draft or an unknown product is `404`.
 
 Saving changes to a product in the admin (`PUT /api/cms/products/:id`) emits `product.updated` with `{ productId, handle, status, changed }`, where `changed` lists the fields whose value changed. Creating a product does not.
+
+## Collections
+
+`GET /api/cms/collections` returns `{ collections }` with `id`, `handle`, `title`, `kind` and `sortOrder` for each collection. `GET /api/cms/collections/:handle` returns those fields plus `products`, the public products in the collection. A missing handle is 404. Writing is signed in: `POST /api/cms/collections`, `PUT /api/cms/collections/:id`, `DELETE /api/cms/collections/:id`. `GET /api/cms/collections/admin/list` returns the full rows, including product ids and rules.

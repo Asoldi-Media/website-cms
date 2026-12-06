@@ -18,6 +18,7 @@ import {
   safeLocalPath,
   safeUrl,
   sanitizeInline,
+  sanitizePulled,
   sanitizeRich,
   sanitizeText,
 } from '../server/sanitize.js';
@@ -162,6 +163,16 @@ test('renderBlocks keeps text, html and image blocks and drops the rest', () => 
   ]);
   assert.equal(out, '<p>one</p>\n<figure><img src="/media/a.jpg" alt="A &quot;quoted&quot; &lt;b&gt;"></figure>\n<h2>big</h2>');
   assert.equal(renderBlocks(undefined), '');
+  assert.equal(renderBlocks([{ type: 'heading', level: 2, text: 'Tegn <x>' }, { type: 'heading', level: 3, text: 'Mer' }]), '<h2>Tegn &lt;x&gt;</h2>\n<h3>Mer</h3>');
+});
+
+test('a pulled post keeps the rich markup a client edit keeps, plus rel on a link', () => {
+  const edited = '<p>Linje en<br>Linje to</p><h4>Underoverskrift</h4><table><tbody><tr><td>Pris</td><td>500</td></tr></tbody></table><p><b>Viktig</b> <i>info</i></p>';
+  assert.equal(sanitizePulled(edited), sanitizeRich(edited));
+  const linked = '<p><a href="https://partner.example/x" rel="nofollow opener">x</a></p>';
+  assert.match(sanitizePulled(linked), /rel="nofollow"/);
+  assert.equal(sanitizePulled(linked).includes('opener'), false);
+  assert.equal(sanitizeRich(linked).includes('rel='), false);
 });
 
 test('htmlToText gives plain text', () => {

@@ -194,10 +194,13 @@ test('legacy image and category writes keep the mirror, and a deleted category l
     const moved = store.updateProduct(cleared.product.id, { categoryId: b.id });
     assert.equal(moved.product.categoryId, b.id);
     assert.deepEqual(moved.product.categoryIds, [b.id]);
-    store.deleteCategory(b.id);
+    const blocked = store.deleteCategory(b.id);
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.status, 409);
+    assert.equal(store.deleteCategory(b.id, { moveTo: a.id }).ok, true);
     const after = store.getProductById(created.product.id);
-    assert.deepEqual(after.categoryIds, []);
-    assert.equal(after.categoryId, '');
+    assert.deepEqual(after.categoryIds, [a.id]);
+    assert.equal(after.categoryId, a.id);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

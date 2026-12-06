@@ -7,6 +7,9 @@ import express from 'express';
 import { TEST_ADMIN_PASSWORD } from './_admin.js';
 import createCmsRoutes from '../server/routes.js';
 
+// This test counts the sample posts, which a site only gets when asked for.
+process.env.CMS_SEED_TEST_POSTS = '1';
+
 async function withServer(fn) {
   const root = mkdtempSync(path.join(tmpdir(), 'asoldi-ranks-http-'));
   const app = express();

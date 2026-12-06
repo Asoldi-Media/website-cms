@@ -27,6 +27,8 @@ function inEntryGraph(id, getModuleInfo, seen) {
  */
 export function manualChunks(id, { getModuleInfo }) {
   const file = id.replace(/\\/g, '/');
+  // TipTap and the mini editor load together, only when a rich-text field opens; the editor's icons go with it so they stay out of the first load.
+  if (/\/node_modules\/@tiptap\//.test(file) || /\/node_modules\/prosemirror-/.test(file) || /\/node_modules\/(orderedmap|rope-sequence|w3c-keyname|crelt|linkifyjs)\//.test(file) || file.includes('/client/ui/richtext/') || /\/node_modules\/lucide-react\/dist\/esm\/icons\/(bold|corner-down-left|heading-2|heading-3|heading-4|italic|link|list|list-ordered|quote)\.js$/.test(file)) return 'richtext';
   if (/\/node_modules\/grapesjs/.test(file) || file.includes('/client/panels/marketing/email-editor/')) return 'email-editor';
   const group = file.match(/\/client\/panels\/([^/]+)\//)?.[1];
   if (group) return `panel-${group}`;

@@ -7,9 +7,12 @@ import multer from 'multer';
 import { createStore } from './store.js';
 import { runLocalBlogOnce } from './local-blog-job.js';
 import { SIX_HOURS_MS, localBlogEnabled } from './local-blog.js';
+import { blogQueueEnabled, createBlogQueuePull, knownRoutesFor, mountBlogQueueAdmin } from './blog-queue-pull.js';
 import { seedTestBlogPosts } from './test-posts.js';
 import { resolveCmsDataPath } from './data-path.js';
 import { DEFAULT_FEATURES, findPublicProduct, isPublicProduct, normalizeFeatures, publicCategory, publicProduct, queryCatalog, resolveCatalogType, slugifyHandle, validateProductInput, } from './catalog.js';
+import { listAdminProducts } from './admin-products-list.js';
+import { evaluateCollection, findCollection, publicCollection } from './collections.js';
 import { filterOrders, isReadOnlyOrder, rangeFromPreset, unifiedOrders } from './orders.js';
 import { salesReport } from './shop/reports.js';
 import { createDashboard, lowStockCount } from './dashboard.js';
@@ -17,12 +20,18 @@ import { createGeneralSettings } from './settings-store.js';
 import { createShopMode, modeSells } from './shop-mode.js';
 import { legacyFeaturesOf, specFromSeed } from './setup-source.js';
 import { publicLead } from './leads.js';
-import { isPostPublic, publicPost } from './blog.js';
+import { isPostPublic, publicPost, slugify } from './blog.js';
+import { approve, reject, submitForApproval } from './posts/approval.js';
+import { previewLifetimeHours, signPreviewToken, verifyPreviewToken } from './posts/preview.js';
 import { canDeleteUsers, normalizeRank, normalizeUserLang, requireOwner } from './ranks.js';
 import { publicAnalyticsSnippet, verifyAnalyticsDns } from './analytics.js';
 import { createAnalyticsEventStore, createVisitorKeys } from './analytics-events.js';
 import { embedRuntimeScript } from './consent/embeds.js';
-import { saveConsent } from './consent/cookies.js';
+import { CONSENT_COOKIE, CONSENT_MAX_AGE_SEC, readConsent, saveConsent, setVisitorCookie } from './consent/cookies.js';
+import { consentRuntimeScript } from './integrations/consent-runtime.js';
+import { configureMetaCapi, listCapiDeliveries, sendMetaTestEvent, syncMetaCapi } from './integrations/meta-capi.js';
+import { createIntegrationSettings, integrationView, setIntegrationsProvider } from './integrations/scripts.js';
+import { clearTouch, rememberTouch } from './attribution.js';
 import { analyticsTrackerScript, rangeFromPreset as analyticsRangeFromPreset, summarizeTrafficEvents } from './analytics-tracker.js';
 import { summarizeCta, summarizeEcommerceFunnel, summarizeShopifyCommerce, normalizeAnalyticsPath } from './analytics-insights.js';
 import { setPublicAnalyticsEnabled } from './analytics-flag.js';
@@ -31,6 +40,10 @@ import { createShop } from './shop/index.js';
 import { createRateLimiter, clientIp as requestClientIp, mountStorefront } from './shop/storefront.js';
 import { createOps } from './shop/ops.js';
 import { mountAccount } from './shop/account.js';
+import { productRating, registerReviewRoutes } from './reviews.js';
+import { createWaitlistStore, registerWaitlistRoute } from './waitlist.js';
+import { createGoogleFeedRoute } from './seo-feed.js';
+import { createBackInStock } from './email/back-in-stock.js';
 import { mountShopAdmin, mountPayments } from './shop/admin-routes.js';
 import { formatMoney, minorFactor } from './shop/money.js';
 import { createSsoVerifier, ssoLandingHtml, SSO_SESSION_MS } from './sso.js';
@@ -47,6 +60,7 @@ import { commerceRoutes, commerceRuntimeScript } from './commerce-runtime.js';
 import { aliasRedirect, resolveRoutes } from './routes-map.js';
 import { extractSlotMapFromHtml } from './slot-map.js';
 import { contentCoverage, resolvePublicHtml } from './html-tracker.js';
+import { exactFileAt } from './html-tracker-v2.js';
 import { cmsCapabilities } from './capabilities.js';
 import { healthShopMode, mountHealth } from './health.js';
 import { inferHubSource } from './hub-source.js';
@@ -58,6 +72,7 @@ import { publicConfig, readPackageBuild } from './public-config.js';
 import { MIGRATIONS, migrationsSummary, pruneBackupsUnderLock, runBootMigrations } from './migrations.js';
 import { applyFieldMap, consentFlagsToExtra, errorMessageFor, formsRuntimeScript, looksLikeBot, publicSubmission, safeReturnPath, successMessageFor, wantsJson, } from './forms.js';
 import { createHubConfig } from './hub-config.js';
+import { createPartnerLinks, guardNetworkLinks, PARTNER_LINKS_EVERY_MS } from './partner-links.js';
 import { createEventBus } from './events.js';
 import { createScheduler } from './scheduler.js';
 import { featureRegistry, shopModeCap } from './features.js';
@@ -66,6 +81,10 @@ import { createFeatureBlocks, createFeatureGuard, enforcementMode } from './feat
 import { changedShopSections, createSeedSetupSource, createSettingsSpec, createSiteSettings, registerBuiltInSections, stampOwnerShopEdits } from './settings-spec.js';
 import { registerEmailSection } from './email/settings.js';
 import { BUILT_IN_CONTENT_TYPES, createContentTypesStore } from './content-types-store.js';
+import { definitionFor } from './content-types/definitions.js';
+import { checkContentEvidence } from './content-types/evidence.js';
+import { createEntriesStore } from './content-types/entries.js';
+import { publicValues } from './field-types.js';
 import { registerPrivacySection } from './privacy/settings.js';
 import { createEmailEngine } from './email/index.js';
 import { createEmailState } from './email/email-state.js';
@@ -78,10 +97,21 @@ import { createAttribution } from './email/attribution.js';
 import { createEmailHooks } from './email/hooks.js';
 import { createPrivacyRegistry } from './privacy/registry.js';
 import { registerBuiltInStores } from './privacy/stores.js';
+import { mountExportRoutes } from './export.js';
 import { mountPrivacyRoutes } from './privacy/routes.js';
+import { createLegalPages } from './legal/service.js';
+import { createClauseSource } from './legal/clauses.js';
+import { mountLegalRoutes } from './legal/routes.js';
+import { KIND_ROUTE_KEYS } from './legal/inputs.js';
+import { buildPath as buildRoutePath, defaultRoutes } from './routes-map.js';
 import { mountCustomerPrivacyRoutes } from './privacy/customers-admin.js';
 import { createPiiHasher } from './privacy/ip-hash.js';
 import { emitStockChanges } from './shop/stock.js';
+import { createChangeRequests, mountChangeRequestRoutes } from './change-requests.js';
+import { createWizards, mountWizardRoutes } from './wizards.js';
+import { createComplianceStore, createRegulated, isConfirmingOwner, registerComplianceRoutes } from './regulated.js';
+import { createGoogleReviews, registerGoogleReviewsRoute } from './reviews-google.js';
+import { normalizeProduct } from './catalog.js';
 export { resolveCmsDataPath } from './data-path.js';
 export { loadSiteSeed, normalizeSiteSeed } from './site-seed.js';
 export { getAdminDistDir, mountCmsAdmin } from './admin-static.js';
@@ -139,6 +169,45 @@ function applyDevFlags(features) {
     setPublicAnalyticsEnabled(next.analytics === true);
     return next;
 }
+const MEDIA_SOURCES = new Set(['upload', 'client', 'stock', 'generated']);
+
+/** true, false, or undefined. A client-supplied object is ignored. */
+function mediaRightsFlag(value) {
+    if (value === true || value === 'true' || value === '1' || value === 'on')
+        return true;
+    if (value === false || value === 'false' || value === '0' || value === 'off')
+        return false;
+    return undefined;
+}
+
+/** Fields stored on upload. Rights are recorded only when the tick is actually set. */
+function mediaUploadFields(body, actor) {
+    const b = body || {};
+    const who = actor?.username || actor?.role || '';
+    const fields = { uploadedBy: who, alt: b.alt || '', credit: b.credit || '', caption: b.caption || '' };
+    if (MEDIA_SOURCES.has(b.source))
+        fields.source = b.source;
+    if (mediaRightsFlag(b.rightsConfirmed) === true)
+        fields.rightsConfirmed = { by: who, at: new Date().toISOString() };
+    return fields;
+}
+
+/** PATCH body. Width, height, and a raw rights object are not copied. */
+function mediaPatchFields(body) {
+    const b = body || {};
+    const patch = { alt: b.alt, rename: b.rename };
+    if (b.credit !== undefined)
+        patch.credit = b.credit;
+    if (b.caption !== undefined)
+        patch.caption = b.caption;
+    if (MEDIA_SOURCES.has(b.source))
+        patch.source = b.source;
+    const rights = mediaRightsFlag(b.rightsConfirmed);
+    if (b.rightsConfirmed !== undefined && rights !== undefined)
+        patch.rightsConfirmed = rights;
+    return patch;
+}
+
 function withPackageVersion(data) {
     return {
         ...fallbackConfig(),
@@ -153,6 +222,121 @@ const HEARTBEAT_EVERY_MS = 15 * 60 * 1000;
 const SCHEDULER_BOOT_DELAY_MS = 10 * 1000;
 /** A heartbeat from GET /config that repeats the last one this soon is not sent again. */
 const HEARTBEAT_DEDUPE_MS = 5 * 60 * 1000;
+
+const SEO_FACT_KEYS = ['visits', 'uniqueVisitors', 'pageviews', 'bounceRate', 'sessions', 'orders', 'revenue', 'conversionRate', 'aov', 'unitsSold', 'customers'];
+
+function seoPlain(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function seoFinite(value) {
+    return typeof value === 'number' && Number.isFinite(value);
+}
+
+function seoNumberOrNull(value) {
+    if (value === null) return null;
+    return seoFinite(value) ? value : undefined;
+}
+
+function seoBoolOrNull(value) {
+    if (value === null || typeof value === 'boolean') return value;
+    return undefined;
+}
+
+function seoPut(out, key, value) {
+    if (value !== undefined) out[key] = value;
+}
+
+function seoChannel(value, build) {
+    if (value === null) return null;
+    if (!seoPlain(value)) return undefined;
+    return build(value);
+}
+
+function publicSeoGoogle(row) {
+    const out = {};
+    seoPut(out, 'position', seoNumberOrNull(row.position));
+    seoPut(out, 'depth', seoFinite(row.depth) ? row.depth : undefined);
+    seoPut(out, 'previousPosition', seoNumberOrNull(row.previousPosition));
+    seoPut(out, 'delta', seoNumberOrNull(row.delta));
+    if (typeof row.url === 'string') out.url = row.url;
+    return out;
+}
+
+function publicSeoOverview(row) {
+    const out = {};
+    seoPut(out, 'shown', seoBoolOrNull(row.shown));
+    seoPut(out, 'cited', seoBoolOrNull(row.cited));
+    if (typeof row.url === 'string') out.url = row.url;
+    return out;
+}
+
+/** chatgpt and googleAiMode: the assistant checks on a keyword. */
+function publicSeoAssistant(row) {
+    const out = {};
+    seoPut(out, 'mentioned', seoBoolOrNull(row.mentioned));
+    seoPut(out, 'cited', seoBoolOrNull(row.cited));
+    if (typeof row.url === 'string') out.url = row.url;
+    return out;
+}
+
+function publicSeoMaps(row) {
+    const out = {};
+    seoPut(out, 'position', seoNumberOrNull(row.position));
+    return out;
+}
+
+function publicSeoKeyword(row) {
+    const out = {};
+    if (typeof row.keyword === 'string') out.keyword = row.keyword;
+    seoPut(out, 'google', seoChannel(row.google, publicSeoGoogle));
+    seoPut(out, 'aiOverview', seoChannel(row.aiOverview, publicSeoOverview));
+    seoPut(out, 'chatgpt', seoChannel(row.chatgpt, publicSeoAssistant));
+    seoPut(out, 'googleAiMode', seoChannel(row.googleAiMode, publicSeoAssistant));
+    seoPut(out, 'maps', seoChannel(row.maps, publicSeoMaps));
+    return out;
+}
+
+function publicSeoFacts(value) {
+    if (value === null) return null;
+    if (!seoPlain(value)) return null;
+    const out = {};
+    for (const key of SEO_FACT_KEYS) {
+        const item = value[key];
+        if (seoFinite(item) || typeof item === 'boolean') out[key] = item;
+    }
+    return out;
+}
+
+function publicSeoReport(row) {
+    const out = {};
+    for (const key of ['id', 'kind', 'periodFrom', 'periodTo', 'createdAt']) {
+        if (typeof row[key] === 'string') out[key] = row[key];
+    }
+    if (Array.isArray(row.summary)) out.summary = row.summary.filter((line) => typeof line === 'string');
+    if (Array.isArray(row.keywords)) out.keywords = row.keywords.filter(seoPlain).map(publicSeoKeyword);
+    if (Object.prototype.hasOwnProperty.call(row, 'traffic')) out.traffic = publicSeoFacts(row.traffic);
+    if (Object.prototype.hasOwnProperty.call(row, 'commerce')) out.commerce = publicSeoFacts(row.commerce);
+    return out;
+}
+
+/**
+ * The seo block the browser may see. Anything but a plain object (a blank value, an array, a text)
+ * is null, so the page leaves the tabs hidden. A plain object is cut to the fields the
+ * analytics page draws: keywords, the assistant checks on each keyword, and reports. Every other
+ * key is dropped, so a planted address never reaches the browser.
+ */
+function publicSeoBlock(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const out = {};
+    if (seoFinite(value.cadenceDays)) out.cadenceDays = value.cadenceDays;
+    if (typeof value.lastRunAt === 'string') out.lastRunAt = value.lastRunAt;
+    if (typeof value.nextRunAt === 'string') out.nextRunAt = value.nextRunAt;
+    if (typeof value.locationLabel === 'string') out.locationLabel = value.locationLabel;
+    if (Array.isArray(value.keywords)) out.keywords = value.keywords.filter(seoPlain).map(publicSeoKeyword);
+    if (Array.isArray(value.reports)) out.reports = value.reports.filter(seoPlain).map(publicSeoReport);
+    return out;
+}
 /**
  * CMS router. Pass hubUrl, siteKey, and optional dataPath, siteSeed, siteSeedPath, publicPath, adminSecret (else env or the private
  * data folder) and hubEnroll (false: do not enroll the site credential on its own; the proof route still answers). `migrations`
@@ -220,7 +404,9 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     const loginLimiter = createLoginLimiter({ isKnownAccount: (username) => store.isKnownUsername(username) });
     /** Failed 'Open CMS as Asoldi' links per address, so the link check cannot be used to flood the hub. */
     const ssoLimiter = createLoginLimiter({ maxPerIp: 10, maxInFlight: 2 });
-    seedTestBlogPosts(store, resolvedDataPath);
+    // Sample posts only when asked for (a test site); a new production site starts with no published posts.
+    if (process.env.CMS_SEED_TEST_POSTS === '1')
+        seedTestBlogPosts(store, resolvedDataPath);
     const analyticsEvents = createAnalyticsEventStore(resolvedDataPath);
     const visitorKeys = createVisitorKeys({ dataPath: resolvedDataPath, siteKey, ipHash: createPiiHasher({ dataPath: resolvedDataPath }).ipHash });
     const emailTemplates = createEmailTemplateStore(resolvedDataPath);
@@ -461,7 +647,28 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         onClientEdit: (section) => settingsSpec.stampEdited(section),
         seedSpec: () => seedSetup.current()?.featureSpec || null,
     });
+    shop.setAllowPreorder(() => featureStore.isEffective(hubConfig.peek() || configFallback(), 'shop.preorder'));
     const siteSettingsStore = createSiteSettings(resolvedDataPath);
+    // Regulated-category rules (server/regulated.js). They act only on a site whose compliance section says regulated.
+    const regulated = createRegulated({
+        sections: () => siteSettingsStore.read(),
+        compliance: createComplianceStore({ dataPath: resolvedDataPath, clock }),
+        store,
+        listCategories: () => store.getAllCategories(),
+        clock,
+    });
+    store.setPostRules({ gate: regulated.postGate, holds: regulated.holdPost });
+    setIntegrationsProvider(() => integrationView({
+        sections: siteSettingsStore.read(),
+        pages: siteSeed?.pages,
+        language: siteSeed?.site?.language,
+    }));
+    configureMetaCapi({
+        dataPath: resolvedDataPath,
+        clock,
+        featureOn: (config) => featureStore.isEffective(config || hubConfig.peek() || configFallback(), 'integrations.metaCapi'),
+    });
+    hubConfig.onChange(({ config }) => syncMetaCapi(resolvedDataPath, config));
     const contentTypesStore = createContentTypesStore({ dataPath: resolvedDataPath, onClientEdit: (section) => settingsSpec.stampEdited(section) });
     /** The shop mode (shop-mode.js): its own file, written by the applier and by the owner. */
     const shopMode = createShopMode({ dataPath: resolvedDataPath, seed: () => siteSeed, siteSettings: siteSettingsStore, clock });
@@ -527,6 +734,23 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             const domain = String(siteSeed?.site?.domain || '').trim().toLowerCase();
             return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain) ? `https://${domain}` : '';
         },
+    });
+    createBackInStock({
+        dataPath: resolvedDataPath,
+        clock,
+        engine: emailEngine,
+        emailState,
+        store,
+        shop,
+        events,
+        waitlist: createWaitlistStore({ dataPath: resolvedDataPath, clock }),
+        featureCheck: (key) => featureGuard.check(key, { record: false }),
+        fallbackOrigin: () => {
+            const domain = String(siteSeed?.site?.domain || '').trim().toLowerCase();
+            return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain) ? `https://${domain}` : '';
+        },
+        getSeed: () => siteSeed,
+        router,
     });
     const emailRecovery = createRecovery({ dataPath: resolvedDataPath, clock, engine: emailEngine, emailState, shop, store, events, getSeed: () => siteSeed });
     const emailAttribution = createAttribution({ dataPath: resolvedDataPath, clock, engine: emailEngine, emailState, shop, store, recovery: emailRecovery, siteOrigin });
@@ -819,7 +1043,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         const checkout = (await shop.readyProviders()).length > 0;
         const publicIds = new Set(products.map((product) => product.id));
         const categories = store.getAllCategories();
-        const card = (product) => ({ ...publicProduct(product, { publicIds }), buyable: checkout && isBuyable(product) });
+        const fields = store.getCustomFieldSchema();
+        const card = (product) => ({ ...publicProduct(product, { publicIds, fields }), buyable: checkout && isBuyable(product) });
         const body = {
             catalogType,
             name: config.name,
@@ -831,7 +1056,20 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             res.json({ ...body, products: products.map(card) });
             return;
         }
-        const result = queryCatalog(products, categories, req.query);
+        let catalogProducts = products;
+        let catalogQuery = req.query;
+        const asked = typeof req.query.collection === 'string'
+            ? req.query.collection
+            : (Array.isArray(req.query.collection) && typeof req.query.collection[0] === 'string' ? req.query.collection[0] : '');
+        if (asked) {
+            const collection = findCollection(store.getAllCollections(), asked);
+            if (collection) {
+                const members = new Set(evaluateCollection(collection, products).map((product) => product.id));
+                catalogProducts = products.filter((product) => members.has(product.id));
+                catalogQuery = { ...req.query, collection: '' };
+            }
+        }
+        const result = queryCatalog(catalogProducts, categories, catalogQuery);
         res.json({
             ...body,
             products: result.items.map(card),
@@ -1004,6 +1242,55 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         const result = generalSettings.write(req.body?.values, req.body?.rev);
         res.status(result.status).json(result.body);
     });
+    const integrationSettings = createIntegrationSettings({ siteSettings: siteSettingsStore, settingsSpec, dataPath: resolvedDataPath });
+    router.get('/admin/settings/integrations', adminAuth, (_req, res) => {
+        res.json(integrationSettings.integrations.read());
+    });
+    router.put('/admin/settings/integrations', allow(), (req, res) => {
+        if (!requireOwner(req.actor)) {
+            res.status(403).json({ message: 'Forbidden' });
+            return;
+        }
+        const result = integrationSettings.integrations.write(req.body?.values, req.body?.rev);
+        res.status(result.status).json(result.body);
+    });
+    router.get('/admin/settings/integrations/meta', adminAuth, (_req, res) => {
+        res.json(integrationSettings.meta.read());
+    });
+    router.put('/admin/settings/integrations/meta', allow(), (req, res) => {
+        if (!requireOwner(req.actor)) {
+            res.status(403).json({ message: 'Forbidden' });
+            return;
+        }
+        const result = integrationSettings.meta.write(req.body?.values, req.body?.rev);
+        res.status(result.status).json(result.body);
+    });
+    router.get('/admin/settings/integrations/meta/deliveries', allow(), (req, res) => {
+        if (!requireOwner(req.actor)) {
+            res.status(403).json({ message: 'Forbidden' });
+            return;
+        }
+        res.json({ deliveries: listCapiDeliveries(resolvedDataPath) });
+    });
+    router.post('/admin/settings/integrations/meta/test', allow(), async (req, res) => {
+        if (!requireOwner(req.actor)) {
+            res.status(403).json({ message: 'Forbidden' });
+            return;
+        }
+        const result = await sendMetaTestEvent(resolvedDataPath);
+        res.status(result.status).json(result.body);
+    });
+    router.get('/admin/settings/consent', adminAuth, (_req, res) => {
+        res.json(integrationSettings.consent.read());
+    });
+    router.put('/admin/settings/consent', allow(), (req, res) => {
+        if (!requireOwner(req.actor)) {
+            res.status(403).json({ message: 'Forbidden' });
+            return;
+        }
+        const result = integrationSettings.consent.write(req.body?.values, req.body?.rev);
+        res.status(result.status).json(result.body);
+    });
     // The content types the owner can switch on and off on the Funksjoner page (content-types-store.js).
     // A spec label is a string or a { nb, en } map; the page gets the Norwegian text (or the first one given).
     const typeLabel = (label) => (label && typeof label === 'object' ? String(label.nb || label.en || Object.values(label).find((v) => typeof v === 'string') || '') : typeof label === 'string' ? label : '');
@@ -1032,6 +1319,103 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
                 contentTypesStore.setEnabled(key, value);
         });
         res.json({ types: contentTypeRows() });
+    });
+    // Entries for built-in types and for types the spec stored. One path serves both.
+    const contentEntries = createEntriesStore({ dataPath: resolvedDataPath, clock });
+    const contentDefinition = (key) => definitionFor(contentTypesStore, key);
+    const visibleDefinition = (key) => {
+        const definition = contentDefinition(key);
+        if (!definition || definition.public !== true || !contentTypesStore.isEnabled(key))
+            return null;
+        return definition;
+    };
+    const publicEntry = (definition, entry) => ({ id: entry.id, ...publicValues(definition.fields, entry.values) });
+    const notFound = (res) => {
+        res.status(404).json({ message: 'Not found' });
+    };
+    const contentResult = (res, result) => {
+        const body = { message: result.message };
+        if (result.code)
+            body.code = result.code;
+        if (result.errors)
+            body.errors = result.errors;
+        res.status(result.status).json(body);
+    };
+    router.get('/content/:type', (req, res) => {
+        const definition = visibleDefinition(req.params.type);
+        if (!definition) {
+            notFound(res);
+            return;
+        }
+        res.json(contentEntries.list(req.params.type).map((entry) => publicEntry(definition, entry)));
+    });
+    router.get('/content/:type/:id', (req, res) => {
+        const definition = visibleDefinition(req.params.type);
+        if (!definition) {
+            notFound(res);
+            return;
+        }
+        const entry = contentEntries.get(req.params.type, req.params.id);
+        if (!entry) {
+            notFound(res);
+            return;
+        }
+        res.json(publicEntry(definition, entry));
+    });
+    router.get('/admin/content/:type', adminAuth, (req, res) => {
+        if (!contentDefinition(req.params.type)) {
+            notFound(res);
+            return;
+        }
+        res.json(contentEntries.list(req.params.type));
+    });
+    router.post('/admin/content/:type', adminAuth, (req, res) => {
+        const definition = contentDefinition(req.params.type);
+        if (!definition) {
+            notFound(res);
+            return;
+        }
+        const evidence = checkContentEvidence(req.params.type, req.body || {}, shop.db.list('reviews'));
+        if (!evidence.ok) {
+            contentResult(res, evidence);
+            return;
+        }
+        const result = contentEntries.create(req.params.type, definition, req.body || {}, evidence.evidence);
+        if (!result.ok) {
+            contentResult(res, result);
+            return;
+        }
+        res.status(201).json(result.entry);
+    });
+    router.put('/admin/content/:type/:id', adminAuth, (req, res) => {
+        const definition = contentDefinition(req.params.type);
+        if (!definition) {
+            notFound(res);
+            return;
+        }
+        const evidence = checkContentEvidence(req.params.type, req.body || {}, shop.db.list('reviews'));
+        if (!evidence.ok) {
+            contentResult(res, evidence);
+            return;
+        }
+        const result = contentEntries.update(req.params.type, req.params.id, definition, req.body || {}, evidence.evidence);
+        if (!result.ok) {
+            contentResult(res, result);
+            return;
+        }
+        res.json(result.entry);
+    });
+    router.delete('/admin/content/:type/:id', adminAuth, (req, res) => {
+        if (!contentDefinition(req.params.type)) {
+            notFound(res);
+            return;
+        }
+        const result = contentEntries.remove(req.params.type, req.params.id);
+        if (!result.ok) {
+            notFound(res);
+            return;
+        }
+        res.json({ ok: true });
     });
     // One dashboard request asks for the stored orders several times; they are read and parsed once per request.
     let dashOrdersMemo = null;
@@ -1203,7 +1587,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
                 res.status(400).json({ message: 'No file uploaded' });
                 return;
             }
-            media.register(req.file.filename, { uploadedBy: req.actor?.username || req.actor?.role || '', alt: req.body?.alt || '' });
+            media.register(req.file.filename, mediaUploadFields(req.body, req.actor));
             const item = media.get(req.file.filename, req.baseUrl);
             res.json({ url: item?.url || `${req.baseUrl}/uploads/${encodeURIComponent(req.file.filename)}`, item });
         });
@@ -1227,7 +1611,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             }
             const items = [];
             for (const file of files) {
-                media.register(file.filename, { uploadedBy: req.actor?.username || req.actor?.role || '', alt: req.body?.alt || '' });
+                media.register(file.filename, mediaUploadFields(req.body, req.actor));
                 const item = media.get(file.filename, req.baseUrl);
                 if (item)
                     items.push(item);
@@ -1236,7 +1620,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         });
     });
     router.patch('/media/:name', blogAuth, (req, res) => {
-        const result = media.update(req.params.name, { alt: req.body?.alt, rename: req.body?.rename });
+        const result = media.update(req.params.name, mediaPatchFields(req.body), { by: req.actor?.username || req.actor?.role || '' });
         if (!result.ok) {
             const messages = { 'not-found': 'File not found', 'bad-name': 'Invalid file name (keep the same extension)', exists: 'A file with that name already exists' };
             res.status(result.reason === 'not-found' ? 404 : 400).json({ message: messages[result.reason || ''] || 'Update failed' });
@@ -1258,7 +1642,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     router.post('/categories', adminAuth, (req, res) => {
         const result = store.createCategory(req.body || {});
         if (!result.ok) {
-            res.status(400).json({ message: result.error });
+            res.status(result.status || 400).json({ message: result.error });
             return;
         }
         res.status(201).json(result.category);
@@ -1266,24 +1650,106 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     router.put('/categories/:id', adminAuth, (req, res) => {
         const result = store.updateCategory(req.params.id, req.body || {});
         if (!result.ok) {
-            res.status(result.error === 'Category not found' ? 404 : 400).json({ message: result.error });
+            const status = result.status || (result.error === 'Category not found' ? 404 : 400);
+            res.status(status).json({ message: result.error });
             return;
         }
         res.json(result.category);
     });
+    function namedMove(req) {
+        const body = req.body && typeof req.body === 'object' ? req.body.moveTo : undefined;
+        const value = body !== undefined ? body : req.query?.moveTo;
+        if (value == null || value === '')
+            return undefined;
+        return String(value);
+    }
     router.delete('/categories/:id', adminAuth, (req, res) => {
-        const result = store.deleteCategory(req.params.id);
+        const result = store.deleteCategory(req.params.id, { moveTo: namedMove(req) });
+        if (!result.ok) {
+            const status = result.status || (result.error === 'Category not found' ? 404 : 400);
+            res.status(status).json({ message: result.error });
+            return;
+        }
+        res.json({ ok: true });
+    });
+    function collectionBody(result) {
+        return { message: result.error, ...(result.code ? { code: result.code } : {}) };
+    }
+    // The storefront list. Writing a collection still requires a session.
+    router.get('/collections', (_req, res) => {
+        res.json({ collections: store.getAllCollections().map(publicCollection) });
+    });
+    // Full rows (product ids and rules) for the admin only.
+    router.get('/collections/admin/list', adminAuth, (_req, res) => {
+        res.json({ collections: store.getAllCollections() });
+    });
+    router.post('/collections', adminAuth, (req, res) => {
+        const result = store.createCollection(req.body || {});
+        if (!result.ok) {
+            res.status(result.status || 400).json(collectionBody(result));
+            return;
+        }
+        res.status(201).json(result.collection);
+    });
+    router.put('/collections/:id', adminAuth, (req, res) => {
+        const result = store.updateCollection(req.params.id, req.body || {});
+        if (!result.ok) {
+            const status = result.status || (result.error === 'Collection not found' ? 404 : 400);
+            res.status(status).json(collectionBody(result));
+            return;
+        }
+        res.json(result.collection);
+    });
+    router.delete('/collections/:id', adminAuth, (req, res) => {
+        const result = store.deleteCollection(req.params.id);
         if (!result.ok) {
             res.status(404).json({ message: result.error });
             return;
         }
         res.json({ ok: true });
     });
+    router.get('/collections/:handle', answerOr500(async (req, res) => {
+        const collection = findCollection(store.getAllCollections(), req.params.handle);
+        if (!collection) {
+            res.status(404).json({ message: 'Not found' });
+            return;
+        }
+        const products = store.getAllProducts().filter(isPublicProduct);
+        const publicIds = new Set(products.map((product) => product.id));
+        const fields = store.getCustomFieldSchema();
+        const members = evaluateCollection(collection, products);
+        res.json({
+            ...publicCollection(collection),
+            products: members.map((product) => publicProduct(product, { publicIds, fields })),
+        });
+    }));
+    router.get('/custom-fields', adminAuth, (_req, res) => {
+        res.json(store.getCustomFields());
+    });
+    router.put('/custom-fields', adminAuth, (req, res) => {
+        const result = store.saveCustomFields(req.body);
+        if (!result.ok) {
+            res.status(422).json({ message: 'Invalid custom fields', errors: result.errors });
+            return;
+        }
+        res.json(result.definitions);
+    });
     function emitProductUpdated(before, product) {
         const keys = new Set([...Object.keys(before || {}), ...Object.keys(product || {})]);
         const changed = [...keys].filter((key) => JSON.stringify(before?.[key]) !== JSON.stringify(product?.[key]));
         events.emit('product.updated', { productId: product.id, handle: product.handle, status: product.status, changed });
     }
+    function emitAvailabilityChanged(before, product) {
+        const to = product?.availability || 'in_stock';
+        const from = before ? (before.availability || 'in_stock') : 'in_stock';
+        if (from === to)
+            return;
+        events.emit('product.availability_changed', { productId: product.id, from, to });
+    }
+    router.get('/admin/products', adminAuth, (req, res) => {
+        const lowStockAt = shop.db.getSettings().checkout.lowStockAt;
+        res.json(listAdminProducts(store.getAllProducts(), store.getAllCategories(), req.query, { lowStockAt }));
+    });
     router.get('/products', adminAuth, attachCmsConfig, (_req, res) => {
         res.json(store.getAllProducts());
     });
@@ -1305,6 +1771,12 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             res.status(400).json({ message: problem.message, field: problem.field });
             return;
         }
+        const candidate = normalizeProduct({ ...(req.body || {}), id: 'new', status: req.body?.status === 'draft' ? 'draft' : 'active' });
+        const gate = regulated.productGate(candidate);
+        if (!gate.ok) {
+            res.status(gate.code === 'claims-blocked' ? 422 : 409).json({ message: gate.error, code: gate.code, ...(gate.terms ? { terms: gate.terms } : {}) });
+            return;
+        }
         const config = req.cmsConfig || (await hubConfig.get());
         const result = store.createProduct({
             ...(req.body || {}),
@@ -1312,10 +1784,11 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             productType: req.body?.productType || resolveCatalogType(config.ecommerceCatalogType),
         });
         if (!result.ok) {
-            res.status(result.code === 'handle-taken' ? 409 : 400).json({ message: result.error, ...(result.code ? { code: result.code, suggestion: result.suggestion } : {}) });
+            res.status(result.status || (result.code === 'handle-taken' ? 409 : 400)).json({ message: result.error, ...(result.code ? { code: result.code, suggestion: result.suggestion } : {}), ...(result.errors ? { errors: result.errors } : {}) });
             return;
         }
         emitStockChanges(events, null, result.product, shop.db.getSettings().checkout.lowStockAt);
+        emitAvailabilityChanged(null, result.product);
         res.status(201).json(result.product);
     }));
     router.put('/products/:id', adminAuth, attachCmsConfig, (req, res) => {
@@ -1325,14 +1798,22 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             return;
         }
         const before = store.getProductById(req.params.id);
+        if (before) {
+            const gate = regulated.productGate(normalizeProduct({ ...before, ...(req.body || {}), id: before.id }));
+            if (!gate.ok) {
+                res.status(gate.code === 'claims-blocked' ? 422 : 409).json({ message: gate.error, code: gate.code, ...(gate.terms ? { terms: gate.terms } : {}) });
+                return;
+            }
+        }
         const result = store.updateProduct(req.params.id, req.body || {});
         if (!result.ok) {
-            const status = result.code === 'handle-taken' ? 409 : (result.error === 'Product not found' ? 404 : 400);
-            res.status(status).json({ message: result.error, ...(result.code ? { code: result.code, suggestion: result.suggestion } : {}) });
+            const status = result.status || (result.code === 'handle-taken' ? 409 : (result.error === 'Product not found' ? 404 : 400));
+            res.status(status).json({ message: result.error, ...(result.code ? { code: result.code, suggestion: result.suggestion } : {}), ...(result.errors ? { errors: result.errors } : {}) });
             return;
         }
         emitStockChanges(events, before, result.product, shop.db.getSettings().checkout.lowStockAt);
         emitProductUpdated(before, result.product);
+        emitAvailabilityChanged(before, result.product);
         res.json(result.product);
     });
     router.delete('/products/:id', adminAuth, attachCmsConfig, (req, res) => {
@@ -1356,11 +1837,16 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             res.status(404).json({ message: 'Not found' });
             return;
         }
-        const reviews = shop.db.list('reviews').filter((row) => row.productId === product.id && row.status === 'approved').slice(-50).reverse();
-        const rating = reviews.length ? { average: reviews.reduce((sum, row) => sum + row.rating, 0) / reviews.length, count: reviews.length } : null;
+        const summary = productRating(shop.db.list('reviews'), product.id);
         const checkout = (await shop.readyProviders()).length > 0;
         const publicIds = new Set(active.map((row) => row.id));
-        res.json({ ...publicProduct(product, { publicIds }), buyable: checkout && isBuyable(product), rating });
+        res.json({
+            ...publicProduct(product, { publicIds, fields: store.getCustomFieldSchema() }),
+            buyable: checkout && isBuyable(product),
+            rating: summary.rating,
+            ...(summary.aggregateRating ? { aggregateRating: summary.aggregateRating } : {}),
+            reviews: summary.publicReviews,
+        });
     }));
     router.get('/settings', adminAuth, attachCmsConfig, async (req, res) => {
         const catalogType = resolveCatalogType(req.cmsConfig?.ecommerceCatalogType);
@@ -1838,14 +2324,61 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     router.get('/leads', adminAuth, (req, res) => {
         res.json(store.queryLeads(req.query || {}).map(publicLead));
     });
+    function taxonomySlug(value) {
+        const raw = Array.isArray(value) ? value[0] : value;
+        const text = String(raw || '').trim();
+        if (!text)
+            return '';
+        return slugify(text).slice(0, 40);
+    }
+    function taxonomyCounts(posts, key) {
+        const counts = new Map();
+        for (const post of posts) {
+            for (const slug of Array.isArray(post?.[key]) ? post[key] : [])
+                counts.set(slug, (counts.get(slug) || 0) + 1);
+        }
+        return [...counts].map(([slug, count]) => ({ slug, count }));
+    }
+    /** Public post JSON with links to departed network hosts turned into text. The stored post is not changed. */
+    function guardPublicPost(post) {
+        const view = publicPost(post);
+        if (!view || !Array.isArray(view.blocks))
+            return view;
+        const departed = partnerLinks.departedHosts();
+        if (!departed.length)
+            return view;
+        return {
+            ...view,
+            blocks: view.blocks.map((block) => {
+                if (!block || typeof block !== 'object')
+                    return block;
+                const html = typeof block.html === 'string' ? guardNetworkLinks(block.html, departed) : undefined;
+                const text = typeof block.text === 'string' ? guardNetworkLinks(block.text, departed) : undefined;
+                if (html === block.html && text === block.text)
+                    return block;
+                return { ...block, ...(html !== undefined ? { html } : {}), ...(text !== undefined ? { text } : {}) };
+            }),
+        };
+    }
     router.get('/posts', async (req, res) => {
         const config = await hubConfig.get();
-        const posts = store.getAllPosts().filter((post) => isPostPublic(post)).map(publicPost);
+        const posts = store.getAllPosts().filter((post) => isPostPublic(post));
         if (!config.features.blog && !posts.length) {
             res.status(404).json({ message: 'Blog is not enabled' });
             return;
         }
-        res.json(posts);
+        const category = taxonomySlug(req.query.category);
+        const tag = taxonomySlug(req.query.tag);
+        const filtered = posts.filter((post) => (!category || (post.categories || []).includes(category))
+            && (!tag || (post.tags || []).includes(tag)));
+        res.json(filtered.map(guardPublicPost));
+    });
+    router.get('/posts/taxonomy', (_req, res) => {
+        const posts = store.getAllPosts().filter((post) => isPostPublic(post));
+        res.json({
+            categories: taxonomyCounts(posts, 'categories'),
+            tags: taxonomyCounts(posts, 'tags'),
+        });
     });
     router.get('/posts/:slug', async (req, res) => {
         const config = await hubConfig.get();
@@ -1854,29 +2387,96 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             return;
         }
         const post = store.getPostBySlug(req.params.slug);
+        const preview = Array.isArray(req.query.preview) ? req.query.preview[0] : req.query.preview;
+        if (preview !== undefined && String(preview) !== '') {
+            const verdict = verifyPreviewToken({ secret: adminSecret, token: String(preview), now: clock() });
+            if (!verdict.ok || !post || verdict.postId !== post.id) {
+                res.status(404).json({ message: 'Post not found' });
+                return;
+            }
+            res.set('Cache-Control', 'no-store');
+            res.set('X-Robots-Tag', 'noindex, nofollow');
+            res.json(guardPublicPost(post));
+            return;
+        }
         if (!post || !isPostPublic(post)) {
             res.status(404).json({ message: 'Post not found' });
             return;
         }
-        res.json(publicPost(post));
+        res.json(guardPublicPost(post));
     });
+    function postById(res, id) {
+        const post = store.getPostById(id);
+        if (!post) {
+            res.status(404).json({ message: 'Post not found' });
+            return null;
+        }
+        return post;
+    }
+    /** A failed post write: 404, 422 with the listed terms when the claims check refused it, else 400. */
+    function postFailure(res, result) {
+        const status = result.error === 'Post not found' ? 404 : result.code ? 422 : 400;
+        res.status(status).json({ message: result.error, ...(result.code ? { code: result.code, terms: result.terms || [] } : {}) });
+    }
+    function savePostPatch(res, id, patch, actor, meta = {}) {
+        const saved = store.updatePost(id, patch, actor, meta);
+        if (!saved.ok) {
+            postFailure(res, saved);
+            return;
+        }
+        res.json(saved.post);
+    }
+    /**
+     * A pulled post is published: the hub is told with the same hash. The owed flag is written before any hub call,
+     * and the hub call is not awaited, so a slow or unreachable hub never delays the answer. A failed ack is sent on the next tick.
+     */
+    function notePublishedPull(post, previous) {
+        try {
+            if (post?.status === 'published' && post.auto?.itemId) {
+                blogPull.notifyPublished(post, previous).catch(() => {
+                    /* the post is published; the next tick sends the owed ack */
+                });
+            }
+        }
+        catch {
+            /* the post is published; the next tick sends the owed ack */
+        }
+    }
     router.get('/admin/posts', blogAuth, (_req, res) => {
         res.json(store.getAllPosts());
     });
     router.post('/admin/posts', blogAuth, (req, res) => {
-        const result = store.createPost(req.body || {}, req.actor);
+        const body = { ...(req.body || {}) };
+        // The pull marker is written by the pull itself. A request cannot set it.
+        delete body.auto;
+        const result = store.createPost(body, req.actor);
         if (!result.ok) {
-            res.status(400).json({ message: result.error });
+            postFailure(res, result);
             return;
         }
         res.status(201).json(result.post);
     });
     router.put('/admin/posts/:id', blogAuth, (req, res) => {
-        const result = store.updatePost(req.params.id, req.body || {}, req.actor);
+        const body = { ...(req.body || {}) };
+        delete body.revisions;
+        delete body.approval;
+        delete body.auto;
+        // A writer cannot move a post that is waiting for approval to any other state. Approve and reject do that.
+        if (req.actor?.rank === 'writer' && body.status !== undefined) {
+            const current = store.getPostById(req.params.id);
+            const nextStatus = String(body.status).trim().toLowerCase();
+            if (current?.status === 'pending' && nextStatus !== 'pending') {
+                res.status(403).json({ message: 'Forbidden' });
+                return;
+            }
+        }
+        const current = store.getPostById(req.params.id);
+        const result = store.updatePost(req.params.id, body, req.actor);
         if (!result.ok) {
-            res.status(result.error === 'Post not found' ? 404 : 400).json({ message: result.error });
+            postFailure(res, result);
             return;
         }
+        notePublishedPull(result.post, current);
         res.json(result.post);
     });
     router.delete('/admin/posts/:id', blogAuth, (req, res) => {
@@ -1887,6 +2487,105 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         }
         res.json({ ok: true });
     });
+    router.post('/admin/posts/:id/preview-link', blogAuth, (req, res) => {
+        const post = postById(res, req.params.id);
+        if (!post)
+            return;
+        const expiresAtMs = clock() + Math.round(previewLifetimeHours(req.body?.hours) * 60 * 60 * 1000);
+        const token = signPreviewToken({ secret: adminSecret, postId: post.id, expiresAt: expiresAtMs });
+        res.json({
+            token,
+            url: `/posts/${post.slug}?preview=${token}`,
+            expiresAt: new Date(expiresAtMs).toISOString(),
+        });
+    });
+    router.post('/admin/posts/:id/submit', blogAuth, (req, res) => {
+        const post = postById(res, req.params.id);
+        if (!post)
+            return;
+        const result = submitForApproval(post, { now: new Date(clock()), by: req.actor?.userId || req.actor?.id || '' });
+        if (!result.ok) {
+            res.status(409).json({ message: result.error });
+            return;
+        }
+        savePostPatch(res, post.id, { status: result.post.status, approval: result.post.approval }, req.actor);
+    });
+    router.post('/admin/posts/:id/approve', adminAuth, (req, res) => {
+        const post = postById(res, req.params.id);
+        if (!post)
+            return;
+        // On a regulated site only the owner's own login approves, and the wording is checked again.
+        if (regulated.policy().active && !isConfirmingOwner(req)) {
+            res.status(403).json({ message: 'Forbidden' });
+            return;
+        }
+        const result = approve(post, { now: new Date(clock()), by: req.actor?.userId || req.actor?.id || '' });
+        if (!result.ok) {
+            res.status(409).json({ message: result.error });
+            return;
+        }
+        const patch = { status: result.post.status, approval: result.post.approval };
+        if (result.post.status === 'published')
+            patch.publishedAt = result.post.publishedAt;
+        const saved = store.updatePost(post.id, patch, req.actor, { approved: true });
+        if (!saved.ok) {
+            postFailure(res, saved);
+            return;
+        }
+        notePublishedPull(saved.post, post);
+        res.json(saved.post);
+        if (regulated.policy().active)
+            regulated.compliance.logEvent('post-approved', { postId: post.id, by: String(req.actor?.name || req.actor?.username || '') });
+    });
+    router.post('/admin/posts/:id/reject', adminAuth, (req, res) => {
+        const post = postById(res, req.params.id);
+        if (!post)
+            return;
+        const result = reject(post, { now: new Date(clock()), by: req.actor?.userId || req.actor?.id || '', note: req.body?.note });
+        if (!result.ok) {
+            res.status(409).json({ message: result.error });
+            return;
+        }
+        savePostPatch(res, post.id, { status: result.post.status, approval: result.post.approval }, req.actor);
+    });
+    router.get('/admin/posts/:id/revisions', blogAuth, (req, res) => {
+        const post = postById(res, req.params.id);
+        if (!post)
+            return;
+        res.json((post.revisions || []).map((row) => ({
+            n: row.n,
+            savedAt: row.savedAt,
+            savedBy: row.savedBy,
+            title: row.title,
+            status: row.status,
+        })));
+    });
+    router.post('/admin/posts/:id/revisions/:n/restore', blogAuth, (req, res) => {
+        const current = postById(res, req.params.id);
+        if (!current)
+            return;
+        const n = Number(req.params.n);
+        const revision = (current.revisions || []).find((row) => row.n === n);
+        if (!revision) {
+            res.status(404).json({ message: 'Revision not found' });
+            return;
+        }
+        if (req.actor?.rank === 'writer' && current.status === 'pending' && revision.status !== 'pending') {
+            res.status(403).json({ message: 'Forbidden' });
+            return;
+        }
+        const result = store.restorePostRevision(current.id, n, req.actor);
+        if (!result.ok) {
+            if (result.code)
+                postFailure(res, result);
+            else
+                res.status(404).json({ message: result.error });
+            return;
+        }
+        notePublishedPull(result.post, current);
+        res.json(result.post);
+    });
+    mountBlogQueueAdmin(router, { auth: blogAuth, pull: () => blogPull });
     router.get('/analytics', adminAuth, async (req, res) => {
         const config = req.cmsConfig || (await hubConfig.get());
         const settings = store.getAnalytics({
@@ -1930,6 +2629,25 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
         res.setHeader('Cache-Control', 'public, max-age=300');
         res.send(embedRuntimeScript());
+    });
+    router.get('/consent-runtime.js', (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.send(consentRuntimeScript());
+    });
+    router.post('/consent', (req, res) => {
+        const body = req.body || {};
+        const version = Number.isInteger(body.version) && body.version > 0 && body.version < 1000000 ? body.version : 1;
+        const current = readConsent(req);
+        const next = { v: version, analytics: body.analytics === true, marketing: body.marketing === true, embeds: current.embeds };
+        const ok = setVisitorCookie(res, req, CONSENT_COOKIE, JSON.stringify(next), { category: 'necessary', maxAgeSec: CONSENT_MAX_AGE_SEC, httpOnly: false });
+        if (ok && !next.analytics)
+            clearTouch(res);
+        res.json({ ok: Boolean(ok) });
+    });
+    router.post('/attribution', (req, res) => {
+        rememberTouch(res, req, req.body || {});
+        res.status(204).end();
     });
     router.post('/consent/embeds', (req, res) => {
         const host = String(req.body?.host || '').trim().toLowerCase();
@@ -2005,6 +2723,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             maps: hub?.maps || null,
             gbp: hub?.gbp || null,
             subject: hub?.subject || null,
+            // Missing or blank stays null, so a hub with no seo block leaves the other fields as they are.
+            seo: publicSeoBlock(hub?.seo),
             ecommerce,
             settings: store.getAnalytics({ domain: config.domain || '' }),
         });
@@ -2041,8 +2761,38 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             return next();
         });
     }
-    const storefront = mountStorefront(router, shop, { siteOrigin, emailState, seed: siteSeed, publicPath: resolvedPublicPath, siteEdits, shopMode });
+    // Preorder stays buyable on an upgraded shop. The notify form and its endpoint also need back-in-stock mail, which the migration pins off.
+    const waitlistOn = () => {
+        const config = hubConfig.peek() || configFallback();
+        return featureStore.isEffective(config, 'shop.preorder') === true && featureStore.isEffective(config, 'email.automations.backInStock') === true;
+    };
+    const storefront = mountStorefront(router, shop, {
+        siteOrigin, emailState, seed: siteSeed, publicPath: resolvedPublicPath, siteEdits, shopMode,
+        waitlistFeatureOn: () => waitlistOn(),
+    });
     mountAccount(router, shop, shopOps, { siteOrigin, privateDir, storefront });
+    registerReviewRoutes(router, { shop, storefront, placeId: () => siteSettingsStore.read()?.reviews?.googlePlaceId || '' });
+    registerComplianceRoutes(router, { adminAuth, regulated, store });
+    registerGoogleReviewsRoute(router, {
+        adminAuth,
+        google: createGoogleReviews({ hubUrl, siteKey, hubFetch, placeId: () => siteSettingsStore.read()?.reviews?.googlePlaceId || '' }),
+    });
+    router.get('/feeds/google-products.xml', createGoogleFeedRoute({
+        siteSeed,
+        siteSeedPath,
+        store,
+        getSettings: () => shop.db.getSettings(),
+        shopMode,
+        featureOn: () => featureStore.isEffective(hubConfig.peek() || configFallback(), 'seo.productFeed'),
+        clock,
+    }));
+    registerWaitlistRoute(router, {
+        dataPath: resolvedDataPath,
+        getProducts: () => store.getAllProducts(),
+        shopMode,
+        featureOn: () => waitlistOn(),
+        clock,
+    });
     mountShopAdmin(router, shop, shopOps, {
         adminAuth,
         ownerAuth: allow(),
@@ -2051,11 +2801,12 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         onSettingsSaved: (before, after, patch) => settingsSpec.stampEdited(changedShopSections(before, after, patch)),
         settingsLock: (fn) => settingsSpec.locked(fn),
         shopMode,
+        productGate: (product) => regulated.productGate(product),
         onModeSaved: () => settingsSpec.stampEdited('shop.mode'),
         // The highest mode the feature tree allows (features.js shopModeCap): a plan without checkout cannot open the shop.
         modeCap: () => shopModeCap(featureStore.resolve(hubConfig.current() || configFallback()).resolved),
     });
-    mountEmailRoutes(router, { engine: emailEngine, dataPath: resolvedDataPath, adminAuth, ownerAuth: allow(), settingsSpec, clock, emailState, templates: emailTemplates, store, shop, siteOrigin, testClock: testMode || String(process.env.CMS_EMAIL_TEST_CLOCK || '').trim() === '1', recovery: emailRecovery, attribution: emailAttribution, automations: emailAutomations, featureCheck: (key) => featureGuard.check(key, { record: false }) });
+    mountEmailRoutes(router, { engine: emailEngine, dataPath: resolvedDataPath, adminAuth, ownerAuth: allow(), settingsSpec, clock, emailState, templates: emailTemplates, store, shop, siteOrigin, testClock: testMode || String(process.env.CMS_EMAIL_TEST_CLOCK || '').trim() === '1', recovery: emailRecovery, attribution: emailAttribution, automations: emailAutomations, featureCheck: (key) => featureGuard.check(key, { record: false }), getSeed: () => siteSeed });
     /** The personal-data registry (server/privacy/registry.js): one export and one erase over every store. */
     const privacy = createPrivacyRegistry({ dataPath: resolvedDataPath, clock });
     privacyHeartbeat = () => privacy.retentionHeartbeat();
@@ -2068,6 +2819,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             console.warn(`[cms] A personal-data action by Asoldi support could not be written to the sign-in audit log (${error?.code || 'error'}).`);
         }
     };
+    mountExportRoutes(router, { ownerAuth: allow(), store, shop, clock });
     mountPrivacyRoutes(router, {
         registry: privacy,
         ownerAuth: allow(),
@@ -2081,9 +2833,110 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         ownerAuth: allow(),
         supportAudit,
     });
+    /** The generated legal pages (server/legal): terms, privacy and cookies from the site's own data. */
+    const legalEffective = async () => {
+        let config = hubConfig.peek();
+        if (!config) {
+            try { config = await hubConfig.get(); } catch { config = hubConfig.peek() || {}; }
+        }
+        return featureStore.resolve(config || {}).resolved.effective;
+    };
+    const legalRoutes = siteRoutes || defaultRoutes(siteSeed?.site?.language);
+    const legal = createLegalPages({
+        dataPath: resolvedDataPath,
+        clock,
+        clauseSource: createClauseSource({ dataPath: resolvedDataPath, hubUrl, siteKey, fetchImpl: hubFetch, clock }),
+        sources: {
+            language: () => siteSeed?.site?.language || 'nb',
+            siteName: async () => (await hubConfig.get().catch(() => hubConfig.peek() || {})).name || siteSeed.name || '',
+            shopSettings: () => shop.db.getSettings(),
+            shopMode: () => shopMode.resolve().mode,
+            effective: legalEffective,
+            providers: async () => (await shop.readyProviders()).map((row) => (typeof row === 'string' ? row : row?.id)).filter(Boolean),
+            sections: () => siteSettingsStore.read(),
+            retention: () => privacy.list(),
+            visitStatistics: async () => (await legalEffective()).has('analytics'),
+            enabled: async () => (await legalEffective()).has('site.legalPages'),
+            emailActive: () => emailState.active(),
+            emailParts: async () => {
+                const ctx = await emailState.renderContext();
+                const effective = await legalEffective();
+                return {
+                    newsletter: await emailState.newsletterEffective(),
+                    cartReminders: Boolean(ctx.shopSettings?.checkout?.reminderConsent) && ctx.emailSettings.recovery?.enabled !== false,
+                    reviewRequests: ctx.emailSettings.reviewRequest?.enabled !== false && effective.has('email.automations.reviewRequest'),
+                };
+            },
+            embeds: () => false,
+            links: () => Object.fromEntries(Object.entries(KIND_ROUTE_KEYS).map(([kind, key]) => [kind, buildRoutePath(key, {}, legalRoutes)])),
+            // The default path of each legal page: where a seed page of another kind can sit when it took
+            // the legal route (the route is then dropped), so its template file still counts as kept.
+            defaultLinks: () => Object.fromEntries(Object.entries(KIND_ROUTE_KEYS).map(([kind, key]) => [kind, buildRoutePath(key, {}, defaultRoutes(siteSeed?.site?.language))])),
+            // The same files the page router serves before the generated page: an .html page or index, or a file at the path itself.
+            publicHtml: (urlPath) => resolvePublicHtml(resolvedPublicPath, urlPath) || exactFileAt(resolvedPublicPath, urlPath),
+        },
+    });
+    mountLegalRoutes(router, { legal, adminAuth, ownerAuth: allow(), siteSettings: siteSettingsStore, settingsSpec, clock });
+    storefront.setLegalHandler(async (req, res, next, routeKey) => {
+        const kind = Object.keys(KIND_ROUTE_KEYS).find((k) => KIND_ROUTE_KEYS[k] === routeKey);
+        const page = kind ? await legal.article(kind) : { status: 'unknown' };
+        if (page.status !== 'ok') return next();
+        return storefront.renderBodyPage(req, res, { title: page.title, body: page.html, kind: 'legal' });
+    });
+    async function featureOn(key) {
+        let config = hubConfig.peek();
+        if (!config) {
+            try {
+                config = await hubConfig.get();
+            }
+            catch {
+                config = hubConfig.peek() || {};
+            }
+        }
+        return featureStore.isEffective(config || {}, key);
+    }
+    const changeRequests = createChangeRequests({
+        dataPath: resolvedDataPath,
+        hubUrl,
+        siteKey,
+        fetchImpl: hubCredential.hubFetch,
+        clock,
+        enabled: () => featureOn('changeRequests'),
+    });
+    const wizards = createWizards({
+        dataPath: resolvedDataPath,
+        store,
+        events,
+        enabled: () => featureOn('forms.wizard'),
+    });
+    mountChangeRequestRoutes(router, changeRequests, { adminAuth });
+    mountWizardRoutes(router, wizards, { adminAuth });
+    // Pulls posts only when the cached site config, the feature and an enrolled credential all say so.
+    // On a site with no hub, peek() builds the fallback config, and that build flips the public analytics switch.
+    const blogQueueConfig = () => (hubConfig.linked ? hubConfig.peek() : hubConfig.current());
+    const blogPull = createBlogQueuePull({
+        hubUrl,
+        siteKey,
+        store,
+        fetchImpl: hubFetch,
+        clock,
+        queueEnabled: () => blogQueueEnabled(blogQueueConfig()),
+        featureOn: () => {
+            try {
+                return featureStore.isEffective(blogQueueConfig() || {}, 'blog.autoPosts') === true;
+            }
+            catch {
+                return false;
+            }
+        },
+        enrolled: () => hubCredential.enrolledHere() === true,
+        knownRoutes: () => knownRoutesFor(siteSeed, store),
+    });
     // Timed work (scheduler.js): heartbeat, backup prune, event delivery and compaction, the block log, the seed's
-    // settings, local posts.
+    // settings, local posts, the post pull, and the change-request outbox.
     scheduler.register({ id: 'heartbeat', everyMs: HEARTBEAT_EVERY_MS }, () => sendHeartbeat(), { atBoot: true });
+    scheduler.register({ id: 'blog.queuePull', everyMs: SIX_HOURS_MS }, () => blogPull.run(), { atBoot: true, when: () => blogPull.serves() });
+    scheduler.register({ id: 'changeRequests.outbox', everyMs: 60 * 1000 }, () => changeRequests.flush(), { when: () => changeRequests.pending() });
     scheduler.register({ id: 'backups.prune', everyMs: 24 * 60 * 60 * 1000 }, ({ now }) => {
         pruneBackupsUnderLock(resolvedDataPath, { now });
     });
@@ -2102,10 +2955,15 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     });
     // Each personal-data store's own retention rule (server/privacy/stores.js).
     scheduler.register({ id: 'privacy.retention', at: '04:10', tz: 'Europe/Oslo' }, ({ now }) => privacy.applyRetention(now));
+    // Due scheduled posts. A site with none does nothing and writes nothing.
+    scheduler.register({ id: 'posts.publishDue', everyMs: 60 * 1000 }, () => store.publishDuePosts(new Date(clock())));
+    // Regulated shops: a public product without a valid sign-off goes back to draft. A site that is not regulated does nothing.
+    scheduler.register({ id: 'compliance.reconcile', everyMs: 60 * 1000 }, () => regulated.reconcileProducts());
     if (localBlogEnabled(process.env)) {
         // Automatic local posts run only while blog.autoPosts is an effective feature of this site. A site whose plan
         // does not include it says so once per start, naming the key.
         let toldFeatureOff = false;
+        let toldPull = false;
         scheduler.register({ id: 'blog.autoPosts', everyMs: SIX_HOURS_MS }, async () => {
             const result = await runLocalBlogOnce({
                 store,
@@ -2114,17 +2972,37 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
                 siteKey,
                 env: process.env,
                 featureOn: async () => (await featureGuard.check('blog.autoPosts', { record: false })).effective,
+                pullServes: () => blogQueueEnabled(blogQueueConfig()),
             });
-            if (result?.skipped === 'feature-off' && !toldFeatureOff) {
+            if (result?.skipped === 'queue-pull' && !toldPull) {
+                toldPull = true;
+                console.log(`[local-blog] ${siteKey} skipped: this site pulls its posts from the hub, so the local writer stays off.`);
+            }
+            else if (result?.skipped === 'feature-off' && !toldFeatureOff) {
                 toldFeatureOff = true;
                 console.log(`[local-blog] ${siteKey} skipped: the feature blog.autoPosts is not on for this site, so no automatic posts are written.`);
             }
-            else if (result?.skipped && !['not-due', 'feature-off'].includes(result.skipped))
+            else if (result?.skipped && !['not-due', 'feature-off', 'queue-pull'].includes(result.skipped))
                 console.log(`[local-blog] ${siteKey} skipped: ${result.skipped}`);
         });
     }
+    const partnerLinks = createPartnerLinks({
+        dataPath: resolvedDataPath,
+        hubUrl,
+        siteKey,
+        fetchImpl: hubFetch,
+        clock,
+        // current() and peek() on a linked site never build the fallback config. That fallback
+        // sets the public analytics flag, and the scheduler asks this on a request, so an
+        // unlinked site must not go through it.
+        peekConfig: () => hubConfig.current() || (hubConfig.linked ? hubConfig.peek() : null),
+        getConfig: () => hubConfig.get(),
+        featureOn: (config) => featureStore.isEffective(config || {}, 'seo.linkNetwork'),
+    });
+    // Pulled while the site config allows it. When the switch turns off, one run records that and does not call the hub.
+    scheduler.register({ id: 'seo.linkNetwork', everyMs: PARTNER_LINKS_EVERY_MS }, () => partnerLinks.pull(), { when: () => partnerLinks.scheduled() });
     scheduler.start({ bootDelayMs });
     // For tests and diagnostics; not part of the HTTP API.
-    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, emailAutomations, shop, privacy, customerAccess: privacy.accessLog, shopMode, storefront, store, siteEdits, dataPath: resolvedDataPath }) });
+    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, emailAutomations, legal, shop, privacy, customerAccess: privacy.accessLog, shopMode, storefront, store, siteEdits, dataPath: resolvedDataPath, changeRequests, wizards, blogQueue: blogPull, partnerLinks }) });
     return router;
 }

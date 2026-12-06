@@ -1,6 +1,6 @@
 # Site routes and the commerce runtime
 
-A version 2 `cms.site.json` can name the paths for products, the blog, the cart, checkout, the account and booking. The table lives in `server/routes-map.js`. A version 1 seed has no route table. Those sites keep `/products`, `/blog` and `/api/cms/cart` exactly as before.
+A version 2 `cms.site.json` can name the paths for products, the blog, the cart, checkout, the account, booking, the legal pages and the partner page. The table lives in `server/routes-map.js`. A version 1 seed has no route table. Those sites keep `/products`, `/blog` and `/api/cms/cart` exactly as before.
 
 ## Route table
 
@@ -16,8 +16,14 @@ A version 2 `cms.site.json` can name the paths for products, the blog, the cart,
 | orderConfirmation | /kasse/bekreftelse | /checkout/confirmation | /kassa/bekraftelse | /kasse/bekraeftelse | /kasse/bestaetigung |
 | account | /min-side | /account | /mina-sidor | /min-konto | /konto |
 | booking | /bestill-time | /book | /boka | /book-tid | /termin |
+| legalTerms | /salgsbetingelser | /terms | /kopvillkor | /handelsbetingelser | /agb |
+| legalPrivacy | /personvern | /privacy | /integritetspolicy | /privatlivspolitik | /datenschutz |
+| legalCookies | /informasjonskapsler | /cookies | /cookies | /cookies | /cookies |
+| partners | /partnere | /partners | /partner | /partnere | /partner |
 
-`notFound` is a route key with no default path.
+`notFound` is a route key with no default path. `legalTerms`, `legalPrivacy` and `legalCookies` use the page kind `legal`. `partners` has no template kind. A public HTML file at the partners path is served; the generated partner page is used only when that file is absent.
+
+The partner page stays off until two switches are on: the cached site config has `linkNetwork.enabled` set to the boolean `true`, and the feature `seo.linkNetwork` is effective. While either is off, or the saved list is empty, that path answers 404. A file the site already has at the path is still served. The list is pulled from the hub about every six hours, not from a page request, and the sitemap includes the path only while the page is public.
 
 ## Language
 
@@ -42,7 +48,7 @@ After the copy, `resolveRoutes` applies the same page-collision rule as `compute
 3. The first `product-page`, `blog-post` or `product-category` page sets `product`, `blogPost` or `productCategory` to the parent of that page's path plus `/:slug`. A detail page directly under `/` is not used (`root-detail`).
 4. For `cart`, `checkout`, `orderConfirmation`, `account` and `booking`: `bind` keeps `funnel[key].route` (or the first page of that kind when the funnel has no route). `synthesize` keeps the language default and, when a page of that kind has a different path, stores `aliases[page.route] = key`. `keep`, or no funnel entry, keeps the default.
 5. A path that fails the safe-path rule is not used (`reserved`). The default stays.
-6. One rule then settles page collisions, and `resolveRoutes` uses that same rule. For each route key, every page whose kind is not that key's kind and whose path the pattern matches is a `page` collision. When the language default is a different path and matches no such page, the key becomes that default. Otherwise the key is removed. If the default also matches pages of another kind, those are `page` collisions too. The page is left as it is. Kinds are: productIndex `product-index` and `menu`; product `product-page`; productCategory `product-category`; blogIndex `blog-index`; blogPost `blog-post`; cart `cart`; checkout `checkout`; orderConfirmation `order-confirmation`; account `account`; booking `booking`.
+6. One rule then settles page collisions, and `resolveRoutes` uses that same rule. For each route key, every page whose kind is not that key's kind and whose path the pattern matches is a `page` collision. When the language default is a different path and matches no such page, the key becomes that default. Otherwise the key is removed. If the default also matches pages of another kind, those are `page` collisions too. The page is left as it is. Kinds are: productIndex `product-index` and `menu`; product `product-page`; productCategory `product-category`; blogIndex `blog-index`; blogPost `blog-post`; cart `cart`; checkout `checkout`; orderConfirmation `order-confirmation`; account `account`; booking `booking`; legalTerms, legalPrivacy and legalCookies `legal`. `partners` has no template kind, so a client page on that path is a collision.
 7. An alias is dropped when its path, with one trailing slash removed, is the path of a page of a different kind. `/` stays `/`. Each such page is a `page` collision. A synthesized alias may be 300 characters.
 
 ## matchRoute and buildPath
@@ -57,7 +63,7 @@ After the copy, `resolveRoutes` applies the same page-collision rule as `compute
 
 Mounted now, and only when the seed has a route table: `GET /api/cms/checkout?product=<id>` (301 to the product path, the `product` parameter is dropped, other parameters stay), `GET /api/cms/shop/product/:id` (301) and `GET /api/cms/cart` (302). Any other `/api` or `/admin` path is left alone, including checkout with no product. They are one middleware for GET and HEAD on those three paths, not extra routes, so the router keeps one route per method and path and OPTIONS answers as before. It calls `next()` when there is nothing to redirect, so the old pages still render.
 
-Not mounted yet: `routes.aliases`, `/products`, `/products/:id`, `/blog`, `/blog/:slug`, and the handle hook. Those belong to the page renderer. The handle hook 301s a product path when `handleHistory(slug)` returns a different non-empty handle. It also runs on an English site, where `/products/<slug>` already is the product path. Until that history exists, the hook returns nothing.
+The public HTML tracker calls the same `aliasRedirect` for a version 2 site that has a route table. That redirects `routes.aliases` (301), `/products`, `/products/:id`, `/blog` and `/blog/:slug` (301), and a product path whose slug `handleHistory` maps to a different non-empty handle (301). It also runs on an English site, where `/products/:slug` already is the product path.
 
 A redirect whose path equals the request path is not sent.
 
@@ -102,3 +108,9 @@ A site without routes uses `/api/cms/cart` for the cart and checkout, `/api/cms/
 Toast strings are Norwegian for nb and English for every other active language. A later release can move them to the shared storefront strings.
 
 The shop pages that use these routes are described in [docs/storefront.md](storefront.md).
+
+## Upgrade note: generated legal pages (CMS 2.4)
+
+`resolveRoutes` fills defaults for every route key, so on CMS 2.4 a v2 site, including a seed made before the legal keys existed, serves the generated legal page at the default legal paths (`legalTerms`, `legalPrivacy`, `legalCookies`) when `site.legalPages` is on and the public folder has no page at that path. A file at the path is served as it is. A site that already has data has `site.legalPages` pinned off, so those paths stay the template page or a 404. External mode serves nothing and points at the owner's own addresses.
+
+The English text of each generated page is a translation of the Norwegian text. The Norwegian text governs if the two differ, and the English page says so in its first line. `test/legal-parity.test.js` checks that the two languages match: the same sections in the same order, the same numbers and the same obligations.

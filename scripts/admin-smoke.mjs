@@ -211,6 +211,8 @@ async function runPreset(browser, preset, index, options) {
         if (m.type() !== 'error') return;
         const source = m.location()?.url || '';
         if (/status of (404|503)/.test(m.text()) && /\/api\/cms\/features$/.test(source)) return;
+        // A deep link to a record the fixture does not hold (the fixed id sample-1) answers 404 on purpose; the screen shows a calm not-found text.
+        if (/status of 404/.test(m.text()) && /\/api\/cms\/(orders|shop\/admin\/customers)\/sample-1$/.test(source)) return;
         if (/^https?:/.test(source)) {
           try { if (!ownHosts.has(new URL(source).host)) { note(`other host: ${source}`); return; } }
           catch { /* ignore */ }

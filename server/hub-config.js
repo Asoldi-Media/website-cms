@@ -24,9 +24,10 @@
  *  - Local source: {dataPath}/cms/dev-hub-config.json stands in for the hub only when there is no
  *    hub address and the CMS runs in local mode (CMS_LOCAL_OPEN=1 or the dev server). On any other
  *    start the file is ignored with a warning, so a stray file on a server cannot grant features.
- *  - onChange(fn): fn({ config, raw, previous, changed, source }) runs after every good answer,
- *    before it is served. `raw` still has the one-shot fields; `changed` says whether the answer
- *    differs from the last one. A failing listener is logged and never stops the answer.
+ *  - onChange(fn): fn({ config, raw, previous, changed, source }) runs after every good answer
+ *    is stored (peek() already returns it) and before refresh() resolves. `raw` still has the
+ *    one-shot fields; `changed` says whether the answer differs from the last one. A failing
+ *    listener is logged and never stops the answer.
  */
 import { existsSync, readFileSync, rmSync, statSync } from 'fs';
 import { createHash } from 'crypto';
@@ -214,12 +215,14 @@ export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_
                 const config = prepare(raw);
                 const previous = current?.config || null;
                 const changed = !current || current.source !== 'hub' || current.key !== key;
-                await notify({ config, raw, previous, changed, source: 'hub' });
                 const savedAt = changed || notFoundSince !== null || !existsSync(lkgFile) ? writeLkg(kept) : current.savedAt;
+                // Stored before listeners so peek() during onChange is this answer. A listener that
+                // only called peek() used to act on the previous one (the Conversions API switch).
                 current = { config, at: clock(), source: 'hub', stale: false, key, savedAt };
                 notFoundSince = null;
                 lastError = null;
                 nextAttemptAt = 0;
+                await notify({ config, raw, previous, changed, source: 'hub' });
                 return config;
             }
             catch (error) {
@@ -293,8 +296,8 @@ export function createHubConfig({ hubUrl, siteKey, dataPath, ttlMs = HUB_CONFIG_
                 throw new Error('not an object');
             const config = prepare(raw);
             const previous = local?.config || null;
-            await notify({ config, raw, previous, changed: true, source: 'local' });
             local = { mtimeMs, config };
+            await notify({ config, raw, previous, changed: true, source: 'local' });
             return config;
         }
         catch (error) {

@@ -784,6 +784,7 @@
   "expect": {
     "flows": [
       "product-variants",
+      "product-edit",
       "publish-post",
       "ship-order",
       "toggle-feature",
@@ -799,7 +800,8 @@
       "reviews",
       "marketing",
       "site",
-      "analytics"
+      "analytics",
+      "requests"
     ]
   },
   "id": "shop-normal",

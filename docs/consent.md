@@ -49,6 +49,10 @@ When a page is served, every cross-origin `iframe` is replaced by a placeholder 
 
 `server/consent/hosts.js` holds the tracker host pattern, copied from the site maker's import step so both sides agree on what a tracker is.
 
+## Meta conversions
+
+A paid order can be sent to Meta when the feature `integrations.metaCapi` is switched on. It is off until then, and the registry default is off. The marketing choice in this banner is what allows the purchase to be sent. The e-mail checkbox is a different consent and is not read for it. See [meta-capi.md](meta-capi.md).
+
 ## Checks
 
 - `npm test` (`test/consent-baseline.test.js`): the tracker in a fake browser, the keys, the cookie helper and its grep, the embed rewrite and runtime, the scan, and the served page. Set `CMS_TEST_HUB_DIR` to a hub checkout to also run the hub ingest check.

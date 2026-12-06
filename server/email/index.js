@@ -153,6 +153,10 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
     const suppressionListeners = [];
     const tickListeners = [];
     const retentionListeners = [];
+    /** Campaign rows (server/email/campaigns.js): erase, export and the rows past their keep time. */
+    const eraseListeners = [];
+    const exportListeners = [];
+    const retentionCandidateListeners = [];
     function notify(listeners, ...args) {
         for (const fn of listeners) {
             try {
@@ -567,7 +571,7 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
         const address = normalizeAddress(email);
         if (!address)
             return { ok: false, code: 'bad_email' };
-        const report = { mirror: false, intents: 0, outbox: 0, hub: 'skipped' };
+        const report = { mirror: false, intents: 0, campaigns: 0, outbox: 0, hub: 'skipped' };
         if (existsSync(emailDataDir(dataPath))) {
             const held = await waitForLease(ERASE_LEASE_WAIT_MS);
             if (!held)
@@ -584,6 +588,9 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
                     });
                 }
                 report.intents = executor.eraseEmail(held, address);
+                // A listener that fails leaves the address in place, so the erase fails and is tried again.
+                for (const fn of eraseListeners)
+                    report.campaigns += Number(fn(address, held)) || 0;
             }
             finally {
                 held.release();
@@ -606,12 +613,25 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
      * A site without the file gets [] and no lease file.
      */
     function retentionCandidates(now = clock()) {
-        if (!existsSync(emailIntentsPath(dataPath)))
-            return [];
-        return readIntents(dataPath).items.filter((row) => intentRetentionExpired(row, now)).map((row) => ({
-            ref: clean(row?.id, 80),
-            email: clean(row?.email, 320).toLowerCase(),
-        }));
+        const rows = existsSync(emailIntentsPath(dataPath))
+            ? readIntents(dataPath).items.filter((row) => intentRetentionExpired(row, now)).map((row) => ({
+                ref: clean(row?.id, 80),
+                email: clean(row?.email, 320).toLowerCase(),
+            }))
+            : [];
+        for (const fn of retentionCandidateListeners) {
+            try {
+                const extra = fn(now);
+                if (Array.isArray(extra))
+                    for (const row of extra)
+                        if (row && typeof row === 'object')
+                            rows.push(row);
+            }
+            catch (error) {
+                log.warn?.(`[cms] An email retention listener failed: ${error?.message || error}`);
+            }
+        }
+        return rows;
     }
 
     /** Retention: those rows go (under the lease; skipped while it is busy). A missing file takes no lease. */
@@ -651,10 +671,17 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
         if (!address)
             return null;
         const rows = readMirror().rows;
+        const campaigns = [];
+        for (const fn of exportListeners) {
+            const part = fn(address);
+            if (Array.isArray(part))
+                campaigns.push(...part);
+        }
         return {
             optOut: rows[address] || rows[tombstoneKey(address)] || null,
             steps: readIntents(dataPath).items.filter((row) => clean(row?.email, 320).toLowerCase() === address),
             outbox: outbox.list(200).filter((row) => row.to === address),
+            campaigns,
         };
     }
 
@@ -728,6 +755,12 @@ export function createEmailEngine({ dataPath, hubUrl, siteKey, hubFetch, hubConf
         onTick: (fn) => { if (typeof fn === 'function') tickListeners.push(fn); },
         /** Call fn(now) in the daily retention job; it returns how many rows it removed. */
         onRetention: (fn) => { if (typeof fn === 'function') retentionListeners.push(fn); },
+        /** Call fn(now) from retentionCandidates. Campaign rows past their keep time register here. */
+        onRetentionCandidates: (fn) => { if (typeof fn === 'function') retentionCandidateListeners.push(fn); },
+        /** Call fn(address, held) while an address is erased. It returns how many rows it removed. */
+        onErase: (fn) => { if (typeof fn === 'function') eraseListeners.push(fn); },
+        /** Call fn(address) from a personal-data export. It returns the rows that name the address. */
+        onExport: (fn) => { if (typeof fn === 'function') exportListeners.push(fn); },
         registerRenderer(kind, renderer) {
             if (!kind || typeof renderer?.render !== 'function')
                 throw new Error('A renderer needs a kind and a render function.');

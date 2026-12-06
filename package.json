@@ -1,6 +1,6 @@
 {
   "name": "@damianhch/client-cms",
-  "version": "2.3.1",
+  "version": "2.4.0",
   "description": "Client CMS for Asoldi client sites: users with ranks, full shop (cart, checkout, MVA, shipping, orders, refunds, bookings, subscriptions, gift cards), email lists, blog, analytics, payments, media library. Mount at /api/cms, serve /admin from admin-dist or ClientCMS.",
   "type": "module",
   "main": "server/routes.js",
@@ -18,6 +18,8 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.js",
+    "perf:fill": "node scripts/perf-fill-check.mjs",
+    "docs:check": "node scripts/docs-link-check.mjs",
     "scan:public": "node scripts/security/secret-scan.mjs --tracked --summary",
     "scan:ratchet": "node scripts/security/secret-scan.mjs --tracked --ratchet",
     "hooks:install": "node scripts/security/install-git-hooks.mjs",
@@ -27,8 +29,16 @@
     "test:ui-lint": "node scripts/i18n-check.mjs && node scripts/jargon-check.mjs",
     "test:admin-shell": "node scripts/admin-shell-smoke.mjs",
     "test:e2e:email-automations": "node test/e2e/email-automations.spec.mjs",
+    "test:e2e:email-campaigns": "node test/e2e/email-campaigns.spec.mjs",
+    "test:e2e:analytics-seo": "node test/e2e/analytics-seo.spec.mjs",
     "test:admin": "node scripts/admin-smoke.mjs",
-    "test:consent": "node scripts/consent-baseline-smoke.mjs"
+    "test:legal": "node --test test/legal-pages.test.js",
+    "test:consent": "node scripts/consent-baseline-smoke.mjs",
+    "test:consent-banner": "node scripts/consent-smoke.mjs",
+    "test:scripts-inject": "node --test test/scripts-inject.test.js",
+    "test:discount-links": "node --test test/discount-links.test.js",
+    "test:utm-touch": "node --test test/utm-touch.test.js",
+    "test:posts-ui": "node --test test/posts-ui.test.js"
   },
   "peerDependencies": {
     "express": "^4",
@@ -38,6 +48,9 @@
     "react-router-dom": "^6 || ^7"
   },
   "dependencies": {
+    "@tiptap/pm": "3.33.0",
+    "@tiptap/react": "3.33.0",
+    "@tiptap/starter-kit": "3.33.0",
     "bcryptjs": "^2.4.3",
     "express": "^4",
     "htmlparser2": "10.1.0",
@@ -81,5 +94,13 @@
     "hub"
   ],
   "author": "",
-  "license": "UNLICENSED"
+  "license": "UNLICENSED",
+  "overrides": {
+    "prosemirror-history": "1.5.1",
+    "prosemirror-inputrules": "1.5.1",
+    "prosemirror-model": "1.25.12",
+    "prosemirror-schema-list": "1.6.0",
+    "prosemirror-transform": "1.12.5",
+    "prosemirror-view": "1.42.9"
+  }
 }

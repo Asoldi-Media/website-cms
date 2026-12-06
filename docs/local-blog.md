@@ -1,6 +1,8 @@
 # Local service posts
 
-When `LOCAL_BLOG_ENABLED=1`, this CMS asks Asoldi for its own service brief and writes up to 10 text-only posts a month. The town from that brief is mentioned at most twice. No cover image is set. Add one later in the blog editor, from the media library.
+Local posts stay off until two switches are on. `LOCAL_BLOG_ENABLED` must be `1` or `true`, and the feature `blog.autoPosts` must be effective. Without the environment value the job is not registered. While the feature is off, a check writes nothing. This CMS then asks Asoldi for its own service brief and writes up to 10 text-only posts a month. The town from that brief is mentioned at most twice. No cover image is set. Add one later in the blog editor, from the media library.
+
+While the hub queue is on for this site (`blogQueue.enabled` is the boolean `true`), this writer does not run and does not call out. Those posts are pulled instead ([blog-auto.md](blog-auto.md)).
 
 This does not link to other clients. The brief is only this site.
 
@@ -23,6 +25,6 @@ Paste these on the site. The hub cannot write that tab.
 - `LOCAL_BLOG_TOKEN`
 - `LOCAL_BLOG_ENABLED=1`
 
-The scheduler starts from `createCmsRoutes` (`server/local-blog-job.js`). It waits about 20 seconds after boot, then checks about every six hours, and publishes at most one due post per check.
+`createCmsRoutes` registers the scheduler job `blog.autoPosts`, which calls `runLocalBlogOnce` in `server/local-blog-job.js` about every six hours, and only when `LOCAL_BLOG_ENABLED` is set. It publishes at most one due post per check. The helper `startLocalBlogScheduler` in that file is not what a site runs.
 
 The first start also writes three published test posts when `posts.json` does not exist yet (`server/test-posts.js`). Each one has a test image in the media library and on the post. An existing posts file is not changed. Monthly posts still have no image.

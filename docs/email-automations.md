@@ -121,3 +121,7 @@ can copy its recovery link (`recoverUrl` on that row, for the latest sent step).
 no contact action. While the engine is off (`legacy` or `unknown`) the page keeps the old checkout
 list, shows that the engine is off, and offers no new actions. The sequence itself is edited from
 Automatiseringer.
+
+## Back in stock
+
+When a product someone asked to be told about can be bought again, one mail goes out for that waitlist row. The mail names the product and links to its page. It carries an unsubscribe link and a `List-Unsubscribe` header. Following the link and confirming removes that one row. A second visit removes nothing. An address that was erased, or that already got a mail that UTC day, gets nothing that day. The mail is not sent while the engine is off or the back-in-stock feature is off. A second stock change for the same row does not send a second mail.

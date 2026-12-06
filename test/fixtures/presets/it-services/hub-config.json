@@ -33,7 +33,7 @@
     ],
     "locks": [],
     "plan": "tier-1-standard",
-    "registryVersion": "2.3.0",
+    "registryVersion": "2.4.0",
     "rev": 1,
     "services": [
       "site",

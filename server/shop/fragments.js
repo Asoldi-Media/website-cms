@@ -5,6 +5,8 @@
 import { formatLocal } from './bookings.js';
 import { minorFactor } from './money.js';
 import { productVariants, variantLabel, variantPricing, variantStockQty } from './product.js';
+import { isPublicProduct } from '../catalog.js';
+import { descriptionText } from '../description.js';
 import { fmt, formatMinor, localizeSetting, storefrontStrings } from '../i18n/index.js';
 import { noticeFragment } from '../page-shell.js';
 import { buildPath } from '../routes-map.js';
@@ -188,20 +190,36 @@ function hiddenInput(name, value) {
 }
 
 /**
- * Variant, quantity, price, stock, booking, gift card and extras, or the closed and display states.
- * The form posts to `/api/cms/cart/add`. The date picker is its own GET form.
+ * The notify-me form, or the thanks line after a sign-up. Empty when neither flag is set,
+ * so every other product state stays as it was.
  * @param {object} options
  */
-export function productBuyFragment({ product, settings, providers = [], strings, routes, shopMode = 'sell', variantId = '', date = '', slots = null, now = Date.now(), seed = null, contact = '' } = {}) {
+export function notifyFormFragment({ product, strings, notify = false, notified = false } = {}) {
+  if (!notify && !notified) return '';
+  const s = table(strings);
+  const done = notified ? `<p>${esc(s.product.notifyDone)}</p>` : '';
+  if (!notify || !product) return done;
+  const label = s.product.notifyConsent;
+  return `${done}<form method="post" action="/api/cms/email/waitlist" enctype="application/x-www-form-urlencoded">${hiddenInput('productId', product.id)}<label for="notify-email">${esc(s.product.notifyEmail)}</label><input id="notify-email" type="email" name="email" maxlength="320" required autocomplete="email"><label class="check"><input type="checkbox" name="consent" value="1" required> <span>${esc(label)}</span></label>${hiddenInput('consentText', label)}<input type="hidden" name="_gotcha" value=""><button class="${btnClass(null)}" type="submit">${esc(s.product.notifySubmit)}</button></form>`;
+}
+
+/**
+ * Variant, quantity, price, stock, booking, gift card and extras, or the closed and display states.
+ * The form posts to `/api/cms/cart/add`. The date picker is its own GET form.
+ * `notify` adds the waitlist form. `notified` adds the thanks line.
+ * @param {object} options
+ */
+export function productBuyFragment({ product, settings, providers = [], strings, routes, shopMode = 'sell', variantId = '', date = '', slots = null, now = Date.now(), seed = null, contact = '', notify = false, notified = false } = {}) {
   const s = table(strings);
   const currency = settings?.currency;
   const href = contact || contactHref(seed);
   const link = `<p><a class="${btnClass(seed, true)}" href="${esc(href)}">${esc(s.product.contact)}</a></p>`;
   if (shopMode === 'none') return '';
-  if (shopMode === 'closed') return `<p>${esc(s.product.comingSoon)}</p>${link}`;
-  if (shopMode === 'display') return link;
+  const extra = notifyFormFragment({ product, strings: s, notify, notified });
+  if (shopMode === 'closed') return `<p>${esc(s.product.comingSoon)}</p>${link}${extra}`;
+  if (shopMode === 'display') return `${link}${extra}`;
   if (!product) return '';
-  if (product.contactInsteadOfPrice || typeof product.price === 'string' || (product.plan && product.plan.ctaMode !== 'buy')) return `<p>${esc(s.product.contactToOrder)}</p>${link}`;
+  if (product.contactInsteadOfPrice || typeof product.price === 'string' || (product.plan && product.plan.ctaMode !== 'buy')) return `<p>${esc(s.product.contactToOrder)}</p>${link}${extra}`;
   const variants = productVariants(product);
   const chosen = variants.find((variant) => variant.id === variantId) || variants[0];
   const fields = [priceHtml(product, chosen, currency, s, now)];
@@ -266,9 +284,40 @@ export function productBuyFragment({ product, settings, providers = [], strings,
   const label = product.kind === 'booking' ? s.product.pickSlot : s.product.addToCart;
   const reserveBooking = product.kind === 'booking' && settings.bookings?.payMode !== 'prepay';
   if (!providers.length && !reserveBooking) {
-    return `${fields.join('')}<p>${esc(s.product.orderingNotSetUp)}</p>${link}`;
+    return `${fields.join('')}<p>${esc(s.product.orderingNotSetUp)}</p>${link}${extra}`;
   }
-  return `${fields.join('')}<form method="post" action="/api/cms/cart/add">${hiddenInput('product', product.id)}${controls.join('')}<button class="${btnClass(seed)}" type="submit"${canBuy ? '' : ' disabled'}>${esc(label)}</button></form>`;
+  return `${fields.join('')}<form method="post" action="/api/cms/cart/add">${hiddenInput('product', product.id)}${controls.join('')}<button class="${btnClass(seed)}" type="submit"${canBuy ? '' : ' disabled'}>${esc(label)}</button></form>${extra}`;
+}
+
+function shortText(product) {
+  const subtitle = String(product?.subtitle || '').replace(/\s+/g, ' ').trim();
+  if (subtitle) return subtitle;
+  const text = descriptionText(product?.description).replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  return text.length > 160 ? `${text.slice(0, 159)}\u2026` : text;
+}
+
+/**
+ * The booking page: public booking products, or the closed and display states.
+ * Shop mode `none` is a 404 from the storefront, not this fragment.
+ * @param {object} options
+ */
+export function bookingFragment({ products = [], settings, strings, routes, shopMode = 'sell', seed = null, now = Date.now() } = {}) {
+  const s = table(strings);
+  const href = contactHref(seed);
+  const link = `<p><a class="${btnClass(seed, true)}" href="${esc(href)}">${esc(s.product.contact)}</a></p>`;
+  const title = `<h1>${esc(s.booking.title)}</h1>`;
+  if (shopMode === 'closed') return `${title}<p>${esc(s.product.comingSoon)}</p>${link}`;
+  if (shopMode === 'display') return `${title}${link}`;
+  const currency = settings?.currency;
+  const items = (products || []).filter((product) => product && product.kind === 'booking' && isPublicProduct(product));
+  if (!items.length) return `${title}<p>${esc(s.booking.empty)}</p>`;
+  const rows = items.map((product) => {
+    const path = productHref(product.id, routes);
+    const blurb = shortText(product);
+    return `<li><a href="${esc(path)}">${esc(product.name)}</a>${blurb ? `<p>${esc(blurb)}</p>` : ''}${priceHtml(product, null, currency, s, now)}</li>`;
+  }).join('');
+  return `${title}<ul>${rows}</ul>`;
 }
 
 function productList(title, products, routes) {
@@ -281,7 +330,7 @@ function productList(title, products, routes) {
  * The product body for the shell: image, name, price, buy form, description, reviews and related products.
  * @param {object} options
  */
-export function productFragment({ product, products = [], settings, providers = [], strings, routes, shopMode = 'sell', reviews = [], rating = null, variantId = '', date = '', slots = null, now = Date.now(), seed = null, error = '' } = {}) {
+export function productFragment({ product, products = [], settings, providers = [], strings, routes, shopMode = 'sell', reviews = [], rating = null, variantId = '', date = '', slots = null, now = Date.now(), seed = null, error = '', notify = false, notified = false } = {}) {
   const s = table(strings);
   if (!product) return `<h1>${esc(s.product.notFoundTitle)}</h1><p>${esc(s.product.notFoundBody)}</p>`;
   const variants = productVariants(product);
@@ -295,7 +344,7 @@ export function productFragment({ product, products = [], settings, providers = 
   const subscription = product.kind === 'subscription'
     ? `<p>${product.subscription.trialDays ? esc(fmt(s.product.trial, { days: product.subscription.trialDays })) : esc(s.product.renews)}</p>`
     : '';
-  return `${testNotice(settings, s)}${error ? noticeFragment(error, { tone: 'error' }) : ''}${image ? `<img src="${esc(image)}" alt="${esc(product.name)}">` : ''}<h1>${esc(product.name)}</h1>${product.subtitle ? `<p>${esc(product.subtitle)}</p>` : ''}${subscription}${productBuyFragment({ product, settings, providers, strings: s, routes, shopMode, variantId, date, slots, now, seed })}${product.description ? richText(product.description) : ''}${product.included?.length ? `<ul>${product.included.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>` : ''}${product.allergens ? `<p>${esc(fmt(s.product.allergens, { text: product.allergens }))}</p>` : ''}<p>${esc(s.product.vatIncluded)}</p>${reviewList}${productList(s.product.related, related, routes)}`;
+  return `${testNotice(settings, s)}${error ? noticeFragment(error, { tone: 'error' }) : ''}${image ? `<img src="${esc(image)}" alt="${esc(product.name)}">` : ''}<h1>${esc(product.name)}</h1>${product.subtitle ? `<p>${esc(product.subtitle)}</p>` : ''}${subscription}${productBuyFragment({ product, settings, providers, strings: s, routes, shopMode, variantId, date, slots, now, seed, notify, notified })}${product.description ? richText(product.description) : ''}${product.included?.length ? `<ul>${product.included.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>` : ''}${product.allergens ? `<p>${esc(fmt(s.product.allergens, { text: product.allergens }))}</p>` : ''}<p>${esc(s.product.vatIncluded)}</p>${reviewList}${productList(s.product.related, related, routes)}`;
 }
 
 function crossSell(lines, products) {

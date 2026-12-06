@@ -1,6 +1,7 @@
 /** Product and category fields shared by the store and GET /api/cms/catalog. */
 import { esc, htmlToText, safeUrl, sanitizeRich } from './sanitize.js';
 import { descriptionText, isDescriptionMarkup } from './description.js';
+import { publicValues } from './field-types.js';
 import { parseMajor } from './shop/money.js';
 import { normalizeCommerceFields, productVariants, publicCommerce, variantPricing } from './shop/product.js';
 export const CATALOG_TYPES = ['menu', 'tiers', 'normal'];
@@ -512,7 +513,8 @@ function sortProducts(products, sort) {
     });
 }
 
-function fold(text) {
+/** Fold case and accents so a search token matches ae, o and a for the Scandinavian letters. */
+export function fold(text) {
     return String(text ?? '')
         .toLowerCase()
         .replace(/æ/g, 'ae')
@@ -836,25 +838,33 @@ export function normalizeProduct(raw, { defaultProductType = null } = {}) {
         updatedAt: raw.updatedAt || createdAt,
     };
 }
-/** One category. Empty names are dropped. */
+/** One category. A row without a parent or a handle gets parentId null and a handle from its name. */
 export function normalizeCategory(raw) {
     if (!raw || typeof raw !== 'object')
         return null;
     const createdAt = raw.createdAt || new Date().toISOString();
+    const name = String(raw.name || '');
+    const id = String(raw.id || '');
+    const stored = typeof raw.handle === 'string' ? raw.handle.trim() : '';
     return {
-        id: String(raw.id || ''),
-        name: String(raw.name || ''),
+        id,
+        name,
+        parentId: raw.parentId ? String(raw.parentId) : null,
+        handle: stored || slugifyHandle(name) || slugifyHandle(id) || 'category',
         sortOrder: Number.isFinite(Number(raw.sortOrder)) ? Number(raw.sortOrder) : 0,
         createdAt,
         updatedAt: raw.updatedAt || createdAt,
     };
 }
-/** Product fields the storefront catalog endpoint returns. `publicIds` hides related products that are not active. */
-export function publicProduct(product, { publicIds } = {}) {
+/**
+ * Product fields the storefront catalog endpoint returns. `publicIds` hides related products that are not active.
+ * `fields` is the custom-field schema. With no schema the payload has no `custom` key.
+ */
+export function publicProduct(product, { publicIds, fields } = {}) {
     if (!product)
         return null;
     const visible = (ids) => (publicIds ? (ids || []).filter((id) => publicIds.has(id)) : (ids || []));
-    return {
+    const out = {
         ...publicCommerce(product),
         id: product.id,
         status: product.status || 'active',
@@ -893,14 +903,22 @@ export function publicProduct(product, { publicIds } = {}) {
         soldOut: product.soldOut,
         sortOrder: product.sortOrder,
     };
+    if (Array.isArray(fields))
+        out.custom = publicValues(fields, product.custom);
+    return out;
 }
-/** Category fields the storefront catalog endpoint returns. */
+/** Category fields the storefront catalog endpoint returns. parentId and handle are added only when the row has them. */
 export function publicCategory(category) {
     if (!category)
         return null;
-    return {
+    const out = {
         id: category.id,
         name: category.name,
         sortOrder: category.sortOrder,
     };
+    if (Object.prototype.hasOwnProperty.call(category, 'parentId'))
+        out.parentId = category.parentId == null || category.parentId === '' ? null : category.parentId;
+    if (Object.prototype.hasOwnProperty.call(category, 'handle') && category.handle)
+        out.handle = category.handle;
+    return out;
 }

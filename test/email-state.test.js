@@ -74,6 +74,8 @@ test('a footer newsletter form with only an e-mail makes a pending_doi contact; 
     assert.equal(mail.to, 'kari@example.com');
     const token = confirmToken(mail);
     assert.ok(token, 'the mail carries the confirmation link');
+    assert.match(mail.html, /Avsender:/);
+    assert.match(mail.html, /\{\{\s*preferencesUrl\s*\}\}/);
 
     // A page view of the link changes nothing (mail scanners follow links); the POST confirms.
     const page = await fetch(`${base}/email/confirm?token=${encodeURIComponent(token)}`);

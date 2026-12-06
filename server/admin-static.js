@@ -44,7 +44,13 @@ function mountSeoAndTracker(app, { publicPath, siteSeed, siteSeedPath, cms }) {
     const sitemapRoute = express.Router({ caseSensitive: true, strict: true });
     sitemapRoute.get('/sitemap.xml', (req, res, next) => {
         const found = cms || cmsFromApp(app);
-        sitemap ||= createSeoSitemap({ ...seedOptions, publicPath, store: found?.store || null, dataPath: found?.dataPath || '' });
+        sitemap ||= createSeoSitemap({
+            ...seedOptions,
+            publicPath,
+            store: found?.store || null,
+            dataPath: found?.dataPath || '',
+            partnerPath: (seed) => (cms || cmsFromApp(app))?.partnerLinks?.sitemapPath?.(seed) || '',
+        });
         return sitemap(req, res, next);
     });
     app.use(sitemapRoute);

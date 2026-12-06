@@ -3,9 +3,13 @@ import { readFileSync, existsSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import bcrypt from 'bcryptjs';
 import { assignHandles, inputText, nextHandle, normalizeCategory, normalizePrice, normalizeProduct, pruneProductRefs, slugifyHandle, upgradeLegacyProduct } from './catalog.js';
+import { categoryHandle, categoryTreeError, takenCategorySlugs } from './categories.js';
+import { collectionHandle, findCollection, normalizeCollection, takenCollectionSlugs, validateCollectionRules } from './collections.js';
+import { applyCustomValues, validateCustomFieldList } from './custom-fields.js';
 import { normalizeOrder, normalizeSettings } from './orders.js';
 import { filterLeads, normalizeLead, normalizeList, slugifyListName } from './leads.js';
 import { normalizePost, publishDuePost, slugify as slugifyPost } from './blog.js';
+import { pushRevision } from './posts/revisions.js';
 import { normalizeRank, normalizeUserLang, publicUser } from './ranks.js';
 import { normalizeAnalytics } from './analytics.js';
 import { normalizePayments } from './payments.js';
@@ -20,14 +24,21 @@ export function createStore(dataPath) {
     const ADMIN_PATH = join(dir, 'admin.json');
     const PRODUCTS_PATH = join(dir, 'products.json');
     const CATEGORIES_PATH = join(dir, 'categories.json');
+    const COLLECTIONS_PATH = join(dir, 'collections.json');
+    const CUSTOM_FIELDS_PATH = join(dir, 'custom-fields.json');
     const ORDERS_PATH = join(dir, 'orders.json');
     const SETTINGS_PATH = join(dir, 'settings.json');
     const LISTS_PATH = join(dir, 'lists.json');
     const LEADS_PATH = join(dir, 'leads.json');
     const POSTS_PATH = join(dir, 'posts.json');
+    const BLOG_PULL_TOMBSTONES_PATH = join(dir, 'blog-queue-tombstones.json');
+    const BLOG_AUTO_PATH = join(dir, 'blog-auto.json');
+    const BLOG_PULL_TOMBSTONE_MS = 365 * 24 * 60 * 60 * 1000;
     const ANALYTICS_PATH = join(dir, 'analytics.json');
     const PAYMENTS_PATH = join(dir, 'payments.json');
     const SUBMISSIONS_PATH = join(dir, 'submissions.json'); // inbox-type form submissions
+    /** Optional rules for posts (regulated sites): set by setPostRules, see server/regulated.js. */
+    let postRules = null;
     function ensureDir() {
         if (!existsSync(dir))
             mkdirSync(dir, { recursive: true });
@@ -139,6 +150,56 @@ export function createStore(dataPath) {
     }
     function nextId() {
         return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    }
+    function revisionAuthor(author) {
+        return String(author?.id || author?.userId || '');
+    }
+    /** categoryId and categoryIds, with the legacy id kept first when it was missing from the list. */
+    function productCategoryIds(product) {
+        const ids = Array.isArray(product?.categoryIds) ? product.categoryIds.filter(Boolean) : [];
+        if (product?.categoryId && !ids.includes(product.categoryId))
+            return [product.categoryId, ...ids];
+        return ids;
+    }
+    function readCollections() {
+        const rows = readJson(COLLECTIONS_PATH, []);
+        return (Array.isArray(rows) ? rows : [])
+            .map((row) => normalizeCollection(row))
+            .filter(Boolean)
+            .sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title));
+    }
+    function writeCollections(collections) {
+        writeJson(COLLECTIONS_PATH, collections.map((row) => normalizeCollection(row)).filter(Boolean));
+    }
+    function customFieldDefinitions() {
+        const raw = readJson(CUSTOM_FIELDS_PATH, null);
+        if (!Array.isArray(raw) || !raw.length)
+            return null;
+        const parsed = validateCustomFieldList(raw);
+        return parsed.ok ? parsed.definitions : null;
+    }
+    function checkedCustom(custom) {
+        const definitions = customFieldDefinitions();
+        if (!definitions)
+            return { ok: true };
+        const applied = applyCustomValues(custom, definitions);
+        if (!applied.ok)
+            return { ok: false, status: 422, error: 'Invalid custom fields', errors: applied.errors };
+        return { ok: true, custom: applied.custom };
+    }
+    function collectionRules(input) {
+        if (input.rules === undefined)
+            return { ok: true, rules: { match: 'all', conditions: [] } };
+        return validateCollectionRules(input.rules);
+    }
+    function collectionSlug(input, rows, exceptId) {
+        const used = takenCollectionSlugs(rows, exceptId);
+        if (input.handle == null || String(input.handle).trim() === '')
+            return { ok: true, handle: collectionHandle(input.title, used) };
+        const slug = slugifyHandle(input.handle);
+        if (!slug)
+            return { ok: false, error: 'Invalid handle' };
+        return { ok: true, handle: used.has(slug) ? collectionHandle(slug, used) : slug };
     }
     return {
         async hashPassword(plain) {
@@ -281,8 +342,8 @@ export function createStore(dataPath) {
         getCategoryById(id) {
             return readCategories().find((category) => category.id === id) || null;
         },
-        createCategory({ name, sortOrder }) {
-            const trimmed = String(name || '').trim();
+        createCategory(input = {}) {
+            const trimmed = String(input?.name || '').trim();
             if (!trimmed)
                 return { ok: false, error: 'Category name is required' };
             const categories = readCategories();
@@ -291,59 +352,212 @@ export function createStore(dataPath) {
             }
             const now = new Date().toISOString();
             const maxSort = categories.reduce((max, category) => Math.max(max, category.sortOrder || 0), -1);
+            const used = takenCategorySlugs(categories);
+            let handle;
+            if (input.handle == null || String(input.handle).trim() === '')
+                handle = categoryHandle(trimmed, used);
+            else {
+                const slug = slugifyHandle(input.handle);
+                if (!slug)
+                    return { ok: false, error: 'Invalid handle' };
+                handle = used.has(slug) ? categoryHandle(slug, used) : slug;
+            }
             const category = normalizeCategory({
                 id: nextId(),
                 name: trimmed,
-                sortOrder: Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : maxSort + 1,
+                parentId: input.parentId ? String(input.parentId) : null,
+                handle,
+                sortOrder: Number.isFinite(Number(input.sortOrder)) ? Number(input.sortOrder) : maxSort + 1,
                 createdAt: now,
                 updatedAt: now,
             });
+            const problem = categoryTreeError([...categories, category]);
+            if (problem)
+                return { ok: false, status: 422, error: problem };
             categories.push(category);
             writeCategories(categories);
             return { ok: true, category };
         },
-        updateCategory(id, { name, sortOrder }) {
+        updateCategory(id, input = {}) {
             const categories = readCategories();
             const i = categories.findIndex((category) => category.id === id);
             if (i === -1)
                 return { ok: false, error: 'Category not found' };
-            if (name !== undefined) {
-                const trimmed = String(name || '').trim();
+            const body = input && typeof input === 'object' ? input : {};
+            const next = categories.map((category) => ({ ...category }));
+            const current = next[i];
+            if (body.name !== undefined) {
+                const trimmed = String(body.name || '').trim();
                 if (!trimmed)
                     return { ok: false, error: 'Category name is required' };
-                if (categories.some((category) => category.name.toLowerCase() === trimmed.toLowerCase() && category.id !== id)) {
+                if (next.some((category) => category.name.toLowerCase() === trimmed.toLowerCase() && category.id !== id)) {
                     return { ok: false, error: 'Category already exists' };
                 }
-                categories[i].name = trimmed;
+                current.name = trimmed;
             }
-            if (sortOrder !== undefined) {
-                categories[i].sortOrder = Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : categories[i].sortOrder;
+            if (body.sortOrder !== undefined) {
+                current.sortOrder = Number.isFinite(Number(body.sortOrder)) ? Number(body.sortOrder) : current.sortOrder;
             }
-            categories[i].updatedAt = new Date().toISOString();
-            writeCategories(categories);
-            return { ok: true, category: categories[i] };
+            if (Object.prototype.hasOwnProperty.call(body, 'parentId'))
+                current.parentId = body.parentId ? String(body.parentId) : null;
+            if (Object.prototype.hasOwnProperty.call(body, 'handle')) {
+                const slug = slugifyHandle(body.handle);
+                if (!slug)
+                    return { ok: false, error: 'Invalid handle' };
+                const used = takenCategorySlugs(next, id);
+                current.handle = used.has(slug) ? categoryHandle(slug, used) : slug;
+            }
+            current.updatedAt = new Date().toISOString();
+            const problem = categoryTreeError(next);
+            if (problem)
+                return { ok: false, status: 422, error: problem };
+            writeCategories(next);
+            return { ok: true, category: next[i] };
         },
-        deleteCategory(id) {
+        deleteCategory(id, { moveTo } = {}) {
             const categories = readCategories();
-            const filtered = categories.filter((category) => category.id !== id);
-            if (filtered.length === categories.length)
+            if (!categories.some((category) => category.id === id))
                 return { ok: false, error: 'Category not found' };
-            writeCategories(filtered);
             const products = readProducts();
+            const occupied = categories.some((category) => category.parentId === id) || products.some((product) => productCategoryIds(product).includes(id));
+            const destination = moveTo == null || moveTo === '' ? '' : String(moveTo);
+            if (occupied && !destination)
+                return { ok: false, status: 409, error: 'Category has products or subcategories. Pass moveTo to move them.' };
+            if (occupied && (destination === id || !categories.some((category) => category.id === destination)))
+                return { ok: false, status: 422, error: 'moveTo must be a different category that exists' };
+            const now = new Date().toISOString();
+            let nextCategories = categories.filter((category) => category.id !== id);
+            if (occupied)
+                nextCategories = nextCategories.map((category) => (category.parentId === id ? { ...category, parentId: destination, updatedAt: now } : category));
+            const problem = categoryTreeError(nextCategories);
+            if (problem)
+                return { ok: false, status: 422, error: problem };
             let changed = false;
-            for (const product of products) {
-                const ids = Array.isArray(product.categoryIds) ? product.categoryIds : [];
-                if (product.categoryId !== id && !ids.includes(id))
-                    continue;
-                const categoryIds = ids.filter((item) => item !== id);
-                product.categoryIds = categoryIds;
-                product.categoryId = categoryIds[0] || '';
-                product.updatedAt = new Date().toISOString();
+            const nextProducts = products.map((product) => {
+                const ids = productCategoryIds(product);
+                if (!ids.includes(id))
+                    return product;
+                const categoryIds = [];
+                for (const item of ids) {
+                    const nextIdValue = item === id ? destination : item;
+                    if (nextIdValue && !categoryIds.includes(nextIdValue))
+                        categoryIds.push(nextIdValue);
+                }
                 changed = true;
-            }
+                return { ...product, categoryIds, categoryId: categoryIds[0] || '', updatedAt: now };
+            });
+            writeCategories(nextCategories);
             if (changed)
-                writeProducts(products);
+                writeProducts(nextProducts);
             return { ok: true };
+        },
+        getAllCollections() {
+            return readCollections();
+        },
+        getCollection(idOrHandle) {
+            return findCollection(readCollections(), idOrHandle);
+        },
+        createCollection(input = {}) {
+            const title = String(input?.title || '').trim();
+            if (!title)
+                return { ok: false, error: 'Title is required' };
+            const kind = input.kind === undefined || input.kind === 'manual' ? 'manual' : (input.kind === 'smart' ? 'smart' : '');
+            if (!kind)
+                return { ok: false, error: 'Invalid kind' };
+            if (input.productIds !== undefined && !Array.isArray(input.productIds))
+                return { ok: false, status: 422, code: 'invalid_products', error: 'productIds must be a list' };
+            const rules = collectionRules(input);
+            if (!rules.ok)
+                return rules;
+            const rows = readCollections();
+            const slug = collectionSlug({ ...input, title }, rows);
+            if (!slug.ok)
+                return slug;
+            const now = new Date().toISOString();
+            const maxSort = rows.reduce((max, row) => Math.max(max, row.sortOrder || 0), -1);
+            const collection = normalizeCollection({
+                id: nextId(),
+                title,
+                kind,
+                handle: slug.handle,
+                productIds: input.productIds === undefined ? [] : input.productIds,
+                rules: rules.rules,
+                sortOrder: input.sortOrder !== undefined ? input.sortOrder : maxSort + 1,
+                createdAt: now,
+                updatedAt: now,
+            });
+            rows.push(collection);
+            writeCollections(rows);
+            return { ok: true, collection };
+        },
+        updateCollection(id, input = {}) {
+            const rows = readCollections();
+            const i = rows.findIndex((row) => row.id === id);
+            if (i === -1)
+                return { ok: false, error: 'Collection not found' };
+            const body = input && typeof input === 'object' ? input : {};
+            const current = { ...rows[i] };
+            if (body.title !== undefined) {
+                const title = String(body.title || '').trim();
+                if (!title)
+                    return { ok: false, error: 'Title is required' };
+                current.title = title;
+            }
+            if (body.kind !== undefined) {
+                if (body.kind !== 'manual' && body.kind !== 'smart')
+                    return { ok: false, error: 'Invalid kind' };
+                current.kind = body.kind;
+            }
+            if (body.rules !== undefined || current.kind === 'smart') {
+                const rules = collectionRules({ rules: body.rules !== undefined ? body.rules : current.rules });
+                if (!rules.ok)
+                    return rules;
+                current.rules = rules.rules;
+            }
+            if (Object.prototype.hasOwnProperty.call(body, 'productIds')) {
+                if (!Array.isArray(body.productIds))
+                    return { ok: false, status: 422, code: 'invalid_products', error: 'productIds must be a list' };
+                current.productIds = body.productIds;
+            }
+            if (body.sortOrder !== undefined)
+                current.sortOrder = Number.isFinite(Number(body.sortOrder)) ? Number(body.sortOrder) : current.sortOrder;
+            if (Object.prototype.hasOwnProperty.call(body, 'handle')) {
+                const slug = collectionSlug({ handle: body.handle, title: current.title }, rows, id);
+                if (!slug.ok)
+                    return slug;
+                current.handle = slug.handle;
+            }
+            current.updatedAt = new Date().toISOString();
+            const collection = normalizeCollection(current);
+            const problem = current.kind === 'smart' ? validateCollectionRules(collection.rules) : { ok: true };
+            if (!problem.ok)
+                return problem;
+            rows[i] = collection;
+            writeCollections(rows);
+            return { ok: true, collection };
+        },
+        deleteCollection(id) {
+            const rows = readCollections();
+            const next = rows.filter((row) => row.id !== id);
+            if (next.length === rows.length)
+                return { ok: false, error: 'Collection not found' };
+            writeCollections(next);
+            return { ok: true };
+        },
+        getCustomFields() {
+            const raw = readJson(CUSTOM_FIELDS_PATH, []);
+            return Array.isArray(raw) ? raw : [];
+        },
+        /** Validated definitions, or null when no schema is stored. */
+        getCustomFieldSchema() {
+            return customFieldDefinitions();
+        },
+        saveCustomFields(input) {
+            const parsed = validateCustomFieldList(input);
+            if (!parsed.ok)
+                return parsed;
+            writeJson(CUSTOM_FIELDS_PATH, parsed.definitions);
+            return { ok: true, definitions: parsed.definitions };
         },
         getAllProducts() {
             return readProducts().sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
@@ -380,8 +594,12 @@ export function createStore(dataPath) {
                     return { ok: false, error: 'Handle is taken', code: 'handle-taken', suggestion: nextHandle(slug, used) };
                 handle = slug;
             }
+            const customCheck = checkedCustom(input?.custom);
+            if (!customCheck.ok)
+                return customCheck;
             const product = normalizeProduct({
                 ...input,
+                ...(customCheck.custom !== undefined ? { custom: customCheck.custom } : {}),
                 id: nextId(),
                 name,
                 handle,
@@ -448,6 +666,15 @@ export function createStore(dataPath) {
                 const rest = (current.categoryIds || []).slice(1);
                 merged.categoryIds = categoryId ? [categoryId, ...rest.filter((item) => item !== categoryId)] : rest;
                 merged.categoryId = categoryId;
+            }
+            // Only a save that sends custom values is checked against the schema: a stock
+            // adjust or a status toggle must not fail on a field added after the product.
+            if (Object.prototype.hasOwnProperty.call(body, 'custom')) {
+                const customCheck = checkedCustom(merged.custom);
+                if (!customCheck.ok)
+                    return customCheck;
+                if (customCheck.custom !== undefined)
+                    merged.custom = customCheck.custom;
             }
             const next = normalizeProduct(merged);
             if (!String(next.name || '').trim())
@@ -772,13 +999,17 @@ export function createStore(dataPath) {
             writeJson(LEADS_PATH, next);
             return { ok: true };
         },
+        /** `{gate(next, previous, meta), holds(post)}` or null. `holds` answers the version a due post is kept as (pending), or null. */
+        setPostRules(rules) {
+            postRules = rules && typeof rules === 'object' ? rules : null;
+        },
         getAllPosts() {
             const now = new Date();
             const rows = readJson(POSTS_PATH, []);
             let changed = false;
             const posts = (Array.isArray(rows) ? rows : [])
                 .map((row) => {
-                const next = publishDuePost(row, now);
+                const next = publishDuePost(row, now, { hold: postRules?.holds });
                 if (next && row && next.status !== row.status)
                     changed = true;
                 return next;
@@ -796,7 +1027,7 @@ export function createStore(dataPath) {
             const needle = String(slug || '').trim().toLowerCase();
             return this.getAllPosts().find((post) => post.slug === needle || post.id === needle) || null;
         },
-        createPost(input, author = {}) {
+        createPost(input, author = {}, meta = {}) {
             const title = String(input?.title || '').trim();
             if (!title)
                 return { ok: false, error: 'Title is required' };
@@ -815,17 +1046,25 @@ export function createStore(dataPath) {
                 publishedAt: input?.status === 'published' ? input?.publishedAt || now : input?.publishedAt || '',
                 createdAt: now,
                 updatedAt: now,
+                revisions: undefined,
+                approval: undefined,
             });
-            posts.unshift(post);
+            const gated = postRules?.gate ? postRules.gate(post, null, { by: author.id || author.username || author.name || '', ...meta }) : { ok: true, post };
+            if (!gated.ok)
+                return gated;
+            const stored = gated.post;
+            stored.revisions = pushRevision(null, stored, { now, by: revisionAuthor(author) });
+            posts.unshift(stored);
             writeJson(POSTS_PATH, posts);
-            return { ok: true, post };
+            return { ok: true, post: stored };
         },
-        updatePost(id, input, author = {}) {
+        updatePost(id, input, author = {}, meta = {}) {
             const posts = this.getAllPosts();
             const i = posts.findIndex((post) => post.id === id);
             if (i === -1)
                 return { ok: false, error: 'Post not found' };
             const current = posts[i];
+            const now = new Date().toISOString();
             const next = normalizePost({
                 ...current,
                 ...input,
@@ -834,18 +1073,79 @@ export function createStore(dataPath) {
                 authorId: current.authorId || author.id || '',
                 authorName: input?.authorName || current.authorName || author.name || author.username || '',
                 createdAt: current.createdAt,
-                updatedAt: new Date().toISOString(),
+                updatedAt: now,
+                revisions: current.revisions,
                 publishedAt: input?.status === 'published' && !current.publishedAt
-                    ? new Date().toISOString()
+                    ? (String(input?.publishedAt || '').trim() || now)
                     : input?.publishedAt !== undefined
                         ? input.publishedAt
                         : current.publishedAt,
             });
             if (!next.title)
                 return { ok: false, error: 'Title is required' };
-            posts[i] = next;
+            const gated = postRules?.gate ? postRules.gate(next, current, { by: author.id || author.username || author.name || '', ...meta }) : { ok: true, post: next };
+            if (!gated.ok)
+                return gated;
+            const stored = gated.post;
+            stored.revisions = pushRevision(current, stored, { now, by: revisionAuthor(author) });
+            posts[i] = stored;
             writeJson(POSTS_PATH, posts);
-            return { ok: true, post: next };
+            return { ok: true, post: stored };
+        },
+        restorePostRevision(id, n, author = {}) {
+            const posts = this.getAllPosts();
+            const i = posts.findIndex((post) => post.id === id);
+            if (i === -1)
+                return { ok: false, error: 'Post not found' };
+            const current = posts[i];
+            const revision = (current.revisions || []).find((row) => row.n === Number(n));
+            if (!revision)
+                return { ok: false, error: 'Revision not found' };
+            const now = new Date().toISOString();
+            const next = normalizePost({
+                ...current,
+                title: revision.title,
+                excerpt: revision.excerpt,
+                blocks: revision.blocks,
+                categories: revision.categories,
+                tags: revision.tags,
+                status: revision.status,
+                updatedAt: now,
+                revisions: current.revisions,
+            });
+            const gated = postRules?.gate ? postRules.gate(next, current, { by: author.id || author.username || author.name || '' }) : { ok: true, post: next };
+            if (!gated.ok)
+                return gated;
+            const stored = gated.post;
+            stored.revisions = pushRevision(current, stored, { now, by: revisionAuthor(author) });
+            posts[i] = stored;
+            writeJson(POSTS_PATH, posts);
+            return { ok: true, post: stored };
+        },
+        publishDuePosts(now = new Date()) {
+            if (!existsSync(POSTS_PATH))
+                return 0;
+            const when = now instanceof Date ? now : new Date(now);
+            const rows = readJson(POSTS_PATH, []);
+            if (!Array.isArray(rows) || !rows.length)
+                return 0;
+            let flipped = 0;
+            const posts = [];
+            for (const row of rows) {
+                const next = publishDuePost(row, when, { hold: postRules?.holds });
+                if (!next || !next.id) {
+                    posts.push(row);
+                    continue;
+                }
+                const before = String(row?.status || '').trim().toLowerCase();
+                if (before === 'scheduled' && next.status === 'published')
+                    flipped += 1;
+                posts.push(next);
+            }
+            if (!flipped)
+                return 0;
+            writeJson(POSTS_PATH, posts);
+            return flipped;
         },
         deletePost(id) {
             const posts = this.getAllPosts();
@@ -854,6 +1154,66 @@ export function createStore(dataPath) {
                 return { ok: false, error: 'Post not found' };
             writeJson(POSTS_PATH, filtered);
             return { ok: true };
+        },
+        /** Pulled item ids, so a post the client deleted is not created again. */
+        blogPullTombstones() {
+            const rows = readJson(BLOG_PULL_TOMBSTONES_PATH, []);
+            return Array.isArray(rows) ? rows.filter((row) => row && typeof row === 'object' && row.id) : [];
+        },
+        blogPullTombstone(id) {
+            return this.blogPullTombstones().find((row) => row.id === id) || null;
+        },
+        rememberBlogPull(entry) {
+            const id = String(entry?.id || '').trim();
+            if (!id)
+                return;
+            const rows = this.blogPullTombstones().filter((row) => row.id !== id);
+            const refusedHash = String(entry.refusedHash || '');
+            const row = {
+                id,
+                contentHash: String(entry.contentHash || ''),
+                pulledAt: String(entry.pulledAt || new Date().toISOString()),
+                fingerprint: String(entry.fingerprint || ''),
+                status: String(entry.status || ''),
+                slug: String(entry.slug || ''),
+                refused: entry.refused === true,
+            };
+            if (refusedHash)
+                row.refusedHash = refusedHash;
+            if (entry.refused === true || refusedHash) {
+                row.reason = String(entry.reason || '');
+                row.blockedTerms = Array.isArray(entry.blockedTerms) ? entry.blockedTerms : [];
+            }
+            // The last ack did not land. The next tick sends it again.
+            if (entry.ackOwed === true)
+                row.ackOwed = true;
+            rows.push(row);
+            writeJson(BLOG_PULL_TOMBSTONES_PATH, rows.slice(-500));
+        },
+        /** The last cadence (0-3) saved for the automatic-posts control, or null. */
+        blogAutoCadence() {
+            const row = readJson(BLOG_AUTO_PATH, null);
+            const value = row && typeof row === 'object' ? row.postsPerWeek : null;
+            return Number.isInteger(value) && value >= 0 && value <= 3 ? value : null;
+        },
+        rememberBlogAutoCadence(value) {
+            if (!Number.isInteger(value) || value < 0 || value > 3)
+                return;
+            writeJson(BLOG_AUTO_PATH, { postsPerWeek: value });
+        },
+        expiredBlogPullTombstones(now) {
+            const cutoff = Number(now) - BLOG_PULL_TOMBSTONE_MS;
+            return this.blogPullTombstones().filter((row) => {
+                const at = Date.parse(row.pulledAt);
+                return Number.isFinite(at) && at < cutoff;
+            });
+        },
+        dropExpiredBlogPullTombstones(now) {
+            const expired = new Set(this.expiredBlogPullTombstones(now).map((row) => row.id));
+            if (!expired.size)
+                return { action: 'delete', removed: 0 };
+            writeJson(BLOG_PULL_TOMBSTONES_PATH, this.blogPullTombstones().filter((row) => !expired.has(row.id)));
+            return { action: 'delete', removed: expired.size };
         },
         getAnalytics(defaults = {}) {
             return normalizeAnalytics(readJson(ANALYTICS_PATH, {}), defaults);

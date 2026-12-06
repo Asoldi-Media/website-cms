@@ -7,7 +7,7 @@ import { useMemo, useState } from 'react';
 import { Inbox, MoreHorizontal, Plus, Trash2 } from 'lucide-react';
 import {
   Badge, Banner, Button, Calendar, Card, Checkbox, Combobox, ConfirmDialog, DataTable, DateInput, DateRange, Drawer,
-  EmptyState, IconButton, Input, KpiTile, LockBadge, Menu, Modal, MoneyInput, NumberInput, Page, Popover, ProductPicker,
+  EmptyState, IconButton, Input, KpiTile, LockBadge, Menu, Modal, MoneyInput, NumberInput, Page, Popover, ProductPicker, RichTextMini,
   RadioGroup, SaveBar, SearchInput, Section, Select, Skeleton, Sparkline, Stack, StatusBadge, Tabs, TabPanel, TagPicker,
   Textarea, Thumbnail, Toggle, Tooltip, ToastProvider, useConfirm, useDirty, useToast,
 } from './index.js';
@@ -77,6 +77,7 @@ function GalleryContent() {
   const [confirm, confirmElement] = useConfirm();
   const [tab, setTab] = useState('all');
   const [text, setText] = useState('Hei');
+  const [richText, setRichText] = useState('<p>Varm lue i merinoull.</p>');
   const [area, setArea] = useState('');
   const [select, setSelect] = useState('nb');
   const [query, setQuery] = useState('');
@@ -172,6 +173,10 @@ function GalleryContent() {
           <TagPicker label="Tagger" value={tags} onChange={setTags} suggestions={['nyhet', 'salg', 'ull', 'vinter']} />
           <ProductPicker label="Anbefalte produkter" value={products} onChange={setProducts} known={PRODUCTS} search={async (q) => PRODUCTS.filter((p) => p.name.toLowerCase().includes(q.toLowerCase()))} />
         </div>
+      </Demo>
+
+      <Demo title="Rik tekst">
+        <RichTextMini label="Produktbeskrivelse" value={richText} onChange={setRichText} hint="Overskrifter, lister og lenker." />
       </Demo>
 
       <Demo title="Faner">

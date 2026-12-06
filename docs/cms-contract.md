@@ -29,6 +29,8 @@ attributes changes. New names inside version 2 ride ordinary minor releases, so 
 `cmsCapabilities()` also returns `contractVersion`, `packageVersion` and `seedVersion` (2). Endpoint rows added after
 version 1 carry `since`.
 
+`ROUTE_KEYS` is the 2.3 list, then `legalTerms`, `legalPrivacy`, `legalCookies` and `partners` (all recorded for 2.4.0). The `search` route key is still not in the list. From 2.4.0 the public list also has `POST /api/cms/email/waitlist`, `GET /api/cms/collections`, `GET /api/cms/collections/:handle`, `GET /api/cms/discount/:code` (feature `shop.discounts`) and `GET /api/cms/feeds/google-products.xml` (feature `seo.productFeed`). The review slot names in `server/view-models/reviews.js` stay out of the live slot list until 2.5.0.
+
 ## Append-only
 
 - A name is never renamed or removed, and an existing entry never moves. New names go to the end of their list.
@@ -54,6 +56,7 @@ version 1 carry `since`.
 - `since` is the release that ships the name. `requester` is the area that asked for it (for example `binding`,
   `storefront`, `platform`, `email`, `seo`, `site-intelligence`); `implementedBy` is the area whose runtime handles it.
   A failing check names both.
+- A row with `"liveEarly": true` belongs to a name that goes live on the next train before its release (the legal page route keys of 2.4): the registry test lets it be live early and still requires it live from its release.
 - Rows for a later release are **reserved**: they document what is coming and must not be live yet. The `search`
   route key, for example, is reserved until its search page renderer ships. A reserved row may name a family
   (`reviews.*`); the release that ships it first adds a row for each name in it.
@@ -100,7 +103,7 @@ Never edit or remove an existing row; a correction is a new row plus a note.
   comments are not markup. An attribute name the CMS does not know is a warning. htmlparser2 loads on first use, so the
   rest of the CMS starts without it.
 - `cmsCapabilitiesPromptBlock()` is the closed vocabulary for the binding model: one line per vocabulary and at most
-  1,400 characters.
+  1,400 characters. It says not to invent HTTP endpoints or any name not listed here.
 
 ## Seed version 2
 
@@ -108,7 +111,7 @@ Never edit or remove an existing row; a correction is a new row plus a note.
 version) normalizes to exactly the bytes earlier releases gave (`test/fixtures/seed-v1`). A version 2 seed also keeps
 `contract`, `brand`, `publish`, `routes` (with `aliases`), `shell`, `theme`, `setup`, `funnel`, the page fields
 `pageType`, `entity`, `kindSource` and `binding`, `catalog.source` and `catalog.confirmedAt`, `seo` (an object of at most
-64 KB) and `keptFromLive`. A value that is not valid is dropped, never thrown: theme colours must be hex or `rgb()`,
+64 KB), `keptFromLive`, and `blog` when `pageSize` is a whole number from 1 to 100 (`categoryLinks` is kept only when it is `true`). A value that is not valid is dropped, never thrown: theme colours must be hex or `rgb()`,
 theme strings are at most 120 characters and cannot leave their CSS declaration, class lists are at most 200
 characters, and routes cannot point into `/api` or `/admin`.
 

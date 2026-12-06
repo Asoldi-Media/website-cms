@@ -31,6 +31,7 @@ export const KEYBOARD_COVERAGE = Object.freeze({
   Combobox: 'combobox',
   TagPicker: 'tag-picker',
   ProductPicker: 'product-picker',
+  RichTextMini: 'rich-text',
   Modal: 'modal',
   Drawer: 'drawer',
   ConfirmDialog: 'confirm',
@@ -146,7 +147,7 @@ export async function runGalleryChecks(page, { ok, fail }) {
   await page.keyboard.type('!');
   if ((await title.inputValue()).endsWith('!')) ok('Input: typing changes the value');
   else fail(`Input value: ${await title.inputValue()}`);
-  const area = page.getByLabel('Beskrivelse');
+  const area = page.getByLabel('Beskrivelse', { exact: true });
   await area.focus();
   await page.keyboard.type('a');
   if ((await area.inputValue()) === 'a') ok('Textarea: typing changes the value');
@@ -219,6 +220,21 @@ export async function runGalleryChecks(page, { ok, fail }) {
   const removeProduct = page.getByRole('button', { name: 'Fjern Lue i merinoull' });
   if (await removeProduct.count()) ok('ProductPicker: type, ArrowDown, Enter picks');
   else fail('ProductPicker did not pick Lue');
+
+  const rich = page.getByRole('textbox', { name: 'Produktbeskrivelse' });
+  await rich.waitFor({ timeout: 10000 }).catch(() => {});
+  if (await rich.count()) {
+    await rich.focus();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type(' Ny tekst');
+    if ((await rich.innerText()).includes('Ny tekst')) ok('RichTextMini: typing reaches the field');
+    else fail(`RichTextMini did not take typed text: ${JSON.stringify((await rich.innerText()).slice(0, 120))}`);
+    const bold = page.getByRole('button', { name: 'Fet', exact: true });
+    await bold.focus();
+    await page.keyboard.press('Enter');
+    if ((await bold.getAttribute('aria-pressed')) === 'true') ok('RichTextMini: the toolbar button toggles by keyboard');
+    else fail('RichTextMini bold did not toggle');
+  } else fail('RichTextMini textbox not found');
 
   const chip = page.getByRole('group', { name: 'Status' }).getByRole('button', { name: 'Betalt' });
   await chip.focus();

@@ -14,7 +14,7 @@ A version 2 seed with a `routes` object uses the route table (`server/routes-map
 
 The cart and the checkout are two steps. The cart lists the lines, the codes and the total, and links on to checkout. The checkout page is one form: email first, then delivery when the order needs it, the note, the summary, the terms and the withdrawal text, and the payment buttons. No payment button is placed before the email field.
 
-The pages are rendered inside the site shell (`renderInShell`): the published header and footer, with the shop markup in `data-cms-region="main"`. Cart, checkout, confirmation and account answers send `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex, follow`, and no ETag. A product page sends `Cache-Control: private, no-cache`. HEAD answers with the same status and an empty body.
+The pages are rendered inside the site shell (`renderInShell`): the published header and footer, with the shop markup in `data-cms-region="main"`. Cart, checkout, confirmation and account answers send `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex, follow`, and no ETag. A product page sends `Cache-Control: private, no-cache`. A generated legal page sends `Cache-Control: no-cache`. HEAD answers with the same status and an empty body.
 
 ### Confirmation
 
@@ -44,7 +44,7 @@ The product form posts to `/api/cms/cart/add`. Quantity, codes and gift cards po
 
 - `v2`, `routes`, `lang` and `strings()` describe the site.
 - `renderPage(req, res, key, { params, shellFile })` renders and sends the `cart`, `checkout`, `orderConfirmation`, `account` or `product` page (`params.slug` names the product). `shellFile` is a file in the public folder to use as the shell instead of the site shell, for a template page that keeps its own funnel step. Any other key is an error.
-- `sitePages()` is the middleware a host can mount with `mountStorefrontPages(app, router)`; `startSite` does not, because the page router calls `renderPage` itself after the SEO redirects and host guard: GET and HEAD on those routes of a version 2 site, and `next()` for everything else, for a `bind` funnel step and for a product page bound to a template.
+- `sitePages()` is the middleware a host can mount with `mountStorefrontPages(app, router)`; `startSite` does not, because the page router calls `renderPage` itself after the SEO redirects and host guard: GET and HEAD on those routes of a version 2 site, and `next()` for everything else, for a `bind` funnel step and for a product page bound to a template. `sitePages()` serves the legal routes without looking at the public folder. The template wins only through the page router, which calls `renderLegalPage` for a legal route that has no template file.
 - `view` gives the account pages the same layout, message page and response headers.
 
 ## Later

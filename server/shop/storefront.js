@@ -10,12 +10,16 @@ import { clearCart, cartCount, emptyCart, readCart, readOrderRef, writeCart, wri
 import { hashToken } from './index.js';
 import { lineKey } from './pricing.js';
 import { normalizeCode } from './discounts.js';
+import { discountHandoff, mountDiscountRoute } from './discount-links.js';
+import { touchForCheckout } from '../attribution.js';
+import { checkoutCapiFields } from '../integrations/meta-capi.js';
 import { normalizeGiftcardCode } from './giftcards.js';
 import { productJsonLd } from './product.js';
 import { isPublicProduct } from '../catalog.js';
+import { productRating } from '../reviews.js';
 import { sellerBlock } from './documents.js';
 import { cartPage, layout, messagePage, productPage, resultPage } from './pages.js';
-import { cartFragment, checkoutFragment, messageFragment, productBuyFragment, productFragment, resultFragment } from './fragments.js';
+import { bookingFragment, cartFragment, checkoutFragment, messageFragment, productBuyFragment, productFragment, resultFragment } from './fragments.js';
 import { minorFactor } from './money.js';
 import { clientIp as requestAddress } from '../login-limiter.js';
 import { consentBlock, consentTexts, REMINDER_EMAIL_REQUIRED_MESSAGE } from '../email/consent-block.js';
@@ -25,19 +29,33 @@ import { preparePublicHtml } from '../html-tracker.js';
 import { defaultRobotsForKind, renderInShell } from '../page-shell.js';
 import { applyHead as applySeoHead, buildContentHead } from '../seo-head.js';
 import { isIndexableHost, seoActive } from '../seo-host-guard.js';
-import { unavailableFragment } from '../content-fragments.js';
+import { notFoundFragment, unavailableFragment } from '../content-fragments.js';
 import { sendUnavailable } from '../ssr-errors.js';
-import { buildPath, matchRoute, resolveRoutes } from '../routes-map.js';
+import { bookingWired, buildPath, matchRoute, resolveRoutes } from '../routes-map.js';
+import { waitlistAdvertised, waitlistEligible } from '../waitlist.js';
 
 const RECOVER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ORDER_REF_RE = /^chk_[0-9a-f]{24}$/;
 const PROVIDER_ID_RE = /^[A-Za-z0-9_-]{1,200}$/;
-const SITE_KEYS = new Set(['cart', 'checkout', 'orderConfirmation', 'account', 'product']);
+const SITE_KEYS = new Set(['cart', 'checkout', 'orderConfirmation', 'account', 'product', 'booking']);
+/** The legal page route keys: rendered by the legal pages handler (server/legal), not by this storefront. */
+const LEGAL_KEYS = new Set(['legalTerms', 'legalPrivacy', 'legalCookies']);
 const NO_STORE = new Set(['cart', 'checkout', 'order-confirmation', 'account']);
 const shellContext = new AsyncLocalStorage();
 
 function clean(value, max = 200) {
   return String(value ?? '').trim().slice(0, max);
+}
+
+/** The purchase report must never fail the checkout. */
+function capiCheckoutFields(req, shop, email, ref) {
+  try {
+    return checkoutCapiFields(req, { dataPath: shop.dataPath, email, ref });
+  }
+  catch (error) {
+    console.warn(`[cms] The purchase report could not be prepared (${error?.code || 'error'}).`);
+    return {};
+  }
 }
 
 function list(value) {
@@ -67,7 +85,7 @@ export function summary(priced, cart, { checkoutUrl = '/api/cms/cart' } = {}) {
   return {
     count: cartCount(cart),
     currency: priced.currency,
-    items: priced.lines.map((l) => ({ key: l.key, productId: l.productId, variantId: l.variantId, name: l.name, variantLabel: l.variantLabel, quantity: l.quantity, lineTotalMinor: l.lineTotalMinor, discountMinor: l.discountMinor })),
+    items: priced.lines.map((l) => ({ key: l.key, productId: l.productId, variantId: l.variantId, name: l.name, variantLabel: l.variantLabel, quantity: l.quantity, lineTotalMinor: l.lineTotalMinor, discountMinor: l.discountMinor, ...(l.preorder === true ? { preorder: true } : {}) })),
     codes: priced.appliedCodes,
     subtotalMinor: priced.subtotalMinor,
     discountMinor: priced.discountMinor,
@@ -101,7 +119,7 @@ function cartTotal(shop, cart) {
  * @param {object} shop
  * @param {object} options
  */
-export function createStorefront(shop, { siteOrigin, emailState = null, seed = null, publicPath = '', siteEdits = null, shopMode = null } = {}) {
+export function createStorefront(shop, { siteOrigin, emailState = null, seed = null, publicPath = '', siteEdits = null, shopMode = null, waitlistFeatureOn = () => false } = {}) {
   const routes = resolveRoutes(seed);
   const v2 = routes != null;
   const lang = v2 ? storefrontLanguage(seed) : 'nb';
@@ -180,6 +198,8 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       res.setHeader('X-Robots-Tag', 'noindex, follow');
     } else if (kind === 'product-page') {
       res.setHeader('Cache-Control', 'private, no-cache');
+    } else if (kind === 'legal') {
+      res.setHeader('Cache-Control', 'no-cache');
     }
     // Until an seo block lets the host guard decide, a version 2 response is not for indexing.
     // The storefront pages are mounted ahead of the host guard, so the host is checked here as well.
@@ -209,12 +229,35 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
     return resolved?.mode || 'sell';
   }
 
+  /** Whether this product shows the notify form, and whether the last sign-up just landed. */
+  function waitlistFlags(product, req) {
+    const mode = modeName();
+    const products = shop.store.getAllProducts();
+    const advertised = waitlistAdvertised({
+      mode,
+      featureOn: typeof waitlistFeatureOn === 'function' && waitlistFeatureOn() === true,
+      products,
+    });
+    return {
+      notify: Boolean(advertised && product && (mode === 'closed' || waitlistEligible(product))),
+      notified: clean(req?.query?.waitlist, 20) === 'ok',
+    };
+  }
+
   function mount(router) {
     const form = express.urlencoded({ extended: false, limit: '20kb' });
     const jsonBody = express.json({ limit: '20kb' });
     const jsonWhenEngineOn = (req, res, next) => (emailState?.active() ? jsonBody(req, res, next) : next());
     const giftcardLimit = createRateLimiter({ max: 10, windowMs: 15 * 60_000 });
     const emailLimit = createRateLimiter({ max: 20, windowMs: 15 * 60_000 });
+    const discountLimit = createRateLimiter({ max: 20, windowMs: 60 * 60_000 });
+    const codeLimit = createRateLimiter({ max: 20, windowMs: 60 * 60_000 });
+    mountDiscountRoute(router, {
+      shop,
+      limited: (req) => discountLimit(clientIp(req)),
+      secure: (req) => secure(req),
+      fallback: () => (v2 ? (routes.cart || '/') : '/api/cms/cart'),
+    });
     const secret = shop.adminSecret;
     const { store, db } = shop;
     const bus = shop.events || { emit: () => null };
@@ -317,23 +360,26 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       const product = visibleProduct(productId);
       const date = /^\d{4}-\d{2}-\d{2}$/.test(clean(req.query.date)) ? clean(req.query.date) : '';
       const slots = product?.kind === 'booking' && date ? shop.bookings.slotsFor(product, date) : null;
-      const reviews = product ? db.list('reviews').filter((r) => r.productId === product.id && r.status === 'approved').slice(-50).reverse() : [];
-      const rating = reviews.length ? { average: reviews.reduce((s, r) => s + r.rating, 0) / reviews.length, count: reviews.length } : null;
+      const summary = product ? productRating(db.list('reviews'), product.id) : { reviews: [], rating: null };
+      const reviews = summary.reviews;
+      const rating = summary.rating;
       const origin = siteOrigin(req);
       const name = await siteName();
       const code = product ? status : 404;
+      const flags = waitlistFlags(product, req);
       if (!v2) {
         const html = productPage({
           product, settings, providers: await shop.readyProviders(), siteName: name, cartCount: cartCount(loadCart(req)),
           error: say(error), variantId: clean(req.query.variant || req.body?.variant, 60), date, slots, reviews, rating,
           jsonLd: product ? productJsonLd(product, { origin, currency: settings.currency, rating }) : null, origin,
+          notify: flags.notify, notified: flags.notified,
         });
         return res.status(code).type('html').send(html);
       }
       const body = productFragment({
         product, products: store.getAllProducts(), settings, providers: await shop.readyProviders(), strings: copy(), routes,
         shopMode: modeName(), reviews, rating, variantId: clean(req.query.variant || req.body?.variant, 60), date, slots, seed,
-        error: say(error),
+        error: say(error), notify: flags.notify, notified: flags.notified,
       });
       const title = product ? product.name : copy().product.notFoundTitle;
       return deliver(req, res, renderShell({ title, body, kind: 'product-page', siteName: name, product, notFound: !product }), { status: code, kind: 'product-page', noindex: !product });
@@ -368,7 +414,10 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       }
     }
 
-    router.get('/shop/product/:id', (req, res) => renderProduct(req, res, req.params.id));
+    router.get('/shop/product/:id', (req, res) => {
+      if (discountHandoff(req, res, req.path)) return;
+      return renderProduct(req, res, req.params.id);
+    });
     router.get('/checkout', (req, res) => renderProduct(req, res, req.query.product));
 
     router.get('/shop/slots', (req, res) => {
@@ -382,6 +431,10 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       const productId = clean(body.productId || body.product, 80);
       const product = visibleProduct(productId);
       if (!product) return isJson(req) ? res.status(404).json({ message: copy().messages.productNotFound }) : renderProduct(req, res, productId, { status: 404 });
+      if (product.availability === 'coming_soon' || (product.availability === 'preorder' && !shop.preorderAllowed())) {
+        if (isJson(req)) return res.status(409).json({ code: 'coming_soon' });
+        return renderProduct(req, res, productId, { status: 409, error: copy().product.comingSoon });
+      }
       const item = {
         productId,
         variantId: clean(body.variantId || body.variant, 60) || 'default',
@@ -447,6 +500,7 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
 
     router.post('/cart/code', form, (req, res) => {
       const cart = loadCart(req);
+      if (codeLimit(clientIp(req))) return renderCart(req, res, cart, { status: 429, errors: [{ message: copy().messages.tooManyAttempts }] });
       const code = normalizeCode(req.body?.code);
       if (!code) return done(req, res, cart);
       if (req.body?.email) cart.email = clean(req.body.email, 160);
@@ -523,7 +577,10 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       return done(req, res, cart, { next: fromCheckout ? 'checkout' : '' });
     });
 
-    router.get('/cart', (req, res) => renderCart(req, res, loadCart(req)));
+    router.get('/cart', (req, res) => {
+      if (discountHandoff(req, res, '/api/cms/cart')) return;
+      return renderCart(req, res, loadCart(req));
+    });
     router.get('/cart/recover', (req, res) => {
       if (shop.emailHooks.recover(req, res, { save: (c) => saveCart(req, res, c), secure: secure(req) })) return;
       const hash = hashToken(clean(req.query.token, 100));
@@ -599,12 +656,15 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       const origin = siteOrigin(req);
       shop.rememberOrigin(origin);
       const holdExpiresAt = shop.stock.hold(ref, priced.lines, settings.checkout.holdMinutes, priced.giftcardPayments);
+      const touch = touchForCheckout(req);
       shop.addCheckout({
         ref, provider, mode: priced.mode, status: 'pending', currency: priced.currency, amountMinor: priced.amountDueMinor, priced,
         cart: { items: cart.items, codes: priced.appliedCodes, giftcards: cart.giftcards },
         country: priced.country, email, name: clean(body.name, 120), phone: clean(body.phone, 40), address, consent,
         ...shop.emailHooks.checkoutFields(req, cart),
         ...(consentEvidence ? { consentEvidence } : {}), note: cart.note, createdAt: new Date().toISOString(), holdExpiresAt,
+        ...(touch ? { touch } : {}),
+        ...capiCheckoutFields(req, shop, validEmail ? email : '', ref),
       });
       bus.emit('checkout.started', { ref, provider, amountMinor: priced.amountDueMinor, currency: priced.currency, email: validEmail ? email.toLowerCase() : '', consent, ...(texts?.reminder ? { reminderTextHash: texts.reminder.textHash } : {}) });
       if (provider === 'giftcard' || provider === 'reserve') {
@@ -676,11 +736,13 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
 
     async function renderPage(req, res, key, { params = {}, shellFile = '' } = {}) {
       if (!SITE_KEYS.has(key)) throw new TypeError(`renderPage: no storefront page for "${key}"`);
+      if ((key === 'cart' || key === 'product') && discountHandoff(req, res, key === 'cart' ? (routes.cart || '/api/cms/cart') : (req.path || routes.cart || '/'))) return;
       const name = await shop.getSiteName();
       return shellContext.run({ siteName: name, shellFile: shellFile || null, req }, async () => {
         if (key === 'cart') return renderCart(req, res, loadCart(req));
         if (key === 'checkout') return renderCheckout(req, res, loadCart(req));
         if (key === 'product') return renderProduct(req, res, params.slug);
+        if (key === 'booking') return renderBooking(req, res);
         if (key === 'account') {
           const handler = pages.get('account');
           if (handler) return handler(req, res);
@@ -705,14 +767,28 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
      * What a template page needs to be filled on the server: the shop mode, the cart badge and, for a product, the
      * buy block (variants, quantity, add button) ready to put in `product.buy`.
      */
+    async function renderBooking(req, res) {
+      const mode = modeName();
+      const name = await siteName();
+      if (mode === 'none') {
+        const body = notFoundFragment({ strings: copy() });
+        return deliver(req, res, renderShell({ title: copy().content.notFoundTitle, body, kind: '404', siteName: name, notFound: true }), { status: 404, kind: '404', noindex: true });
+      }
+      const body = bookingFragment({
+        products: store.getAllProducts(), settings: db.getSettings(), strings: copy(), routes, shopMode: mode, seed,
+      });
+      return deliver(req, res, renderShell({ title: copy().booking.title, body, kind: 'booking', siteName: name }), { kind: 'booking' });
+    }
+
     async function contentContext(req, { product = null } = {}) {
       const settings = db.getSettings();
       const cart = loadCart(req);
       const out = { shopMode: modeName(), cart: { count: cartCount(cart), total: cartTotal(shop, cart) }, fragments: {} };
       if (product) {
+        const flags = waitlistFlags(product, req);
         out.fragments.buy = productBuyFragment({
           product, settings, providers: await shop.readyProviders(), strings: copy(), routes, shopMode: out.shopMode,
-          variantId: clean(req.query.variant, 60), seed,
+          variantId: clean(req.query.variant, 60), seed, notify: flags.notify, notified: flags.notified,
         });
       }
       return out;
@@ -726,7 +802,9 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
       if (!v2 || (req.method !== 'GET' && req.method !== 'HEAD')) return next();
       const path = req.path.length > 1 && req.path.endsWith('/') ? req.path.slice(0, -1) : req.path;
       const hit = matchRoute(path, routes);
+      if (hit && LEGAL_KEYS.has(hit.key)) return renderLegalPage(req, res, next, hit.key);
       if (!hit || !SITE_KEYS.has(hit.key)) return next();
+      if (hit.key === 'booking' && !bookingWired(seed)) return next();
       if (seed?.funnel?.[hit.key]?.mode === 'bind') return next();
       if (hit.key === 'product' && productUsesTemplate(seed)) return next();
       return pageApi.renderPage(req, res, hit.key, { params: hit.params }).catch((error) => sendUnavailable(req, res, error, { render: unavailablePage }));
@@ -738,6 +816,13 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
     return renderShell({ title: strings().content.unavailableTitle, body: unavailableFragment({ strings: strings() }), kind: '404', notFound: true });
   }
 
+  /** The legal pages handler: (req, res, next, routeKey). Set once by the CMS router; without it the legal routes fall through. */
+  let legalHandler = null;
+  /** Draw one legal route, or `false` when `routeKey` is not a legal page. The page router calls this after a template file misses. */
+  function renderLegalPage(req, res, next, routeKey) {
+    if (!LEGAL_KEYS.has(routeKey)) return false;
+    return legalHandler ? legalHandler(req, res, next, routeKey) : next();
+  }
   let pageApi = { renderPage: async () => { throw new Error('The storefront is not mounted on the CMS router.'); } };
   function mountRouter(router) {
     pageApi = mount(router);
@@ -756,6 +841,13 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
     contentContext: (req, options) => pageApi.contentContext(req, options),
     unavailablePage,
     setPage: (key, handler) => pages.set(key, handler),
+    setLegalHandler: (handler) => { legalHandler = typeof handler === 'function' ? handler : null; },
+    renderLegalPage,
+    /** Send a page body in the site shell (the legal pages use it): { title, body, kind } with the request for the shell file. */
+    renderBodyPage: async (req, res, { title, body, kind = 'legal', status = 200 }) => {
+      const name = await shop.getSiteName();
+      return shellContext.run({ siteName: name, shellFile: null, req }, () => deliver(req, res, renderShell({ title, body, kind, siteName: name }), { status, kind }));
+    },
     sitePages,
     view,
   });

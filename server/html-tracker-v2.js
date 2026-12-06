@@ -9,13 +9,14 @@ import { readFileSync, statSync } from 'fs';
 import { extname, join, relative, sep } from 'path';
 import { isPostPublic } from './blog.js';
 import { findPublicProduct, isPublicProduct } from './catalog.js';
-import { blogIndexFragment, categoryFragment, notFoundFragment, postFragment, productIndexFragment, unavailableFragment } from './content-fragments.js';
+import { pagerHtml, blogIndexFragment, categoryFragment, notFoundFragment, postFragment, productIndexFragment, unavailableFragment } from './content-fragments.js';
 import { isPublicAnalyticsEnabled } from './analytics-flag.js';
 import { storefrontLanguage, storefrontStrings } from './i18n/index.js';
 import { defaultRobotsForKind, renderInShell } from './page-shell.js';
-import { aliasRedirect, matchRoute } from './routes-map.js';
+import { partnerPageHtml } from './partner-links.js';
+import { aliasRedirect, bookingWired, buildPath, matchRoute } from './routes-map.js';
 import { applyHead as applySeoHead, buildContentHead } from './seo-head.js';
-import { isIndexableHost, seoActive } from './seo-host-guard.js';
+import { canonicalBase, isIndexableHost, seoActive } from './seo-host-guard.js';
 import { fillPage, fillPost, fillProduct, makeContext } from './ssr-fill.js';
 import { noteSsrError } from './health.js';
 import { sendUnavailable } from './ssr-errors.js';
@@ -27,7 +28,7 @@ const ENTITY_KINDS = Object.freeze({
   blogPost: 'blog-post',
   blogIndex: 'blog-index',
 });
-const FUNNEL_KEYS = Object.freeze(['cart', 'checkout', 'orderConfirmation', 'account']);
+const FUNNEL_KEYS = Object.freeze(['cart', 'checkout', 'orderConfirmation', 'account', 'booking']);
 const INDEX_KINDS = new Set(['product-index', 'blog-index']);
 
 /** The CMS router mounted on an app (`app.use('/api/cms', createCmsRoutes(...))`), or null. */
@@ -50,6 +51,25 @@ function originOf(req) {
 
 function weakEtag(html) {
   return `W/"${createHash('sha1').update(html).digest('hex').slice(0, 20)}"`;
+}
+
+/** A file that sits at this path itself (no `.html` suffix and no directory index). */
+export function exactFileAt(publicPath, pathname) {
+  let decoded = String(pathname || '');
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    return false;
+  }
+  if (!decoded.startsWith('/') || decoded.includes('\0')) return false;
+  if (decoded.replaceAll('\\', '/').split('/').includes('..')) return false;
+  const rel = decoded.replace(/^\//, '').replace(/\/$/, '');
+  if (!rel) return false;
+  try {
+    return statSync(join(publicPath, rel)).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /** A real non-HTML file in the public folder (feed, image, PDF) at this address. */
@@ -154,10 +174,10 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
     const file = templateFile(seed, '404') || (seedPage(seed, '404') ? resolvePublicHtml(publicPath, seedPage(seed, '404').route) : null);
     let html;
     if (file) {
-      html = preparePublicHtml(readFileSync(file, 'utf8'), { editor: false, analytics: isPublicAnalyticsEnabled() });
+      html = preparePublicHtml(readFileSync(file, 'utf8'), { editor: false, analytics: isPublicAnalyticsEnabled(), seed });
     } else {
       const name = await siteName(cms, seed);
-      html = preparePublicHtml(inShell(cms, seed, { title: copy.content.notFoundTitle, body: notFoundFragment({ strings: copy }), kind: '404', name, robots: 'noindex' }), { editor: false, analytics: isPublicAnalyticsEnabled() });
+      html = preparePublicHtml(inShell(cms, seed, { title: copy.content.notFoundTitle, body: notFoundFragment({ strings: copy }), kind: '404', name, robots: 'noindex' }), { editor: false, analytics: isPublicAnalyticsEnabled(), seed });
     }
     respond(req, res, seed, html, { status: 404, validators: false, noindex: true });
   }
@@ -176,7 +196,11 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
     const storefront = cms?.storefront;
     if (storefront?.v2 && typeof storefront.contentContext === 'function') more = await storefront.contentContext(req, { product: extra.product || null });
     // The seed holds only the routes it overrides; the links need the resolved table.
-    return { ...makeContext(seed, { ...more, categoryId: extra.categoryId || '', pageTitle: extra.pageTitle || '' }), routes };
+    const ctx = { ...makeContext(seed, { ...more, categoryId: extra.categoryId || '', pageTitle: extra.pageTitle || '' }), routes };
+    // Empty when the network has never delivered a host, so a post renders as it did before.
+    const departed = cms?.partnerLinks?.departedHosts?.() || [];
+    if (departed.length) ctx.departedNetworkHosts = departed;
+    return ctx;
   }
 
   function contentHead(req, seed, data, kind, entity) {
@@ -185,7 +209,7 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
   }
 
   function send(req, res, seed, html, options) {
-    const prepared = preparePublicHtml(html, { editor: false, analytics: isPublicAnalyticsEnabled() });
+    const prepared = preparePublicHtml(html, { editor: false, analytics: isPublicAnalyticsEnabled(), seed });
     respond(req, res, seed, prepared, options);
   }
 
@@ -207,8 +231,31 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
         void error;
       }
     }
-    const prepared = preparePublicHtml(html, { editor, analytics: !editor && isPublicAnalyticsEnabled() });
+    const prepared = preparePublicHtml(html, { editor, analytics: !editor && isPublicAnalyticsEnabled(), seed });
     respond(req, res, seed, prepared, { validators: !editor });
+  }
+
+  /** The partner page, or the site's 404 when the network is off, the feature is off, or there is no link. */
+  async function renderPartners(req, res, seed, cms, routes) {
+    const view = cms?.partnerLinks?.status?.() || { code: 'disabled', links: [] };
+    if (view.code !== 'ok') return renderNotFound(req, res, seed, cms);
+    const copy = strings(seed);
+    const title = copy.content.partnersTitle;
+    const name = await siteName(cms, seed);
+    let head = null;
+    if (seoActive(seed)) {
+      const route = buildPath('partners', {}, routes) || '';
+      const origin = canonicalBase(seed?.seo?.canonicalOrigin) || canonicalBase(originOf(req));
+      const raw = view.links.map((link) => link.anchor).join(', ');
+      head = {
+        title: `${title} – ${name}`,
+        description: raw.length > 160 ? `${raw.slice(0, 159).trimEnd()}…` : raw,
+        canonical: origin && route.startsWith('/') ? `${origin}${route}` : '',
+        robots: isIndexableHost(req, seed) ? defaultRobotsForKind('partners') : 'noindex',
+      };
+    }
+    const html = inShell(cms, seed, { title, body: partnerPageHtml({ links: view.links, title }), kind: 'partners', name, head });
+    return send(req, res, seed, html, { validators: true });
   }
 
   /** The five content kinds: template page filled, or shell with a fragment. */
@@ -241,6 +288,19 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
       items = data.posts;
       entity = {};
     }
+    // Paged blog index: only when the seed names a page size (blog.pageSize), so a seed without it renders as before.
+    let pager = '';
+    if (kind === 'blog-index') {
+      const size = Math.floor(Number(seed?.blog?.pageSize));
+      if (size >= 1 && size <= 100) {
+        const pages = Math.max(1, Math.ceil(items.length / size));
+        const raw = String(req.query?.page ?? '1');
+        const page = /^[0-9]+$/.test(raw) ? Number(raw) : 0;
+        if (page < 1 || page > pages) return renderNotFound(req, res, seed, cms);
+        items = items.slice((page - 1) * size, page * size);
+        pager = pagerHtml({ page, pages, basePath: req.path.replace(/(.)\/+$/, '$1'), strings: copy });
+      }
+    }
     // A product page without a bound template is the storefront's: it knows the product shell, buy block and 404.
     const file = templateFile(seed, kind) || (INDEX_KINDS.has(kind) ? resolvePublicHtml(publicPath, req.path) : null);
     if (!file && kind === 'product-page') {
@@ -249,20 +309,22 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
     }
     if (!entity) return renderNotFound(req, res, seed, cms);
     if (isSiteEditorRequest(req) && file) {
-      return respond(req, res, seed, preparePublicHtml(readFileSync(file, 'utf8'), { editor: true, analytics: false }), { validators: false });
+      return respond(req, res, seed, preparePublicHtml(readFileSync(file, 'utf8'), { editor: true, analytics: false, seed }), { validators: false });
     }
     const head = contentHead(req, seed, data, kind, kindEntity(kind, entity, items, category, data));
     if (file) {
       const raw = readFileSync(file, 'utf8');
       const ctx = await fillContext(req, seed, cms, routes, { product, categoryId: category?.id || '', pageTitle: category?.name || '' });
-      const args = { products: data.products, posts: data.posts, categories: data.categories, ctx };
+      const args = { products: data.products, posts: kind === 'blog-index' ? items : data.posts, categories: data.categories, ctx };
       let filled;
       if (kind === 'product-page') filled = fillProduct(raw, { product, ...args });
       else if (kind === 'blog-post') filled = fillPost(raw, { post, ...args });
       else filled = fillPage(raw, { kind, ...args });
       if (filled.notFound) return renderNotFound(req, res, seed, cms);
       // Without an seo block the template's demo title and tags must still go: a minimal head names the entity.
-      const html = applySeoHead(filled.html, head || plainHead(kind, entity, copy, await siteName(cms, seed)));
+      let page = filled.html;
+      if (pager) page = /<\/main>/i.test(page) ? page.replace(/<\/main>(?![\s\S]*<\/main>)/i, `${pager}</main>`) : page.replace(/<\/body>(?![\s\S]*<\/body>)/i, `${pager}</body>`);
+      const html = applySeoHead(page, head || plainHead(kind, entity, copy, await siteName(cms, seed)));
       return send(req, res, seed, html, { validators: true });
     }
     const ctx = await fillContext(req, seed, cms, routes, { categoryId: category?.id || '' });
@@ -272,7 +334,7 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
       body = postFragment({ post, ctx, strings: copy });
       title = post.title;
     } else if (kind === 'blog-index') {
-      body = blogIndexFragment({ posts: items, ctx, routes, strings: copy });
+      body = blogIndexFragment({ posts: items, ctx, routes, strings: copy, pager });
       title = copy.content.postsTitle;
     } else if (kind === 'product-category') {
       body = categoryFragment({ category, products: items, ctx, routes, strings: copy });
@@ -351,11 +413,23 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
       return next();
     }
     try {
+      if (target?.key === 'partners') {
+        const file = resolvePublicHtml(publicPath, req.path);
+        if (file) return await serveFile(req, res, seed, cms, routes, file);
+        return await renderPartners(req, res, seed, cms, routes);
+      }
       if (target && ENTITY_KINDS[target.key]) return await renderEntity(req, res, next, seed, cms, routes, target);
-      if (target && FUNNEL_KEYS.includes(target.key)) return await renderFunnel(req, res, next, seed, cms, routes, target);
+      if (target && FUNNEL_KEYS.includes(target.key) && (target.key !== 'booking' || bookingWired(seed))) return await renderFunnel(req, res, next, seed, cms, routes, target);
       const file = resolvePublicHtml(publicPath, req.path);
-      if (!file) return next();
-      return await serveFile(req, res, seed, cms, routes, file);
+      if (file) return await serveFile(req, res, seed, cms, routes, file);
+      // `.html` and a directory index were served above. An extensionless file belongs to the static folder.
+      // Generated legal pages fill only the gap that is left, and only while the feature is on.
+      if (exactFileAt(publicPath, req.path)) return next();
+      if (target && typeof cms?.storefront?.renderLegalPage === 'function') {
+        const drawn = await cms.storefront.renderLegalPage(req, res, next, target.key);
+        if (drawn !== false) return drawn;
+      }
+      return next();
     } catch (error) {
       if (res.headersSent) {
         noteSsrError();

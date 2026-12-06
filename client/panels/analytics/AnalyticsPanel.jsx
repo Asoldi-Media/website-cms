@@ -1,7 +1,8 @@
-/** Admin analytics tab: traffic, CTA, store funnel, and optional GA4 DNS. */
+/** Admin analytics tab: traffic, CTA, store funnel, optional GA4 DNS, and the hub seo block when one is sent. */
 import { useCallback, useEffect, useState } from 'react';
 import { t } from '../../i18n/index.js';
 import { SupportDisclosure } from '../../ui/Support.jsx';
+import { AnalyticsTabBar, SeoGoogleAi, SeoReports, analyticsTabs, seoReady } from './seo-view.jsx';
 import { ArrowDownRight, ArrowUpRight, Clock, MapPin, MousePointerClick, ShoppingBag, Smartphone, TrendingUp } from 'lucide-react';
 const API = '/api/cms';
 const RANGES = [
@@ -191,7 +192,10 @@ export function AnalyticsPanel({ authHeaders, loading, setLoading }) {
             void load(id);
     };
     const queries = maps.queries || [];
-    return (<div className="max-w-6xl">
+    const seo = seoReady(data?.seo);
+    const tabEntries = analyticsTabs({ advanced, seo });
+    const visibleTab = tabEntries.some((entry) => entry.id === tab) ? tab : 'overview';
+    return (<div className="max-w-6xl min-w-0">
       <div className="flex flex-wrap items-start justify-between gap-4 mb-6">
         <div>
           <p className="text-xs uppercase tracking-[0.2em] text-[#FF5B00]">Analyse</p>
@@ -224,20 +228,12 @@ export function AnalyticsPanel({ authHeaders, loading, setLoading }) {
           <button type="button" onClick={() => load('custom')} className="px-4 py-2 rounded-lg bg-[#FF5B00] text-white text-sm">Vis periode</button>
         </div>) : null}
 
-      <div className="flex gap-2 mb-5">
-        {[
-            { id: 'overview', label: 'Trafikk' },
-            { id: 'maps', label: 'Google Maps' },
-            ...(advanced ? [{ id: 'shop', label: 'Nettbutikk' }] : []),
-        ].map((entry) => (<button key={entry.id} type="button" onClick={() => setTab(entry.id)} className={`px-4 py-2 rounded-xl text-sm ${tab === entry.id ? 'bg-white text-black' : 'bg-white/5 text-gray-300'}`}>
-            {entry.label}
-          </button>))}
-      </div>
+      <AnalyticsTabBar tabs={tabEntries} tab={visibleTab} onSelect={setTab} />
 
       {error ? <p className="text-red-400 text-sm mb-4">{error}</p> : null}
       {!data ? <p className="text-gray-400">Laster analyse…</p> : null}
 
-      {data && tab === 'overview' ? (<div className="space-y-5">
+      {data && visibleTab === 'overview' ? (<div className="space-y-5">
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <Kpi label="Besøk" value={nb(traffic.visits)} points={visitPoints}/>
             <Kpi label="Unike visninger" value={nb(traffic.uniqueVisitors)} points={series.map((row) => row.uniqueVisitors || 0)}/>
@@ -324,7 +320,7 @@ export function AnalyticsPanel({ authHeaders, loading, setLoading }) {
           </div>
         </div>) : null}
 
-      {data && tab === 'maps' ? (<div className="space-y-5">
+      {data && visibleTab === 'maps' ? (<div className="space-y-5">
           <div className="grid gap-3 sm:grid-cols-4">
             <Kpi label="Beste Maps-posisjon" value={maps.summary?.bestPosition ? `#${maps.summary.bestPosition}` : '—'}/>
             <Kpi label="Snittposisjon" value={maps.summary?.avgPosition ? nb(maps.summary.avgPosition, 1) : '—'}/>
@@ -376,7 +372,7 @@ export function AnalyticsPanel({ authHeaders, loading, setLoading }) {
             </div>) : null}
         </div>) : null}
 
-      {data && tab === 'shop' && ecommerce ? (<div className="space-y-5">
+      {data && visibleTab === 'shop' && ecommerce ? (<div className="space-y-5">
           <p className="text-sm text-gray-400">
             Salg, kunder og kasse-trakt for perioden. Besøk, avvisning og sider ligger under Trafikk.
           </p>
@@ -446,6 +442,9 @@ export function AnalyticsPanel({ authHeaders, loading, setLoading }) {
             </table>
           </div>
         </div>) : null}
+
+      {data && visibleTab === 'google-ai' && seo ? <SeoGoogleAi seo={seo} /> : null}
+      {data && visibleTab === 'reports' && seo ? <SeoReports seo={seo} /> : null}
 
       {settings ? (<div className="mt-8">
           <button type="button" onClick={() => setSetupOpen((v) => !v)} className="text-xs text-gray-500 hover:text-white">

@@ -112,7 +112,13 @@ export function safeReturnPath(value = '', fallback = '/') {
     const raw = text(value);
     if (!raw || !raw.startsWith('/') || raw.startsWith('//'))
         return fallback;
-    return raw.replace(/[\r\n]/g, '');
+    // Browsers read a backslash as a slash and drop tabs and line breaks, so "/\host" would leave the site.
+    for (let i = 0; i < raw.length; i += 1) {
+        const code = raw.charCodeAt(i);
+        if (code === 92 || code < 32 || code === 127)
+            return fallback;
+    }
+    return raw;
 }
 /** True when the form post should answer JSON instead of redirecting. */
 export function wantsJson(req) {

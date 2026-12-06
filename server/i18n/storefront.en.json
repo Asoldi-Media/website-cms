@@ -57,6 +57,11 @@
     "beforePrice": "Prior price (lowest price in the last 30 days): {price}",
     "saleUntil": "The offer lasts until {date}",
     "related": "Related products",
+    "notifyEmail": "Email",
+    "notifyConsent": "Email me when I can buy this.",
+    "notifySubmit": "Notify me",
+    "notifyDone": "Thanks. We will email you.",
+    "notifyFailed": "We could not save that. Please try again.",
     "star": "★",
     "starEmpty": "☆",
     "productField": "Product",
@@ -325,13 +330,21 @@
   "owner": {
     "subscriptionCancelled": "Subscription cancelled by the customer: {names} ({email})"
   },
+  "booking": {
+    "title": "Book a time",
+    "empty": "There is nothing to book yet."
+  },
   "content": {
     "productsTitle": "Products",
     "categoryTitle": "Category: {name}",
     "postsTitle": "Blog",
+    "partnersTitle": "Partners",
     "noProducts": "No products yet.",
     "noPosts": "No posts yet.",
     "readMore": "Read more",
+    "pagerPrev": "Previous page",
+    "pagerNext": "Next page",
+    "pagerLabel": "Pages",
     "postNotFoundTitle": "Post not found",
     "postNotFoundBody": "This post does not exist or is not published.",
     "categoryNotFoundTitle": "Category not found",

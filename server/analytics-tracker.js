@@ -208,6 +208,25 @@ document.addEventListener('cms:command', function(e){
   var el = e.target; if (!el || !el.getAttribute) return;
   track(el, (e.detail && e.detail.command) || '');
 }, true);
+function analyticsOn(){
+  try {
+    var m = document.cookie.match(/(?:^|; )cms_consent=([^;]*)/);
+    if (!m) return false;
+    var d = JSON.parse(decodeURIComponent(m[1]));
+    return !!(d && d.analytics === true);
+  } catch (e) { return false; }
+}
+if (analyticsOn()) {
+  var touch = { landing: location.pathname + location.search, referrer: document.referrer || '' };
+  try {
+    var params = new URL(location.href).searchParams;
+    ['utm_source','utm_medium','utm_campaign','utm_term','utm_content','gclid','fbclid'].forEach(function(key){
+      var value = params.get(key);
+      if (value) touch[key] = value.slice(0, 300);
+    });
+  } catch (e) {}
+  fetch('/api/cms/attribution', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(touch), credentials:'same-origin', keepalive:true }).catch(function(){});
+}
 })();`;
 }
 /** Insert the collect.js script tag once into an HTML page. */

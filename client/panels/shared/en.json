@@ -5,5 +5,10 @@
   "legacy.search": "Search",
   "legacy.date": "Date",
   "legacy.field": "Field",
-  "legacy.frame": "Embedded content"
+  "legacy.frame": "Embedded content",
+  "mediaPicker.rights": "I have the right to use this image",
+  "claimsBanner.title": "Regulated site",
+  "claimsBanner.product": "A regulated product stays out of the shop until the owner has confirmed it with a legal basis. If you change the name, price or description, it must be confirmed again.",
+  "claimsBanner.post": "Posts wait for the owner's approval before they show. Health claims must follow the authorised wording word for word.",
+  "claimsBanner.blocked": "These words cannot be published:"
 }

@@ -21,6 +21,7 @@ import { isSignInFileName } from '../secret.js';
 import { isReadOnlyOrder, listUnifiedOrders, toUnifiedOrder, unifiedOrders } from '../orders.js';
 import { importOrders, parseImportInput } from '../orders-import.js';
 import { SHOP_MODE_VALUES } from '../shop-mode.js';
+import { adminReview, moderateReview } from '../reviews.js';
 
 /** What the bulk order endpoint does. */
 const BULK_ACTIONS = Object.freeze(['ship', 'label', 'cancel', 'print', 'export']);
@@ -43,7 +44,7 @@ const PRIVATE_EXT = new Set(['.pdf', '.zip', '.epub', '.mp3', '.wav', '.mp4', '.
  * `onSettingsSaved(before, after, patch, req)` is told after each shop settings save; `settingsLock(fn)`
  * runs the save and that call together (the settings spec lock, so no spec lands in between).
  */
-export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privateDir, onSettingsSaved = null, settingsLock = (fn) => fn(), shopMode = null, onModeSaved = null, modeCap = null }) {
+export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privateDir, onSettingsSaved = null, settingsLock = (fn) => fn(), shopMode = null, onModeSaved = null, modeCap = null, productGate = null }) {
   const { store, db, giftcards } = shop;
   const bus = shop.events || { emit: () => null };
   const actor = (req) => req.actor?.username || req.actor?.name || 'admin';
@@ -157,8 +158,14 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
       const text = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
       return /["\r\n;,']/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
     };
-    const header = ['E-post', 'Navn', 'Telefon', 'Antall ordre', 'Totalt (kr)', 'Første ordre', 'Siste ordre', 'Tagger', 'Notat', 'Markedsføring'];
-    const lines = result.items.map((c) => [c.email, c.name, c.phone, c.orderCount, (c.totalSpentMinor / 100).toFixed(2), c.firstOrderAt, c.lastOrderAt, c.tags.join(' '), c.note, c.consent?.marketing?.status || ''].map(cell).join(sep));
+    const header = ['E-post', 'Navn', 'Telefon', 'Antall ordre', 'Totalt (kr)', 'Første ordre', 'Siste ordre', 'Tagger', 'Notat', 'Markedsføring', 'Samtykke kilde', 'Samtykke tekst vist', 'Samtykke tidspunkt', 'Samtykke dobbel bekreftelse'];
+    // The four evidence columns are empty for a customer who never consented. Double opt-in reads from the e-mail state: confirmed, sent or not sent (pending); 'ikke krevd' only when double opt-in is not required.
+    const optIn = (c) => {
+      const d = c.emailState?.doubleOptIn;
+      if (!c.consent?.marketing) return '';
+      return d?.confirmedAt ? 'bekreftet' : d?.sentAt ? 'sendt' : d?.required === false ? 'ikke krevd' : 'ikke sendt';
+    };
+    const lines = result.items.map((c) => [c.email, c.name, c.phone, c.orderCount, (c.totalSpentMinor / 100).toFixed(2), c.firstOrderAt, c.lastOrderAt, c.tags.join(' '), c.note, c.consent?.marketing?.status || '', c.consent?.marketing?.source || '', c.consent?.marketing?.text || '', c.consent?.marketing?.at || '', optIn(c)].map(cell).join(sep));
     db.audit({ action: 'customers-export', by: actor(req), count: result.items.length });
     res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="kunder.csv"', 'Cache-Control': 'no-store' });
     res.send(`\uFEFF${[header.map(cell).join(sep), ...lines].join('\r\n')}\r\n`);
@@ -242,13 +249,13 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
     }
   });
 
-  router.get('/shop/admin/reviews', adminAuth, (_req, res) => res.json(db.list('reviews').reverse()));
+  router.get('/shop/admin/reviews', adminAuth, (_req, res) => res.json(db.list('reviews').reverse().map(adminReview)));
   router.put('/shop/admin/reviews/:id', adminAuth, (req, res) => {
     const row = db.find('reviews', (r) => r.id === req.params.id);
     if (!row) return res.status(404).json({ message: 'Fant ikke omtalen.' });
-    if (['approved', 'rejected', 'pending'].includes(req.body?.status)) row.status = req.body.status;
-    if (req.body?.reply !== undefined) row.reply = clean(req.body.reply, 1000);
-    res.json(db.upsert('reviews', row));
+    const result = moderateReview(row, req.body || {});
+    if (!result.ok) return res.status(result.status || 400).json({ message: result.message });
+    res.json(db.upsert('reviews', result.review));
   });
   router.delete('/shop/admin/reviews/:id', adminAuth, (req, res) => res.status(db.remove('reviews', req.params.id) ? 200 : 404).json({ ok: true }));
 
@@ -297,6 +304,11 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
       input.categoryId = category ? cats.find((c) => c.name.toLowerCase() === category.toLowerCase())?.id || '' : '';
       const match = store.getAllProducts().find((p) => (row.sku && p.sku === row.sku) || (importId && p.id === importId));
       const result = match ? store.updateProduct(match.id, input) : store.createProduct(input);
+      // A regulated product that the sign-off does not cover is never left public by an import: it goes to draft in the same step.
+      if (result?.ok && productGate && result.product?.status === 'active' && !productGate(result.product).ok) {
+        const held = store.updateProduct(result.product.id, { status: 'draft' });
+        if (held?.ok) result.product = held.product;
+      }
       if (result?.ok) emitStockChanges(bus, match || null, result.product, db.getSettings().checkout.lowStockAt);
     }
     db.audit({ action: 'csv-import', by: actor(req), format: parsed.format, created, updated });

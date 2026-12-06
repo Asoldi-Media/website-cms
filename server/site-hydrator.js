@@ -3,6 +3,9 @@ import { normalizePatch, normalizePatchList } from './site-edits.js';
 import { cmsConfigTag } from './content-runtime.js';
 import { COMMERCE_RUNTIME_TAG, wantsCommerceRuntime } from './commerce-runtime.js';
 import { EMBED_RUNTIME_TAG, rewriteEmbeds } from './consent/embeds.js';
+import { injectIntegrations } from './integrations/scripts.js';
+import { storefrontLanguage, storefrontStrings } from './i18n/index.js';
+import { fillEmptyWizardSlots, pageHasWizardSlot, wizardRuntimeTag } from './wizard-runtime.js';
 export const TEXT_ATTR = 'data-asoldi-text';
 export const MEDIA_ATTR = 'data-asoldi-media';
 export const SECTION_ATTR = 'data-asoldi-section';
@@ -514,8 +517,25 @@ export function injectOnce(html, marker, tag) {
         return source.replace(/<\/html>/i, `${tag}</html>`);
     return `${source}${tag}`;
 }
+function safePath(value) {
+    return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') && !/[\s?#]/.test(value);
+}
+
+/** Contact path: seed.routes.contact, else the contact page, else /kontakt. */
+function contactHref(seed) {
+    if (safePath(seed?.routes?.contact)) return seed.routes.contact;
+    const page = (Array.isArray(seed?.pages) ? seed.pages : []).find((item) => item?.kind === 'contact' && safePath(item.route));
+    return page ? page.route : '/kontakt';
+}
+
+/** No-JS wizard link from the seed: contact path and the storefront contact label for the site language. */
+export function wizardContactFrom(seed) {
+    const label = storefrontStrings(storefrontLanguage(seed)).product?.contact || 'Kontakt oss';
+    return { href: contactHref(seed), label };
+}
+
 /** Insert forms, hydrator, content, and editor scripts in contract order. */
-export function injectSiteRuntimes(html, { editor = false, analytics = false, injectAnalytics, cmsConfig = null, seed = null, siteHost = '', cookiesUrl = '' } = {}) {
+export function injectSiteRuntimes(html, { editor = false, analytics = false, injectAnalytics, cmsConfig = null, seed = null, siteHost = '', cookiesUrl = '', wizard = false, wizardContact = null } = {}) {
     let out = String(html || '');
     if (editor) {
         out = injectOnce(out, 'site-editor-runtime.js', '<script src="/api/cms/site-editor-runtime.js?v=6"></script>');
@@ -526,6 +546,12 @@ export function injectSiteRuntimes(html, { editor = false, analytics = false, in
         out = injectOnce(out, 'content-runtime.js', '<script src="/api/cms/content-runtime.js?v=6" defer></script>');
     }
     if (wantsCommerceRuntime(out, { editor, seed })) out = injectOnce(out, 'commerce-runtime.js', COMMERCE_RUNTIME_TAG);
+    if (wizard && pageHasWizardSlot(out)) {
+        // The resolved contact link, not the seed: a version 2 seed would turn the commerce runtime on for every page.
+        const contact = wizardContact || wizardContactFrom(seed);
+        out = fillEmptyWizardSlots(out, contact);
+        out = injectOnce(out, 'wizard-runtime.js', wizardRuntimeTag());
+    }
     if (analytics && typeof injectAnalytics === 'function')
         out = injectAnalytics(out);
     if (!editor) {
@@ -533,6 +559,6 @@ export function injectSiteRuntimes(html, { editor = false, analytics = false, in
         const embeds = rewriteEmbeds(out, { siteHost, cookiesUrl });
         if (embeds.count) out = injectOnce(embeds.html, 'consent-embeds.js', EMBED_RUNTIME_TAG);
     }
-    return out;
+    return injectIntegrations(out, { editor });
 }
 export { normalizePatch };

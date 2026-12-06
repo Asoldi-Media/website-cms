@@ -70,7 +70,7 @@ test('migrates flat products.json in place', () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('category CRUD and deleting a category unassigns products', async () => {
+test('category CRUD and deleting a category moves its products', async () => {
   const { dir, store } = makeTempStore();
   const created = store.createCategory({ name: 'Nigiri' });
   assert.equal(created.ok, true);
@@ -89,11 +89,17 @@ test('category CRUD and deleting a category unassigns products', async () => {
   assert.equal(product.product.allergens, 'Fish');
   assert.equal(product.product.price, '109,-');
 
-  const deleted = store.deleteCategory(created.category.id);
+  const blocked = store.deleteCategory(created.category.id);
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.status, 409);
+  assert.equal(store.getProductById(product.product.id).categoryId, created.category.id);
+  const other = store.createCategory({ name: 'Maki' });
+  const deleted = store.deleteCategory(created.category.id, { moveTo: other.category.id });
   assert.equal(deleted.ok, true);
   const after = store.getProductById(product.product.id);
-  assert.equal(after.categoryId, '');
-  assert.equal(store.getAllCategories().length, 0);
+  assert.equal(after.categoryId, other.category.id);
+  assert.deepEqual(after.categoryIds, [other.category.id]);
+  assert.equal(store.getAllCategories().some((category) => category.id === created.category.id), false);
   rmSync(dir, { recursive: true, force: true });
 });
 

@@ -575,6 +575,13 @@ export function normalizeSiteSeed(raw) {
     const seo = normalizeSeo(src.seo);
     if (seo)
         seed.seo = seo;
+    // Blog listing options (2.4): only a whole page size from 1 to 100 is kept; without one the key is absent.
+    const blogPageSize = Math.floor(Number(src.blog?.pageSize));
+    if (blogPageSize >= 1 && blogPageSize <= 100)
+        seed.blog = { pageSize: blogPageSize };
+    // Category links on a posts page point at /blog?category=<slug>, which nothing serves until archive routes exist; off unless the seed says true.
+    if (src.blog?.categoryLinks === true)
+        seed.blog = { ...(seed.blog || {}), categoryLinks: true };
     const keptFromLive = strings(src.keptFromLive, { max: 20, length: 40 });
     if (keptFromLive.length)
         seed.keptFromLive = keptFromLive;

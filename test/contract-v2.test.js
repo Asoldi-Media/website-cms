@@ -1,10 +1,13 @@
 /** Contract v2: append-only against the frozen v1 fixture, the request registry, and the HTML and seed checks. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as capabilities from '../server/capabilities.js';
 import * as slotContract from '../server/cms-slot-contract.js';
 import { normalizeSiteSeed } from '../server/site-seed.js';
+import { REVIEW_SLOT_NAMES } from '../server/view-models/reviews.js';
 
 const {
   ALL_CMS_SLOTS,
@@ -157,6 +160,8 @@ test('registry rows for a released version are live, later rows are not, and eve
   for (const row of REGISTRY) {
     const live = liveNames(caps, VOCABULARIES[row.kind]).includes(row.name);
     const due = compareCmsVersions(row.since, target) <= 0;
+    // A row marked liveEarly is on the next train: it may be live before its release, and must be live from it.
+    if (row.liveEarly && !due) continue;
     if (due && !live) failures.push(`${row.kind} ${row.name} (asked for by ${row.requester}, since ${row.since}) is not in the live list`);
     if (!due && live) failures.push(`${row.kind} ${row.name} (asked for by ${row.requester}) is live before ${row.since}`);
   }
@@ -166,7 +171,7 @@ test('registry rows for a released version are live, later rows are not, and eve
       if (before.has(name)) continue;
       const row = REGISTRY.find((r) => r.kind === kind && r.name === name);
       if (!row) failures.push(`${kind} ${name} is live but has no registry row`);
-      else if (compareCmsVersions(row.since, target) > 0) failures.push(`${kind} ${name} is live but reserved for ${row.since} (asked for by ${row.requester})`);
+      else if (!row.liveEarly && compareCmsVersions(row.since, target) > 0) failures.push(`${kind} ${name} is live but reserved for ${row.since} (asked for by ${row.requester})`);
     }
   }
   assert.deepEqual(failures, []);
@@ -225,6 +230,108 @@ test('negative control: the search route key is reserved for a later release and
   assert.ok(row);
   assert.equal(compareCmsVersions(row.since, '2.3.0'), 1);
   assert.equal(ROUTE_KEYS.includes('search'), false);
+});
+
+const MOVED_NOTE = 'Moved to 2.5.0: not shipped in 2.4.0.';
+
+test('the 2.4.0 rows are live or moved, and the partner route ships beside them', (t) => {
+  const caps = cmsCapabilities();
+  const extra = new Set(['email.waitlist', 'partners']);
+  const decided = REGISTRY.filter((row) => !extra.has(row.name) && (row.since === '2.4.0' || row.note === MOVED_NOTE));
+  const lines = [];
+  let live = 0;
+  let moved = 0;
+  for (const row of decided) {
+    const isLive = liveNames(caps, VOCABULARIES[row.kind]).includes(row.name);
+    if (isLive) {
+      live += 1;
+      assert.equal(row.since, '2.4.0', `${row.kind} ${row.name}`);
+      lines.push(`${row.name}\t${row.kind}\tlive`);
+    } else {
+      moved += 1;
+      assert.equal(row.since, '2.5.0', `${row.kind} ${row.name}`);
+      assert.equal(row.note, MOVED_NOTE, `${row.kind} ${row.name}`);
+      lines.push(`${row.name}\t${row.kind}\tmoved`);
+    }
+  }
+  assert.equal(live + moved, decided.length);
+  assert.equal(decided.length, 27);
+  const partners = REGISTRY.find((row) => row.kind === 'routeKey' && row.name === 'partners');
+  assert.equal(partners.since, '2.4.0');
+  assert.equal(partners.liveEarly, undefined);
+  assert.equal(liveNames(caps, 'routeKeys').includes('partners'), true);
+  t.diagnostic(`${lines.join('\n')}\nlive ${live} + moved ${moved} = 27\n+1 partners`);
+});
+
+test('review slot names stay reserved for 2.5.0 and are not in the live slot list', () => {
+  for (const name of REVIEW_SLOT_NAMES) {
+    assert.equal(ALL_CMS_SLOTS.includes(name), false, name);
+    assert.equal(REGISTRY.some((row) => row.kind === 'slot' && row.name === name && row.since === '2.5.0'), true, name);
+  }
+  for (const name of ['reviews.*', 'content.*']) {
+    const row = REGISTRY.find((item) => item.kind === 'slot' && item.name === name);
+    assert.equal(row.since, '2.5.0', name);
+    assert.match(row.note, /family name/, name);
+  }
+});
+
+/** Name and kind stay. `since` may move forward only when the row's release is this package version or later. */
+function registryDrift(baseline, candidate, releasedFrom) {
+  const errors = [];
+  for (let i = 0; i < baseline.length; i += 1) {
+    const before = baseline[i];
+    const after = candidate[i];
+    if (!after) {
+      errors.push(`${before.kind} ${before.name} was removed`);
+      continue;
+    }
+    if (before.kind !== after.kind || before.name !== after.name) {
+      errors.push(`${before.kind} ${before.name} changed to ${after.kind} ${after.name}`);
+      continue;
+    }
+    if (before.since !== after.since) {
+      const unreleased = compareCmsVersions(before.since, releasedFrom) >= 0;
+      const forward = compareCmsVersions(after.since, before.since) === 1;
+      if (!unreleased || !forward) errors.push(`${before.kind} ${before.name} since ${before.since} moved to ${after.since}`);
+    }
+  }
+  return errors;
+}
+
+function fixtureCopy(mutate) {
+  const dir = mkdtempSync(join(tmpdir(), 'cms-registry-'));
+  const file = join(dir, 'contract-v2-requests.json');
+  const data = JSON.parse(readFileSync(new URL('./fixtures/contract-v2-requests.json', import.meta.url), 'utf8'));
+  mutate(data.rows);
+  writeFileSync(file, JSON.stringify(data));
+  const rows = JSON.parse(readFileSync(file, 'utf8')).rows;
+  rmSync(dir, { recursive: true, force: true });
+  return rows;
+}
+
+const FROZEN_REGISTRY = JSON.parse(readFileSync(new URL('./fixtures/contract-v2-requests-v2.3.1.json', import.meta.url), 'utf8')).rows;
+
+test('the frozen v2.3.1 registry has not drifted except an unreleased since moving forward', () => {
+  assert.deepEqual(registryDrift(FROZEN_REGISTRY, REGISTRY, cmsPackageVersion()), []);
+});
+
+test('negative control: renaming a 2.3.0 row fails the registry probe once, and only an unreleased since may move', () => {
+  assert.equal(cmsPackageVersion(), '2.4.0');
+  const renamed = fixtureCopy((rows) => {
+    const row = rows.find((item) => item.since === '2.3.0');
+    row.name = 'renamed-row';
+  });
+  assert.equal(registryDrift(REGISTRY, renamed, cmsPackageVersion()).length, 1);
+  const deferred = fixtureCopy((rows) => {
+    const row = rows.find((item) => item.since === '2.4.0');
+    row.since = '2.5.0';
+  });
+  assert.deepEqual(registryDrift(REGISTRY, deferred, cmsPackageVersion()), []);
+  const shipped = fixtureCopy((rows) => {
+    const row = rows.find((item) => item.since === '2.3.0');
+    row.since = '2.5.0';
+  });
+  assert.equal(registryDrift(REGISTRY, shipped, cmsPackageVersion()).length, 1);
 });
 
 test('the attribute vocabulary names every data-cms attribute with a value list, a pattern or a note', () => {
@@ -307,7 +414,8 @@ test('checkCmsHtmlCompatibility takes an older capability object and checks agai
 test('the prompt block is at most 1,400 characters, one line per vocabulary', () => {
   const block = cmsCapabilitiesPromptBlock();
   assert.ok(block.length <= 1400, `prompt block is ${block.length} characters`);
-  assert.match(block, /Do not invent HTTP endpoints/);
+  assert.ok(1400 - block.length >= 60, `prompt block has ${1400 - block.length} characters of headroom`);
+  assert.match(block, /Do not invent HTTP endpoints or any name not listed here/);
   assert.match(block, /POST \/api\/cms\/forms\/:id\/submit/);
   const lines = block.split('\n');
   assert.equal(lines.length, 6);

@@ -333,7 +333,7 @@ export function createEmailAutomations({ dataPath, clock = () => Date.now(), eng
         const { key, feature } = AUTOMATION_KINDS[kind];
         return {
             feature,
-            async render(intent, _step, { now }) {
+            async render(intent, _step, { now, mode }) {
                 const part = settings()[key] || {};
                 if (!part.enabled)
                     return { stop: 'disabled' };
@@ -358,7 +358,8 @@ export function createEmailAutomations({ dataPath, clock = () => Date.now(), eng
                 const template = await emailState.templateFor(clean(part.template, 60) || (kind === 'review-request' ? 'review-request' : kind), ctx);
                 const name = clean(row.name, 120);
                 const values = { firstName: name.split(/\s+/)[0] || '', fullName: name, shopName: ctx.name, shopUrl: base, email: address, ...built.values };
-                const mail = renderEmail(template, { kind, identity: ctx.identity, design: ctx.design, now, imageHosts: engine.status().emailConfig?.imageHosts || null, values });
+                const hubFooter = (mode ?? engine.mode().mode) === 'engine';
+                const mail = renderEmail(template, { kind, identity: ctx.identity, design: ctx.design, now, imageHosts: engine.status().emailConfig?.imageHosts || null, hubFooter, values });
                 if (!mail.check.ok)
                     throw codeError('quality', `the mail does not pass the quality check (${mail.check.errors.map((e) => e.code || e).join(', ')})`);
                 return {

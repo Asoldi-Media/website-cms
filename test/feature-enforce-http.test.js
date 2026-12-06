@@ -9,6 +9,9 @@ import { createFeatureBlocks, createFeatureGuard, featureBlocksPath } from '../s
 import { runLocalBlogOnce } from '../server/local-blog-job.js';
 import createCmsRoutes from '../server/routes.js';
 
+// These tests read the sample posts, which a site only gets when asked for.
+process.env.CMS_SEED_TEST_POSTS = '1';
+
 /** site-config with a feature tree for a set of services and an agency spec. */
 function siteConfig({ services, tierId = 'tier-1-standard', spec = {}, enforcement = 'log' }) {
   const resolved = resolveFeatures({ services, tierId, spec });

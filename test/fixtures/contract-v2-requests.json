@@ -1054,132 +1054,148 @@
     {
       "name": "product.images",
       "kind": "slot",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "commerce",
-      "implementedBy": "commerce"
+      "implementedBy": "commerce",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "product.gallery.item",
       "kind": "slot",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "commerce",
-      "implementedBy": "commerce"
+      "implementedBy": "commerce",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "product.custom",
       "kind": "slot",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "commerce",
-      "implementedBy": "commerce"
+      "implementedBy": "commerce",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "product.rating",
       "kind": "slot",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "commerce",
-      "implementedBy": "commerce"
+      "implementedBy": "commerce",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "product.upsell",
       "kind": "slot",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "commerce",
-      "implementedBy": "commerce"
+      "implementedBy": "commerce",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "product.availability",
       "kind": "slot",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "commerce",
-      "implementedBy": "commerce"
+      "implementedBy": "commerce",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "product.waitlist",
       "kind": "slot",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "commerce",
-      "implementedBy": "commerce"
+      "implementedBy": "commerce",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "listing.category",
       "kind": "slot",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "commerce",
-      "implementedBy": "commerce"
+      "implementedBy": "commerce",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "listing.item.badge",
       "kind": "slot",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "commerce",
-      "implementedBy": "commerce"
+      "implementedBy": "commerce",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "listing.item.rating",
       "kind": "slot",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "commerce",
-      "implementedBy": "commerce"
+      "implementedBy": "commerce",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "post.categories",
       "kind": "slot",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "content",
-      "implementedBy": "content"
+      "implementedBy": "content",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "post.tags",
       "kind": "slot",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "content",
-      "implementedBy": "content"
+      "implementedBy": "content",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "post.readingTime",
       "kind": "slot",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "content",
-      "implementedBy": "content"
+      "implementedBy": "content",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "search",
       "kind": "routeKey",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "binding",
       "implementedBy": "binding",
-      "note": "Added together with its search page renderer."
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "blogCategory",
       "kind": "routeKey",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "content",
       "implementedBy": "content",
-      "note": "Added together with its category archive renderer."
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "data-cms-field",
       "kind": "attribute",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "commerce",
-      "implementedBy": "commerce"
+      "implementedBy": "commerce",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "data-cms-content-type",
       "kind": "attribute",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "content",
-      "implementedBy": "content"
+      "implementedBy": "content",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "waitlist",
       "kind": "publicEndpoint",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "commerce",
       "implementedBy": "commerce",
       "method": "POST",
-      "path": "/api/cms/waitlist"
+      "path": "/api/cms/waitlist",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "seo.productFeed",
@@ -1188,14 +1204,16 @@
       "requester": "seo",
       "implementedBy": "seo",
       "method": "GET",
-      "path": "/api/cms/feeds/google-products.xml"
+      "path": "/api/cms/feeds/google-products.xml",
+      "note": "Served when the feature seo.productFeed is on, the seed has a canonical origin, and the shop is in sell mode."
     },
     {
       "name": "seo.productFeed",
       "kind": "seoFeeler",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "seo",
-      "implementedBy": "seo"
+      "implementedBy": "seo",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "consent.open",
@@ -1235,7 +1253,7 @@
     {
       "name": "reviews.*",
       "kind": "slot",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "commerce",
       "implementedBy": "commerce",
       "note": "A family name: the release that ships it lists each name as its own row first."
@@ -1243,7 +1261,7 @@
     {
       "name": "content.*",
       "kind": "slot",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "content",
       "implementedBy": "content",
       "note": "A family name: the release that ships it lists each name as its own row first."
@@ -1251,9 +1269,10 @@
     {
       "name": "blog.autoQueue",
       "kind": "seoFeeler",
-      "since": "2.4.0",
+      "since": "2.5.0",
       "requester": "seo",
-      "implementedBy": "content"
+      "implementedBy": "content",
+      "note": "Moved to 2.5.0: not shipped in 2.4.0."
     },
     {
       "name": "discount.redirect",
@@ -1263,7 +1282,138 @@
       "implementedBy": "commerce",
       "method": "GET",
       "path": "/api/cms/discount/:code",
-      "note": "Moves to an earlier release only together with its route."
+      "note": "Served when the feature shop.discounts is on."
+    },
+    {
+      "name": "legalTerms",
+      "kind": "routeKey",
+      "since": "2.4.0",
+      "requester": "legal",
+      "implementedBy": "legal",
+      "liveEarly": true
+    },
+    {
+      "name": "legalPrivacy",
+      "kind": "routeKey",
+      "since": "2.4.0",
+      "requester": "legal",
+      "implementedBy": "legal",
+      "liveEarly": true
+    },
+    {
+      "name": "legalCookies",
+      "kind": "routeKey",
+      "since": "2.4.0",
+      "requester": "legal",
+      "implementedBy": "legal",
+      "liveEarly": true
+    },
+    {
+      "name": "email.waitlist",
+      "kind": "publicEndpoint",
+      "since": "2.4.0",
+      "requester": "email",
+      "implementedBy": "commerce",
+      "method": "POST",
+      "path": "/api/cms/email/waitlist"
+    },
+    {
+      "name": "collections.list",
+      "kind": "publicEndpoint",
+      "since": "2.4.0",
+      "requester": "commerce",
+      "implementedBy": "commerce",
+      "method": "GET",
+      "path": "/api/cms/collections",
+      "liveEarly": true
+    },
+    {
+      "name": "collections.one",
+      "kind": "publicEndpoint",
+      "since": "2.4.0",
+      "requester": "commerce",
+      "implementedBy": "commerce",
+      "method": "GET",
+      "path": "/api/cms/collections/:handle",
+      "liveEarly": true
+    },
+    {
+      "name": "partners",
+      "kind": "routeKey",
+      "since": "2.4.0",
+      "requester": "seo",
+      "implementedBy": "seo",
+      "note": "Added together with the partner page."
+    },
+    {
+      "name": "reviews.item",
+      "kind": "slot",
+      "since": "2.5.0",
+      "requester": "commerce",
+      "implementedBy": "commerce"
+    },
+    {
+      "name": "reviews.item.stars",
+      "kind": "slot",
+      "since": "2.5.0",
+      "requester": "commerce",
+      "implementedBy": "commerce"
+    },
+    {
+      "name": "reviews.item.author",
+      "kind": "slot",
+      "since": "2.5.0",
+      "requester": "commerce",
+      "implementedBy": "commerce"
+    },
+    {
+      "name": "reviews.item.text",
+      "kind": "slot",
+      "since": "2.5.0",
+      "requester": "commerce",
+      "implementedBy": "commerce"
+    },
+    {
+      "name": "reviews.item.date",
+      "kind": "slot",
+      "since": "2.5.0",
+      "requester": "commerce",
+      "implementedBy": "commerce"
+    },
+    {
+      "name": "reviews.item.reply",
+      "kind": "slot",
+      "since": "2.5.0",
+      "requester": "commerce",
+      "implementedBy": "commerce"
+    },
+    {
+      "name": "reviews.item.verified",
+      "kind": "slot",
+      "since": "2.5.0",
+      "requester": "commerce",
+      "implementedBy": "commerce"
+    },
+    {
+      "name": "reviews.aggregate.onsite",
+      "kind": "slot",
+      "since": "2.5.0",
+      "requester": "commerce",
+      "implementedBy": "commerce"
+    },
+    {
+      "name": "reviews.aggregate.google",
+      "kind": "slot",
+      "since": "2.5.0",
+      "requester": "commerce",
+      "implementedBy": "commerce"
+    },
+    {
+      "name": "reviews.policy",
+      "kind": "slot",
+      "since": "2.5.0",
+      "requester": "commerce",
+      "implementedBy": "commerce"
     }
   ]
 }

@@ -6,7 +6,8 @@
 import { buildPath } from './routes-map.js';
 import { fmt, storefrontStrings } from './i18n/index.js';
 import { formatDate } from './format.js';
-import { esc, renderBlocks, safeUrl } from './sanitize.js';
+import { guardNetworkLinks } from './partner-links.js';
+import { esc, renderBlocks, safeUrl, sanitizePulled } from './sanitize.js';
 import { postExcerpt, priceOf } from './ssr-fill.js';
 
 function table(strings) {
@@ -46,8 +47,23 @@ export function categoryFragment({ category = null, products = [], ctx, routes, 
   return `<h1>${esc(fmt(s.content.categoryTitle, { name: category.name }))}</h1>${list}`;
 }
 
-/** The post listing with title, date and excerpt. */
-export function blogIndexFragment({ posts = [], ctx, routes, strings } = {}) {
+/**
+ * The page links of a paged listing: previous, numbered pages and next, as a `nav`. Page 1 has no query. Empty text
+ * for one page or fewer.
+ */
+export function pagerHtml({ page = 1, pages = 1, basePath = '/', strings } = {}) {
+  if (!(pages > 1)) return '';
+  const s = table(strings);
+  const href = (n) => esc(n <= 1 ? basePath : `${basePath}?page=${n}`);
+  const links = [];
+  if (page > 1) links.push(`<a rel="prev" href="${href(page - 1)}">${esc(s.content.pagerPrev)}</a>`);
+  for (let n = 1; n <= pages; n += 1) links.push(n === page ? `<span aria-current="page">${n}</span>` : `<a href="${href(n)}">${n}</a>`);
+  if (page < pages) links.push(`<a rel="next" href="${href(page + 1)}">${esc(s.content.pagerNext)}</a>`);
+  return `<nav class="cms-pager" aria-label="${esc(s.content.pagerLabel)}">${links.join(' ')}</nav>`;
+}
+
+/** The post listing with title, date and excerpt. `pager` is the nav html of a paged listing. */
+export function blogIndexFragment({ posts = [], ctx, routes, strings, pager = '' } = {}) {
   const s = table(strings);
   const items = posts.map((post) => {
     const href = buildPath('blogPost', { slug: post.slug }, routes) || '/';
@@ -55,7 +71,7 @@ export function blogIndexFragment({ posts = [], ctx, routes, strings } = {}) {
     const excerpt = postExcerpt(post);
     return `<li class="cms-post"><h2><a href="${esc(href)}">${esc(post.title)}</a></h2>${when ? `<p class="cms-post__date">${esc(when)}</p>` : ''}${excerpt ? `<p>${esc(excerpt)}</p>` : ''}</li>`;
   });
-  return `<h1>${esc(s.content.postsTitle)}</h1>${items.length ? `<ul class="cms-posts">${items.join('')}</ul>` : `<p>${esc(s.content.noPosts)}</p>`}`;
+  return `<h1>${esc(s.content.postsTitle)}</h1>${items.length ? `<ul class="cms-posts">${items.join('')}</ul>${pager}` : `<p>${esc(s.content.noPosts)}</p>`}`;
 }
 
 /** One post, or the not-found text when `post` is null. */
@@ -65,7 +81,7 @@ export function postFragment({ post = null, ctx, strings } = {}) {
   const when = formatDate(post.publishedAt, { locale: ctx.locale });
   const meta = [when, post.authorName].filter(Boolean).map(esc).join(' · ');
   const cover = safeUrl(post.featuredImage);
-  return `<article><h1>${esc(post.title)}</h1>${meta ? `<p class="cms-post__meta">${meta}</p>` : ''}${cover ? `<img src="${esc(cover)}" alt="">` : ''}${renderBlocks(post.blocks)}</article>`;
+  return `<article><h1>${esc(post.title)}</h1>${meta ? `<p class="cms-post__meta">${meta}</p>` : ''}${cover ? `<img src="${esc(cover)}" alt="">` : ''}${guardNetworkLinks(renderBlocks(post.blocks, post.auto ? sanitizePulled : undefined), ctx?.departedNetworkHosts)}</article>`;
 }
 
 /** The text of a page that does not exist. */

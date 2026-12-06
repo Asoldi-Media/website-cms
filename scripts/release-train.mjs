@@ -1,32 +1,40 @@
 #!/usr/bin/env node
 /**
  * Release trains (2.3.0 Platform, 2.4.0 Commerce and content, 2.5.0 Integrations and growth).
- * Read-only: it never pushes, deploys or calls a live site. Steps that touch the hub or the fleet
- * are printed for the developer (docs/release-trains.md).
+ * It never pushes, deploys or calls a live site. Steps that touch the hub or the fleet
+ * are printed for the developer (docs/release-trains.md). `feelers --write` is the one step
+ * that writes a file (lib/cms-feelers-by-version.json).
  *
  *   node scripts/release-train.mjs check 2.3.0 [--from v2.2.0] [--hub ../asoldi-website] [--site-config <saved site-config.json>]
  *        (--hub also checks that the hub's lib/cms-features.js is this features.js and its tree builds a registry)
  *   node scripts/release-train.mjs notes 2.3.0 [--from v2.2.0] [--canary <snapshot.json> ...]
  *   node scripts/release-train.mjs canary --version 2.3.0 <snapshot.json> [...]
+ *   node scripts/release-train.mjs feelers <x.y.z> [--write] [--file <path>]
  *
  * check: append-only feature registry (no key removed, renamed or retyped, no enum value lost),
+ *        the feature keys a train gives code to (TRAINS[v].featureKeys) are in the registry,
  *        the train's required data migrations (requiredMigrations / provides),
  *        the hub-registry-sync-first rule when keys were added, the train's migrations, the
- *        changelog section and the version in package.json.
+ *        changelog section and the version in package.json, and the feelers manifest.
  * canary: evaluates heartbeat or hub site snapshots (saved JSON, never fetched here); a failed or
  *        pending migration fails the site.
  * notes: release note with migrations, feature keys and defaults changed, and canary evidence.
+ * feelers: append-only names the website maker may bind, per released CMS version. No git and no
+ *        feature tree. A second write changes no byte; a removed or renamed past name is refused.
  */
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MIGRATIONS, trainAtOrBelow } from '../server/migrations.js';
 import { createFeatureRegistry } from '../server/features.js';
+import { cmsCapabilities } from '../server/capabilities.js';
 import { changelogState, compareSemver } from './release.mjs';
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+/** Closed feeler names per released CMS version. Not shipped to client sites. */
+export const FEELERS_MANIFEST_FILE = path.join(REPO, 'lib', 'cms-feelers-by-version.json');
 
 /**
  * The three trains of the CMS with their gate. requiredMigrations lists data
@@ -42,7 +50,14 @@ export const TRAINS = Object.freeze({
       { provides: 'features.existing-site-email-defaults', why: 'first-boot features.json migration: existing sites get email.automations.welcome, email.automations.winback and email.notifications.checkoutStarted written off, so the registry default (welcome on) never starts new email on a live site' },
     ],
   },
-  '2.4.0': { name: 'Commerce and content', gate: 'Local golden runs + canary site + 3 low-traffic live clients for 72 h', canaryStages: ['local-golden', 'canary-site', 'three-clients-72h'] },
+  '2.4.0': {
+    name: 'Commerce and content',
+    gate: 'Local golden runs + canary site + 3 low-traffic live clients for 72 h',
+    canaryStages: ['local-golden', 'canary-site', 'three-clients-72h'],
+    // Feature keys that get their code in this train. Each is in the registry since 2.3.0, so the train adds
+    // no key and needs no hub registry sync for them; the check fails when one is missing or renamed.
+    featureKeys: ['forms.wizard', 'changeRequests', 'reviews', 'reviews.onsite', 'reviews.google', 'site.media', 'site.consent', 'integrations.scripts', 'site.legalPages'],
+  },
   '2.5.0': { name: 'Integrations and growth', gate: 'Local golden runs + canary site + staged fleet rollout', canaryStages: ['local-golden', 'canary-site', 'three-clients-72h', 'fleet'] },
 });
 
@@ -217,6 +232,12 @@ export function missingRequiredMigrations(version, migrations = MIGRATIONS) {
   return (TRAINS[version]?.requiredMigrations || []).filter((r) => !provided.has(r.provides));
 }
 
+/** Feature keys a train gives code to (TRAINS[v].featureKeys) that the registry does not hold. */
+export function missingTrainFeatureKeys(version, tree) {
+  const keys = new Set((Array.isArray(tree?.nodes) ? tree.nodes : []).map((node) => node.key));
+  return (TRAINS[version]?.featureKeys || []).filter((key) => !keys.has(key));
+}
+
 /** Markdown release note for a train. */
 export function releaseNotes({ version, diff, migrations = trainMigrations(version), canary = [] }) {
   const train = TRAINS[version];
@@ -264,6 +285,154 @@ function previousTag(version) {
   }
 }
 
+const stringList = (list) => (Array.isArray(list) ? list : []).map((item) => String(item));
+
+/** Names only, in catalog order. Order is part of the contract, so the lists are not sorted. */
+export function feelersSnapshot(caps = cmsCapabilities()) {
+  return {
+    contractVersion: caps.contractVersion,
+    seedVersion: caps.seedVersion,
+    formPurposes: stringList(caps.formPurposes),
+    destinationTypes: stringList(caps.destinationTypes),
+    seedDestinationTypes: stringList(caps.seedDestinationTypes),
+    pageKinds: stringList(caps.pageKinds),
+    schemaKeys: stringList(caps.schemaKeys),
+    slots: stringList(caps.slots),
+    attributes: Object.keys(caps.attributes),
+    commands: stringList(caps.commands),
+    regions: stringList(caps.regions),
+    whenValues: stringList(caps.whenValues),
+    routeKeys: stringList(caps.routeKeys),
+    funnelModes: stringList(caps.funnelModes),
+    shopModes: stringList(caps.shopModes),
+    seoFeelers: stringList(caps.seoFeelers),
+    seoSeedFeelers: stringList(caps.seo?.feelers),
+    publicEndpoints: stringList((caps.publicEndpoints || []).map((row) => row.id)),
+    adminEndpoints: stringList((caps.adminEndpoints || []).map((row) => row.id)),
+  };
+}
+
+/** An empty append-only manifest. */
+export function emptyFeelersManifest() {
+  return { manifestVersion: 1, versions: {} };
+}
+
+/**
+ * Copy `existing` and set `version` to `snapshot`. Same version is replaced, so a rerun is idempotent.
+ * Version keys come back in ascending semver order.
+ */
+export function generateFeelersManifest(existing, version, snapshot = feelersSnapshot()) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Not a version: ${version}`);
+  const prior = existing?.versions && typeof existing.versions === 'object' && !Array.isArray(existing.versions) ? existing.versions : {};
+  const copied = {};
+  for (const key of Object.keys(prior)) copied[key] = JSON.parse(JSON.stringify(prior[key]));
+  copied[version] = JSON.parse(JSON.stringify(snapshot));
+  const versions = {};
+  for (const key of Object.keys(copied).sort(compareSemver)) versions[key] = copied[key];
+  return { manifestVersion: 1, versions };
+}
+
+/** Pretty JSON, LF, one trailing newline. No timestamps and no host paths. */
+export function serializeFeelersManifest(manifest) {
+  return JSON.stringify(manifest, null, 2) + '\n';
+}
+
+/**
+ * Append-only errors across versions, plus (when `version` is set) whether that entry
+ * still matches the live catalog. Empty when the manifest is fine.
+ */
+export function feelersManifestErrors(manifest, { version, snapshot = feelersSnapshot() } = {}) {
+  if (manifest == null) {
+    const at = version && /^\d+\.\d+\.\d+$/.test(version) ? version : '<x.y.z>';
+    return [`lib/cms-feelers-by-version.json does not exist: run node scripts/release-train.mjs feelers ${at} --write`];
+  }
+  if (typeof manifest !== 'object' || Array.isArray(manifest) || manifest.manifestVersion !== 1 || typeof manifest.versions !== 'object' || manifest.versions == null || Array.isArray(manifest.versions)) {
+    return ['feelers manifest is not an object with manifestVersion 1 and a versions object'];
+  }
+  const errors = [];
+  const order = Object.keys(manifest.versions).sort(compareSemver);
+  for (let i = 0; i < order.length; i += 1) {
+    for (let j = i + 1; j < order.length; j += 1) {
+      const earlierVer = order[i];
+      const laterVer = order[j];
+      const earlier = manifest.versions[earlierVer];
+      const later = manifest.versions[laterVer];
+      if (!earlier || typeof earlier !== 'object' || Array.isArray(earlier)) continue;
+      const laterEntry = later && typeof later === 'object' && !Array.isArray(later) ? later : {};
+      for (const key of Object.keys(earlier)) {
+        if (key === 'contractVersion' || key === 'seedVersion') {
+          const before = earlier[key];
+          const after = laterEntry[key];
+          if (typeof before === 'number' && !(typeof after === 'number' && after >= before)) errors.push(`feeler ${key} ${before} (since ${earlierVer}) is missing from ${laterVer}`);
+          continue;
+        }
+        if (!Array.isArray(earlier[key])) continue;
+        const laterList = Array.isArray(laterEntry[key]) ? laterEntry[key] : [];
+        for (const name of earlier[key]) {
+          if (!laterList.includes(name)) errors.push(`feeler ${key} ${name} (since ${earlierVer}) is missing from ${laterVer}`);
+        }
+      }
+    }
+  }
+  if (version) {
+    if (!Object.hasOwn(manifest.versions, version)) errors.push(`no entry for ${version}`);
+    else if (JSON.stringify(manifest.versions[version]) !== JSON.stringify(snapshot)) errors.push(`the ${version} entry differs from server/capabilities.js: run node scripts/release-train.mjs feelers ${version} --write`);
+  }
+  return errors;
+}
+
+/** Parsed manifest, or null when the file is not there yet. */
+export function readFeelersManifest(file = FEELERS_MANIFEST_FILE) {
+  if (!existsSync(file)) return null;
+  return JSON.parse(readFileSync(file, 'utf8'));
+}
+
+/** A recorded version may only grow: every name or number already in its entry must survive in `snapshot`. */
+export function feelersSameVersionErrors(manifest, version, snapshot) {
+  const recorded = manifest?.versions && Object.hasOwn(manifest.versions, version) ? manifest.versions[version] : null;
+  if (!recorded || typeof recorded !== 'object' || Array.isArray(recorded)) return [];
+  const errors = [];
+  for (const key of Object.keys(recorded)) {
+    if (key === 'contractVersion' || key === 'seedVersion') {
+      if (typeof recorded[key] === 'number' && !(typeof snapshot[key] === 'number' && snapshot[key] >= recorded[key])) errors.push(`feeler ${key} ${recorded[key]} (recorded for ${version}) is missing from server/capabilities.js`);
+      continue;
+    }
+    if (!Array.isArray(recorded[key])) continue;
+    const now = Array.isArray(snapshot[key]) ? snapshot[key] : [];
+    for (const name of recorded[key]) if (!now.includes(name)) errors.push(`feeler ${key} ${name} (recorded for ${version}) is missing from server/capabilities.js`);
+  }
+  return errors;
+}
+
+function runFeelers(version, flags) {
+  const file = flags.file ? path.resolve(String(flags.file)) : FEELERS_MANIFEST_FILE;
+  const snapshot = feelersSnapshot();
+  if (flags.write) {
+    const same = feelersSameVersionErrors(readFeelersManifest(file), version, snapshot);
+    if (same.length) {
+      console.error(same.join('\n'));
+      return 1;
+    }
+  }
+  const next = generateFeelersManifest(readFeelersManifest(file), version, snapshot);
+  const text = serializeFeelersManifest(next);
+  if (flags.write) {
+    const errors = feelersManifestErrors(next, { version, snapshot });
+    if (errors.length) {
+      console.error(errors.join('\n'));
+      return 1;
+    }
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    return 0;
+  }
+  process.stdout.write(text);
+  const onDisk = existsSync(file) ? readFileSync(file) : null;
+  if (onDisk && onDisk.equals(Buffer.from(text))) return 0;
+  console.error(`lib/cms-feelers-by-version.json is not up to date: run node scripts/release-train.mjs feelers ${version} --write`);
+  return 1;
+}
+
 function parseArgs(argv) {
   const flags = {};
   const rest = [];
@@ -283,7 +452,8 @@ function main(argv) {
   const { flags, rest } = parseArgs(argv);
   const [command, maybeVersion, ...files] = rest;
   const version = command === 'canary' ? flags.version : maybeVersion;
-  if (!['check', 'notes', 'canary'].includes(command) || !version) throw new Error('Usage: node scripts/release-train.mjs check|notes <x.y.z> [--from <ref>] [--hub <dir>] [--site-config <file>] [--canary <files>] | canary --version <x.y.z> <files>');
+  if (!['check', 'notes', 'canary', 'feelers'].includes(command) || !version) throw new Error('Usage: node scripts/release-train.mjs check|notes|feelers <x.y.z> [--from <ref>] [--hub <dir>] [--site-config <file>] [--canary <files>] [--write] [--file <path>] | canary --version <x.y.z> <files>');
+  if (command === 'feelers') return runFeelers(version, flags);
   if (command === 'canary') {
     const results = evaluateCanary([maybeVersion, ...files].filter(Boolean).map(readJsonFile), { version });
     for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'} ${r.site}${r.problems.length ? `: ${r.problems.join('; ')}` : ''}${r.warnings.length ? `\n     warnings: ${r.warnings.join('; ')}` : ''}`);
@@ -307,6 +477,11 @@ function main(argv) {
   add(changelogState(changelog, version) === 'ok', `CHANGELOG.md has a ${version} section`);
   const appendErrors = appendOnlyErrors(diff);
   add(appendErrors.length === 0, `feature registry is append-only since ${from || '(no earlier registry)'}`, appendErrors.join('; '));
+  const trainKeys = TRAINS[version]?.featureKeys || [];
+  if (trainKeys.length) {
+    const missingKeys = missingTrainFeatureKeys(version, cmsTree);
+    add(missingKeys.length === 0, `the ${trainKeys.length} feature keys of ${version} are in the registry`, missingKeys.length ? `missing: ${missingKeys.join(', ')}` : trainKeys.join(', '));
+  }
   const hubTreeFile = flags.hub ? path.join(path.resolve(flags.hub), 'data', 'cms-feature-tree.json') : null;
   const hubTree = hubTreeFile && existsSync(hubTreeFile) ? readJsonFile(hubTreeFile) : null;
   if (flags.hub && !hubTree) add(false, 'hub copy found', `${hubTreeFile} does not exist yet (hub sync)`);
@@ -316,6 +491,8 @@ function main(argv) {
     const pair = hubPairStatus(path.resolve(flags.hub));
     add(pair.ok, 'hub copy of the feature resolver loads', [...pair.evidence, ...pair.problems].join('; '));
   }
+  const feelersErrors = feelersManifestErrors(readFeelersManifest(), { version: pkg.version });
+  add(feelersErrors.length === 0, `feelers manifest is append-only and has an entry for ${pkg.version}`, feelersErrors.join('; '));
   const migs = trainMigrations(version);
   add(true, `${migs.length} migration(s) ship in ${version}`, migs.map((m) => m.id).join(', '));
   const missing = missingRequiredMigrations(version);

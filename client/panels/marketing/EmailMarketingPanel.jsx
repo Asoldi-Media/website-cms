@@ -9,7 +9,7 @@ function acceptLabel(value) {
     return value === true ? 'true' : '';
 }
 /** Email templates, lists, and the forms that feed them. The shell passes view and onView (from the route); without them the panel keeps its own view. */
-export function EmailMarketingPanel({ authHeaders, loading, setLoading, view: routeView, onView }) {
+export function EmailMarketingPanel({ authHeaders, loading, setLoading, view: routeView, onView, showCampaigns = false }) {
     const [localView, setLocalView] = useState('templates');
     const view = routeView || localView;
     const setView = onView || setLocalView;
@@ -190,9 +190,10 @@ export function EmailMarketingPanel({ authHeaders, loading, setLoading, view: ro
     return (<div className="max-w-6xl">
       <h1 className="text-xl font-semibold text-[#1a1c1e] mb-1">Email</h1>
       <p className="text-sm text-[#6d7175] mb-4">Templates and subscriber lists. Website signup forms feed the lists.</p>
-      <div className="flex gap-2 mb-6">
+      <div className="flex flex-wrap gap-2 mb-6">
         <button type="button" onClick={() => setView('templates')} className={`px-3 py-1.5 rounded-lg text-sm border ${view === 'templates' ? 'bg-[#FF5B00] text-white border-[#FF5B00]' : 'bg-white text-[#1a1c1e] border-[#e3e3e3]'}`}>Templates</button>
         <button type="button" onClick={() => setView('lists')} className={`px-3 py-1.5 rounded-lg text-sm border ${view === 'lists' ? 'bg-[#FF5B00] text-white border-[#FF5B00]' : 'bg-white text-[#1a1c1e] border-[#e3e3e3]'}`}>Lists</button>
+        {showCampaigns ? <button type="button" onClick={() => setView('campaigns')} className="px-3 py-1.5 rounded-lg text-sm border bg-white text-[#1a1c1e] border-[#e3e3e3]">{t('nav.campaigns')}</button> : null}
       </div>
 
       {view === 'templates' && (<div className="grid md:grid-cols-[240px_1fr] gap-6">

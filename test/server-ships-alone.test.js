@@ -27,8 +27,9 @@ export const UNSHIPPED_FILES = Object.freeze(['vite.config.js', 'vite.config.ts'
 
 /**
  * Scripts that run in this repo only and never on a client site: the admin build and browser checks, which need
- * client/ and the devDependencies (Vite, Tailwind, Playwright), and the local hub check, which loads files of a hub
- * checkout. Nothing under server/ may load one (a file under server/ that imports one is followed into it and fails
+ * client/ and the devDependencies (Vite, Tailwind, Playwright), the local hub check, which loads files of a hub
+ * checkout, and the migration downgrade proof, which loads an extracted older tree and the test fixtures.
+ * Nothing under server/ may load one (a file under server/ that imports one is followed into it and fails
  * on what it loads). Do not add a script a site runs.
  */
 export const DEV_ONLY_SCRIPTS = Object.freeze([
@@ -37,6 +38,7 @@ export const DEV_ONLY_SCRIPTS = Object.freeze([
   'scripts/admin-smoke/',
   'scripts/client-cms-css.mjs',
   'scripts/email-local-e2e.mjs',
+  'scripts/migration-downgrade.mjs',
 ]);
 
 const slash = (value) => String(value).split(path.sep).join('/');

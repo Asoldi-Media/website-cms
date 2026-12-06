@@ -8,6 +8,9 @@ import { TEST_ADMIN_PASSWORD } from './_admin.js';
 import createCmsRoutes from '../server/routes.js';
 import { fixLatin1Name, listPublicSiteMedia, readUploadMaxBytes, sanitizeUploadName } from '../server/media.js';
 
+// These tests read the sample posts, which a site only gets when asked for.
+process.env.CMS_SEED_TEST_POSTS = '1';
+
 async function withServer(fn) {
   const root = mkdtempSync(path.join(tmpdir(), 'asoldi-media-http-'));
   const app = express();

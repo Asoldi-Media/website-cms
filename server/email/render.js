@@ -7,8 +7,9 @@
  *    are unless a value is given: the hub fills them. Unknown names become empty.
  *  - htmlToText(html) makes the plain text part.
  *  - rewriteLinks(html, rewrite) points absolute links at a tracking route when a rewriter is given.
- *  - renderEmail(template, { values, identity, kind, ... }) -> { subject, html, text, check }.
- *  - checkEmail(html, { kind, identity, design, subject, text, imageHosts, hubFooter }) -> { ok, errors, warnings }.
+ *  - relayFooterStrip(html, { kind }) removes the CMS footer pieces the hub replaces on a relayed mail.
+ *  - renderEmail(template, { values, identity, kind, hubFooter, ... }) -> { subject, html, text, check }.
+ *  - checkEmail(html, { kind, identity, design, subject, text, imageHosts, hubFooter, floorText }) -> { ok, errors, warnings }.
  *    Errors block a save and a send; the codes are listed in CHECK_CODES.
  */
 import { createRequire } from 'module';
@@ -157,9 +158,10 @@ function identityComplete(identity) {
  * The quality gate. `kind` decides whether the mail is marketing (unsubscribe link and a complete
  * sender identity are required). `imageHosts` (the hub's allowed list, when the hub gave one) limits
  * image hosts. `hubFooter: true` means the hub injects the footer, so the unsubscribe link and the
- * sender block need not be in the HTML. Returns { ok, errors: [{code, message}], warnings: [] }.
+ * sender block need not be in this HTML. The text-length floor then uses `floorText`, the text of the
+ * render before those footer pieces were removed. Returns { ok, errors: [{code, message}], warnings: [] }.
  */
-export function checkEmail(html, { kind = 'campaign', identity = null, subject = null, text = null, imageHosts = null, hubFooter = false, design = null } = {}) {
+export function checkEmail(html, { kind = 'campaign', identity = null, subject = null, text = null, imageHosts = null, hubFooter = false, design = null, floorText } = {}) {
     const errors = [];
     const warnings = [];
     const add = (code, message) => errors.push({ code, message });
@@ -210,9 +212,239 @@ export function checkEmail(html, { kind = 'campaign', identity = null, subject =
         if (len < 1 || len > 150)
             add('subject_length', 'The subject must be 1 to 150 characters.');
     }
-    if (text !== null && String(text).trim().length < MIN_TEXT_CHARS)
+    // A relayed mail is measured before the footer pieces are removed. Without that text the floor still waits.
+    const measured = hubFooter ? floorText : text;
+    if (measured !== undefined && measured !== null && String(measured).trim().length < MIN_TEXT_CHARS)
         add('text_too_short', `The text version must have at least ${MIN_TEXT_CHARS} characters.`);
     return { ok: errors.length === 0, errors, warnings };
+}
+
+/** Sentences already stored on templates from before the footer markers. Matched only inside the footer cell. */
+const STORED_FOOTER_TAILS = Object.freeze([
+    'Du får denne e-posten fordi du har gitt {{shopName}} din e-postadresse.',
+    'You receive this email because you gave {{shopName}} your email address.',
+]);
+
+function keepOwnSender(kind) {
+    return kind === 'test' || kind === 'double-opt-in';
+}
+
+function isTagOpen(lower, index, name) {
+    if (!lower.startsWith(`<${name}`, index))
+        return false;
+    const next = lower.charAt(index + name.length + 1);
+    return next === '>' || next === ' ' || next === '\n' || next === '\r' || next === '\t' || next === '/';
+}
+
+/** Drop every `<!--name-->...<!--/name-->` region. One forward scan. */
+function stripMarkedRegion(html, name) {
+    const open = `<!--${name}-->`;
+    const close = `<!--/${name}-->`;
+    const parts = [];
+    let i = 0;
+    while (i < html.length) {
+        const start = html.indexOf(open, i);
+        if (start < 0) {
+            parts.push(html.slice(i));
+            break;
+        }
+        parts.push(html.slice(i, start));
+        const end = html.indexOf(close, start + open.length);
+        if (end < 0) {
+            parts.push(html.slice(start));
+            break;
+        }
+        i = end + close.length;
+    }
+    return parts.join('');
+}
+
+function hasMergeToken(html, name) {
+    let i = 0;
+    while (i < html.length) {
+        const start = html.indexOf('{{', i);
+        if (start < 0)
+            return false;
+        const end = html.indexOf('}}', start + 2);
+        if (end < 0)
+            return false;
+        if (html.slice(start + 2, end).trim() === name)
+            return true;
+        i = end + 2;
+    }
+    return false;
+}
+
+function dropSentences(html, sentences) {
+    let out = html;
+    for (const sentence of sentences) {
+        if (!out.includes(sentence))
+            continue;
+        const parts = [];
+        let i = 0;
+        while (i < out.length) {
+            const at = out.indexOf(sentence, i);
+            if (at < 0) {
+                parts.push(out.slice(i));
+                break;
+            }
+            parts.push(out.slice(i, at));
+            i = at + sentence.length;
+        }
+        out = parts.join('');
+    }
+    return out;
+}
+
+/** The last `<td>...</td>`. Its content is the footer cell of the generated wrap. */
+function lastTableCell(html) {
+    const lower = html.toLowerCase();
+    let from = lower.length;
+    while (from > 0) {
+        const open = lower.lastIndexOf('<td', from - 1);
+        if (open < 0)
+            return null;
+        if (!isTagOpen(lower, open, 'td')) {
+            from = open;
+            continue;
+        }
+        const gt = html.indexOf('>', open);
+        if (gt < 0)
+            return null;
+        const close = lower.indexOf('</td>', gt);
+        if (close < 0)
+            return null;
+        return { start: gt + 1, end: close };
+    }
+    return null;
+}
+
+function yearKeep(inner) {
+    let i = 0;
+    while (i < inner.length) {
+        const start = inner.indexOf('{{', i);
+        if (start < 0)
+            return '';
+        const end = inner.indexOf('}}', start + 2);
+        if (end < 0)
+            return '';
+        if (inner.slice(start + 2, end).trim() === 'year') {
+            let from = start;
+            let j = start - 1;
+            while (j >= 0 && (inner[j] === ' ' || inner[j] === '\t'))
+                j -= 1;
+            if (j >= 0 && inner[j] === '©')
+                from = j;
+            return inner.slice(from, end + 2);
+        }
+        i = end + 2;
+    }
+    return '';
+}
+
+function isSenderParagraph(paragraph) {
+    if (!hasMergeToken(paragraph, 'senderLegalName'))
+        return false;
+    const gt = paragraph.indexOf('>');
+    if (gt < 0)
+        return false;
+    let i = gt + 1;
+    while (paragraph[i] === ' ' || paragraph[i] === '\t' || paragraph[i] === '\n' || paragraph[i] === '\r')
+        i += 1;
+    const text = paragraph.slice(i);
+    return text.startsWith('Avsender:') || text.startsWith('Sender:');
+}
+
+/** Merge names that are the unsubscribe link in a stored footer. */
+const UNSUBSCRIBE_FIELDS = new Set(['unsubscribeUrl', 'waitlistUnsubscribeUrl']);
+
+/** A footer paragraph that holds an unsubscribe field and {{preferencesUrl}}. */
+function isLinksParagraph(paragraph) {
+    if (!hasMergeToken(paragraph, 'preferencesUrl'))
+        return false;
+    let i = 0;
+    while (i < paragraph.length) {
+        const start = paragraph.indexOf('{{', i);
+        if (start < 0)
+            return false;
+        const end = paragraph.indexOf('}}', start + 2);
+        if (end < 0)
+            return false;
+        if (UNSUBSCRIBE_FIELDS.has(paragraph.slice(start + 2, end).trim()))
+            return true;
+        i = end + 2;
+    }
+    return false;
+}
+
+function stripLinksParagraph(paragraph) {
+    const gt = paragraph.indexOf('>');
+    const close = paragraph.toLowerCase().lastIndexOf('</p>');
+    if (gt < 0 || close < 0)
+        return paragraph;
+    const year = yearKeep(paragraph.slice(gt + 1, close));
+    if (!year)
+        return '';
+    return paragraph.slice(0, gt + 1) + year + paragraph.slice(close);
+}
+
+function mapParagraphs(html, fn) {
+    const lower = html.toLowerCase();
+    const parts = [];
+    let i = 0;
+    while (i < html.length) {
+        const open = lower.indexOf('<p', i);
+        if (open < 0) {
+            parts.push(html.slice(i));
+            break;
+        }
+        if (!isTagOpen(lower, open, 'p')) {
+            parts.push(html.slice(i, open + 2));
+            i = open + 2;
+            continue;
+        }
+        const gt = html.indexOf('>', open);
+        const close = gt < 0 ? -1 : lower.indexOf('</p>', gt);
+        if (gt < 0 || close < 0) {
+            parts.push(html.slice(i));
+            break;
+        }
+        parts.push(html.slice(i, open));
+        parts.push(fn(html.slice(open, close + 4)));
+        i = close + 4;
+    }
+    return parts.join('');
+}
+
+/** Stored templates have no markers. Only the last table cell is the footer; the body is left alone. */
+function stripUnmarkedFooter(html, kind) {
+    const cell = lastTableCell(html);
+    if (!cell)
+        return html;
+    let inner = dropSentences(html.slice(cell.start, cell.end), STORED_FOOTER_TAILS);
+    const keepSender = keepOwnSender(kind);
+    inner = mapParagraphs(inner, (paragraph) => {
+        if (!keepSender && isSenderParagraph(paragraph))
+            return '';
+        if (isLinksParagraph(paragraph))
+            return stripLinksParagraph(paragraph);
+        return paragraph;
+    });
+    return html.slice(0, cell.start) + inner + html.slice(cell.end);
+}
+
+/**
+ * Remove the CMS footer pieces the hub replaces on a relayed mail.
+ * Footer text and the year stay. The sender block stays for `test` and `double-opt-in`
+ * (the hub adds no sender lines for those). One forward pass, no nested matching.
+ */
+export function relayFooterStrip(html, { kind = '' } = {}) {
+    let out = String(html ?? '');
+    out = stripMarkedRegion(out, 'cms:footer-tail');
+    out = stripMarkedRegion(out, 'cms:footer-links');
+    if (!keepOwnSender(kind))
+        out = stripMarkedRegion(out, 'cms:footer-sender');
+    return stripUnmarkedFooter(out, kind);
 }
 
 /** The values every mail has: the sender block, the year and the shop. */
@@ -240,10 +472,14 @@ export function renderEmail(template, { values = {}, identity = null, design = n
     const subject = renderMerge(template.subject || '', merged, { escape: false }).replace(/\s+/g, ' ').trim();
     merged.subject = subject;
     merged.preheader = renderMerge(template.preheader || '', merged, { escape: false });
-    let html = renderMerge(template.html || '', merged);
+    const mailKind = kind || template.kind || 'campaign';
+    const raw = template.html || '';
+    const source = hubFooter ? relayFooterStrip(raw, { kind: mailKind }) : raw;
+    let html = renderMerge(source, merged);
     html = rewriteLinks(html, linkRewriter);
     const text = htmlToText(html);
-    const mailKind = kind || template.kind || 'campaign';
-    const check = checkEmail(html, { kind: mailKind, identity, design, subject, text, imageHosts, hubFooter });
+    // The floor counts the mail before the hub's footer replaces the CMS pieces.
+    const floorText = hubFooter ? htmlToText(rewriteLinks(renderMerge(raw, merged), linkRewriter)) : undefined;
+    const check = checkEmail(html, { kind: mailKind, identity, design, subject, text, imageHosts, hubFooter, floorText });
     return { subject, html, text, check };
 }

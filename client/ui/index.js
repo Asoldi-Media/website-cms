@@ -17,3 +17,4 @@ export { Calendar } from './Calendar.jsx';
 export { SupportDisclosure, SupportProvider, useSupport } from './Support.jsx';
 export { notify } from './toast-bus.js';
 export { cx } from './cx.js';
+export { RichTextMini } from './RichTextMini.jsx';

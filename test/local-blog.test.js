@@ -170,3 +170,28 @@ test('one run publishes a text post and does not write another the same day', as
   assert.equal(disabled.skipped, 'disabled');
   rmSync(root, { recursive: true, force: true });
 });
+
+test('a site the pull serves does not call the hub or the writer', async () => {
+  let calls = 0;
+  let asked = false;
+  const served = await runLocalBlogOnce({
+    env: { LOCAL_BLOG_ENABLED: '1', LOCAL_BLOG_TOKEN: 'token-1', DEEPSEEK_API_KEY: 'test-key' },
+    hubUrl: 'https://hub.example',
+    siteKey: 'site-1',
+    fetchImpl: async () => { calls += 1; throw new Error('fetched'); },
+    now: new Date('2026-10-01T12:00:00.000Z'),
+    pullServes: () => true,
+    featureOn: async () => { asked = true; return true; },
+    store: { createPost() { throw new Error('wrote'); } },
+  });
+  assert.equal(served.skipped, 'queue-pull');
+  assert.equal(calls, 0);
+  assert.equal(asked, false);
+
+  const off = await runLocalBlogOnce({
+    env: { LOCAL_BLOG_ENABLED: '0' },
+    pullServes: () => { throw new Error('should not ask'); },
+    fetchImpl: async () => { throw new Error('fetched'); },
+  });
+  assert.equal(off.skipped, 'disabled');
+});

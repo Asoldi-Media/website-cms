@@ -221,7 +221,7 @@ export const CMS_ATTRIBUTES = Object.freeze({
     'data-cms-privacy-line': Object.freeze({ note: 'privacy line the forms runtime adds to a bound newsletter form, or a slot that holds it' }),
 });
 /** Keys of `cms.site.json` `routes` (and of `funnel`). A key is added only together with its renderer. */
-export const ROUTE_KEYS = Object.freeze([
+export const ROUTE_KEYS_2_3 = Object.freeze([
     'productIndex',
     'product',
     'productCategory',
@@ -234,6 +234,10 @@ export const ROUTE_KEYS = Object.freeze([
     'booking',
     'notFound',
 ]);
+/** Route keys appended for 2.4.0: the generated legal pages, then the partner page. */
+export const ROUTE_KEYS_2_4 = Object.freeze(['legalTerms', 'legalPrivacy', 'legalCookies', 'partners']);
+/** Every route key, in order: the 2.3 keys, then the keys appended since. */
+export const ROUTE_KEYS = Object.freeze([...ROUTE_KEYS_2_3, ...ROUTE_KEYS_2_4]);
 /** `funnel.<step>.mode`: bind the template's own page, synthesize one in the shell, or keep the page as it is. */
 export const FUNNEL_MODES = Object.freeze(['bind', 'synthesize', 'keep']);
 /** Shop modes: sell, show without selling, closed, or no shop. */
@@ -325,7 +329,14 @@ const SEO_ENDPOINTS_2_3 = since23([
     { id: 'seo.robots', method: 'GET', path: '/robots.txt' },
 ]);
 const PUBLIC_SITE_ENDPOINTS_2_3 = [...STOREFRONT_ENDPOINTS_2_3, ...PLATFORM_ENDPOINTS_2_3, ...EMAIL_ENDPOINTS_2_3, ...SEO_ENDPOINTS_2_3];
-export const PUBLIC_SITE_ENDPOINTS = freezeAll([...PUBLIC_SITE_ENDPOINTS_V1, ...PUBLIC_SITE_ENDPOINTS_2_3]);
+const PUBLIC_SITE_ENDPOINTS_LATER = [
+    { id: 'email.waitlist', method: 'POST', path: '/api/cms/email/waitlist', since: '2.4.0' },
+    { id: 'collections.list', method: 'GET', path: '/api/cms/collections', since: '2.4.0' },
+    { id: 'collections.one', method: 'GET', path: '/api/cms/collections/:handle', since: '2.4.0' },
+    { id: 'discount.redirect', method: 'GET', path: '/api/cms/discount/:code', since: '2.4.0' },
+    { id: 'seo.productFeed', method: 'GET', path: '/api/cms/feeds/google-products.xml', since: '2.4.0' },
+];
+export const PUBLIC_SITE_ENDPOINTS = freezeAll([...PUBLIC_SITE_ENDPOINTS_V1, ...PUBLIC_SITE_ENDPOINTS_2_3, ...PUBLIC_SITE_ENDPOINTS_LATER]);
 const ids = (rows) => Object.freeze(rows.map((row) => row.id));
 const ATTRIBUTES_2_3 = Object.freeze(Object.keys(CMS_ATTRIBUTES).filter((name) => name !== CMS_SLOT_ATTR && name !== CMS_WHEN_ATTR));
 /**
@@ -345,7 +356,7 @@ export const CONTRACT_HISTORY = Object.freeze([
             commands: CMS_COMMANDS,
             regions: CMS_REGIONS,
             whenValues: CMS_WHEN_VALUES,
-            routeKeys: ROUTE_KEYS,
+            routeKeys: ROUTE_KEYS_2_3,
             funnelModes: FUNNEL_MODES,
             shopModes: SHOP_MODES,
             seoFeelers: SEO_FEELERS,
@@ -365,7 +376,7 @@ export const CONTRACT_HISTORY = Object.freeze([
                 commands: CMS_COMMANDS,
                 regions: CMS_REGIONS,
                 whenValues: CMS_WHEN_VALUES,
-                routeKeys: ROUTE_KEYS,
+                routeKeys: ROUTE_KEYS_2_3,
                 funnelModes: FUNNEL_MODES,
                 shopModes: SHOP_MODES,
             }),
@@ -437,7 +448,7 @@ function groupedSlots(slots) {
             groups.set(head, []);
         groups.get(head).push(slot.slice(dot + 1));
     }
-    return [...groups].map(([head, rest]) => (rest.length === 1 ? `${head}.${rest[0]}` : `${head}.{${rest.join(',')}}`)).join('; ');
+    return [...groups].map(([head, rest]) => (rest.length === 1 ? `${head}.${rest[0]}` : `${head}.{${rest.join(',')}}`)).join(';');
 }
 /** Closed-vocabulary block for the Step 3 binding model, one line per vocabulary and at most 1,400 characters. */
 export function cmsCapabilitiesPromptBlock() {
@@ -445,8 +456,8 @@ export function cmsCapabilitiesPromptBlock() {
     const submit = caps.publicEndpoints.find((row) => row.id === 'forms.submit');
     return [
         `CMS contract v${caps.contractVersion} (${caps.packageVersion}). Do not invent HTTP endpoints or any name not listed here.`,
-        `Forms: ${submit.method} ${submit.path}; purposes ${caps.formPurposes.join('/')}; destinations list (leads), inbox (owner mail), ignore.`,
-        `List keys: ${caps.leadSchema.map((row) => row.key).join(',')}. Inbox keys: ${caps.inboxSchema.map((row) => row.key).join(',')}. Else extra or skip.`,
+        `Forms: ${submit.method} ${submit.path}; purposes ${caps.formPurposes.join('/')}; destinations list, inbox, ignore.`,
+        `List keys: ${caps.leadSchema.map((row) => row.key).join(',')}. Inbox keys: ${caps.inboxSchema.map((row) => row.key).join(',')}.`,
         `Page kinds: ${caps.pageKinds.join(',')}.`,
         `Slots: ${groupedSlots(caps.slots)}.`,
         `Commands: ${caps.commands.join(',')}. When (a|b): ${caps.whenValues.join(',')}. Region: ${caps.regions.join(',')}.`,

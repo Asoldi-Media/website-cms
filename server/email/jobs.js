@@ -16,15 +16,16 @@
  *  - a step goes out with ref = intent id and step = its index, so the hub's dedupe makes a repeat
  *    after a crash a no-op (409 duplicate counts as sent);
  *  - answers: 200 sent; 409 duplicate sent; 409 suppressed stops the row and mirrors the opt-out;
- *    429 keeps the step with retryAt; 401, 403, 404 disabled, 503 and an unreachable hub pause the
- *    row and retry on the next tick (never terminal on their own); other refusals fail the step.
+ *    429 with code quota keeps every open row of that campaign at retryAt and sends no more of them
+ *    this tick; any other 429 (a per-recipient limit) keeps only that row; 401, 403, 404, 503 and an
+ *    unreachable hub pause the row and retry on the next tick (never terminal on their own); other refusals fail the step.
  *  - a renderer's feature that is not effective pauses the row (feature_off) without closing it.
  * At most MAX_STEPS_PER_TICK steps go out per tick. A renderer may also have sent(intent, step, { at,
  * messageId }), called after its step was marked sent (a failure there is logged and changes nothing).
  */
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
-import { writeJsonAtomic } from '../atomic-write.js';
+import { writeFileAtomic, writeJsonAtomic } from '../atomic-write.js';
 import { StaleLeaseError } from './lease.js';
 import { emailDataDir } from './hub.js';
 
@@ -64,18 +65,162 @@ export function intentRetentionExpired(row, now) {
     return Number.isFinite(at) && now - at > INTENT_HASH_KEEP_MS;
 }
 
+/** The step kind of a newsletter or offer (server/email/campaigns.js). */
+export const CAMPAIGN_KIND = 'campaign';
+
+/** One open campaign step. `id` is the hub dedupe ref, so a retry of the same recipient is the same row. */
+export function campaignIntentRow({ id, email, campaignId, dueAt, now }) {
+    const at = new Date(now).toISOString();
+    return {
+        id: clean(id, 80),
+        kind: CAMPAIGN_KIND,
+        email: clean(email, 320).toLowerCase(),
+        campaignId: clean(campaignId, 80),
+        status: 'open',
+        pausedReason: '',
+        createdAt: at,
+        updatedAt: at,
+        closedAt: '',
+        closeReason: '',
+        steps: [{ i: 0, dueAt: new Date(dueAt).toISOString(), result: 'pending', attempts: 0, retryAt: '', sentAt: '', messageId: '', lastError: '' }],
+    };
+}
+
+/**
+ * Add step rows in one write. A row whose id is already stored is skipped, so repeating a send
+ * after a crash does not add a second row. Returns how many were added.
+ * shortcut: one write of the whole intents file, split the write when a campaign is larger than a few thousand recipients or the write takes 200 ms.
+ */
+export function appendIntentRows(dataPath, rows) {
+    const data = readIntents(dataPath);
+    const ids = new Set(data.items.map((row) => row?.id));
+    const added = [];
+    for (const row of Array.isArray(rows) ? rows : []) {
+        if (!row || typeof row !== 'object' || !row.id || ids.has(row.id))
+            continue;
+        ids.add(row.id);
+        added.push(row);
+    }
+    if (added.length)
+        writeFileAtomic(emailIntentsPath(dataPath), JSON.stringify({ version: 1, items: data.items.concat(added) }));
+    return added.length;
+}
+
+/**
+ * Point the open rows of one campaign at `dueAt`, clear retryAt, and release a pause
+ * (paused becomes open, and pausedReason is cleared). A crash can leave those rows queued;
+ * the new schedule has to win whether it is sooner or later. Returns how many rows changed.
+ */
+export function retimeOpenCampaignRows(dataPath, campaignId, dueAt) {
+    const file = emailIntentsPath(dataPath);
+    if (!existsSync(file))
+        return 0;
+    const data = readIntents(dataPath);
+    const id = clean(campaignId, 80);
+    const iso = new Date(dueAt).toISOString();
+    if (!id || !Number.isFinite(Date.parse(iso)))
+        return 0;
+    let changed = 0;
+    for (const row of data.items) {
+        if (!row || row.kind !== CAMPAIGN_KIND || row.campaignId !== id || !OPEN_STATUSES.includes(row.status))
+            continue;
+        const step = Array.isArray(row.steps) ? row.steps[0] : null;
+        if (!step)
+            continue;
+        const held = row.status === 'paused' || clean(row.pausedReason, 60);
+        if (step.dueAt === iso && !step.retryAt && !held)
+            continue;
+        step.dueAt = iso;
+        step.retryAt = '';
+        if (row.status === 'paused')
+            row.status = 'open';
+        row.pausedReason = '';
+        changed += 1;
+    }
+    if (changed)
+        writeJsonAtomic(file, data);
+    return changed;
+}
+
+/** Drop closed rows of one campaign so a later schedule can queue those recipients again. Open rows stay. */
+export function dropClosedCampaignRows(dataPath, campaignId) {
+    const file = emailIntentsPath(dataPath);
+    if (!existsSync(file))
+        return 0;
+    const data = readIntents(dataPath);
+    const id = clean(campaignId, 80);
+    const kept = data.items.filter((row) => !(row && row.kind === CAMPAIGN_KIND && row.campaignId === id && !OPEN_STATUSES.includes(row.status)));
+    const removed = data.items.length - kept.length;
+    if (removed)
+        writeJsonAtomic(file, { ...data, items: kept });
+    return removed;
+}
+
+/** Close open rows `match` selects, in one write. Returns how many closed. A missing file closes nothing and writes nothing. */
+export function closeIntentRows(dataPath, match, { at = new Date().toISOString(), reason = 'stopped' } = {}) {
+    if (typeof match !== 'function' || !existsSync(emailIntentsPath(dataPath)))
+        return 0;
+    const data = readIntents(dataPath);
+    const parsed = Date.parse(at);
+    const iso = new Date(Number.isFinite(parsed) ? parsed : Date.now()).toISOString();
+    let closed = 0;
+    for (const row of data.items) {
+        if (!row || !OPEN_STATUSES.includes(row.status) || !match(row))
+            continue;
+        row.status = 'stopped';
+        row.closeReason = clean(reason, 60);
+        row.closedAt = iso;
+        row.updatedAt = iso;
+        closed += 1;
+    }
+    if (closed)
+        writeJsonAtomic(emailIntentsPath(dataPath), data);
+    return closed;
+}
+
+/**
+ * Register the campaign step renderer. `renderer` is { render, sent? }. Its feature pauses a row
+ * while campaigns are switched off, without closing it.
+ */
+export function registerCampaignRenderer(engine, renderer) {
+    if (typeof renderer?.render !== 'function')
+        throw new Error('A campaign renderer needs a render function.');
+    engine.registerRenderer(CAMPAIGN_KIND, {
+        feature: 'email.campaigns',
+        render: renderer.render,
+        ...(typeof renderer.sent === 'function' ? { sent: renderer.sent } : {}),
+        ...(typeof renderer.sweep === 'function' ? { sweep: renderer.sweep } : {}),
+    });
+}
+
 /** The stored rows ({ version, items }); a missing or damaged file reads as empty. */
 export function readIntents(dataPath) {
     try {
-        const file = emailIntentsPath(dataPath);
-        if (!existsSync(file))
-            return { version: 1, items: [] };
-        const raw = JSON.parse(readFileSync(file, 'utf8'));
-        return { version: 1, items: Array.isArray(raw?.items) ? raw.items : [] };
+        return readIntentsStrict(dataPath);
     }
     catch {
         return { version: 1, items: [] };
     }
+}
+
+/**
+ * The stored rows. A missing file is empty. A file that is there but cannot be parsed, or that has
+ * no items array, throws, so a sweep cannot treat a damaged file as "nothing left to send".
+ */
+export function readIntentsStrict(dataPath) {
+    const file = emailIntentsPath(dataPath);
+    if (!existsSync(file))
+        return { version: 1, items: [] };
+    let raw;
+    try {
+        raw = JSON.parse(readFileSync(file, 'utf8'));
+    }
+    catch (error) {
+        throw Object.assign(new Error('The intent file could not be read.'), { code: 'intents_unreadable', cause: error });
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.items))
+        throw Object.assign(new Error('The intent file could not be read.'), { code: 'intents_unreadable' });
+    return { version: 1, items: raw.items };
 }
 
 /** The first pending step of an open row, when it is due at `now`. */
@@ -143,16 +288,22 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
     }
 
     /**
-     * Send every due step (oldest first, at most MAX_STEPS_PER_TICK). Resolves { sent, failed,
-     * paused, stopped, retry }. A stale lease stops the run (StaleLeaseError is rethrown).
+     * Send every due step (other kinds before campaigns, then oldest first, at most MAX_STEPS_PER_TICK).
+     * Resolves { sent, failed, paused, stopped, retry }. A stale lease stops the run (StaleLeaseError is rethrown).
      */
     async function run(held, { now, mode }) {
         const at = new Date(now).toISOString();
         const result = { sent: 0, failed: 0, paused: 0, stopped: 0, retry: 0 };
+        let campaignBackoff = false;
         const due = readIntents(dataPath).items
             .map((intent) => ({ intent, step: dueStep(intent, now) }))
             .filter((row) => row.step)
-            .sort((a, b) => (a.step.dueAt < b.step.dueAt ? -1 : a.step.dueAt > b.step.dueAt ? 1 : 0))
+            .sort((a, b) => {
+                const rank = (a.intent.kind === CAMPAIGN_KIND ? 1 : 0) - (b.intent.kind === CAMPAIGN_KIND ? 1 : 0);
+                if (rank)
+                    return rank;
+                return a.step.dueAt < b.step.dueAt ? -1 : a.step.dueAt > b.step.dueAt ? 1 : 0;
+            })
             .slice(0, MAX_STEPS_PER_TICK);
         for (const { intent, step } of due) {
             held.refresh?.();
@@ -160,6 +311,8 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
             const fresh = readIntents(dataPath).items.find((row) => row?.id === intent.id);
             const freshStep = fresh ? dueStep(fresh, now) : null;
             if (!fresh || !freshStep || freshStep.i !== step.i)
+                continue;
+            if (campaignBackoff && fresh.kind === CAMPAIGN_KIND)
                 continue;
             const renderer = renderers.get(fresh.kind);
             // A kind this version has no renderer for waits for the version that has one.
@@ -284,14 +437,37 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
             }
             else if (status === 429) {
                 const retryAt = Date.parse(answer?.body?.retryAt || '');
-                updateIntent(held, fresh.id, (row) => {
-                    const s = stepOf(row, freshStep.i);
-                    if (s) {
-                        s.retryAt = new Date(Number.isFinite(retryAt) ? retryAt : now + 15 * 60_000).toISOString();
-                        s.lastError = code || 'quota';
-                    }
-                });
-                result.retry += 1;
+                const when = new Date(Number.isFinite(retryAt) ? retryAt : now + 15 * 60_000).toISOString();
+                const errorText = code || 'quota';
+                // Only a site quota holds the whole campaign. A per-recipient 429 (recipient_rate) holds that row.
+                if (fresh.kind === CAMPAIGN_KIND && fresh.campaignId && code === 'quota') {
+                    lease.fenced(held, () => {
+                        const data = readIntents(dataPath);
+                        for (const row of data.items) {
+                            if (!row || row.kind !== CAMPAIGN_KIND || row.campaignId !== fresh.campaignId || !OPEN_STATUSES.includes(row.status))
+                                continue;
+                            for (const s of row.steps || []) {
+                                if (s?.result === 'pending') {
+                                    s.retryAt = when;
+                                    s.lastError = errorText;
+                                }
+                            }
+                        }
+                        writeJsonAtomic(file, data);
+                    });
+                    result.retry += 1;
+                    campaignBackoff = true;
+                }
+                else {
+                    updateIntent(held, fresh.id, (row) => {
+                        const s = stepOf(row, freshStep.i);
+                        if (s) {
+                            s.retryAt = when;
+                            s.lastError = errorText;
+                        }
+                    });
+                    result.retry += 1;
+                }
             }
             else if (PAUSE_STATUSES.has(status) || status >= 500) {
                 updateIntent(held, fresh.id, (row) => {
@@ -319,6 +495,17 @@ export function createStepExecutor({ dataPath, lease, renderers, featureCheck, s
                     }
                 });
                 result.failed += 1;
+            }
+        }
+        const campaign = renderers.get(CAMPAIGN_KIND);
+        if (typeof campaign?.sweep === 'function') {
+            try {
+                await campaign.sweep({ now, at });
+            }
+            catch (error) {
+                if (error instanceof StaleLeaseError)
+                    throw error;
+                log.warn?.(`[cms] The campaign sweep failed: ${error?.message || error}`);
             }
         }
         return result;

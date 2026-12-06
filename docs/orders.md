@@ -13,6 +13,8 @@ Three kinds of order live in `cms/orders.json`:
 | `manual` | A sale the owner logged by hand in the admin (`POST /orders`): a product name and an amount. | `M-1`, `M-2`, ... its own gap-free series. A manual test order takes the next `TEST-` number. |
 | `import` | A historic order from before the shop ran here (see below). Read-only. | `H-1`, `H-2`, ... its own series. |
 
+A checkout order also stores `preset`: `service` when every line is a booking, otherwise `normal`. Menu ordering may set `orderType` to `pickup`, `delivery` or `dineIn`. Any other value is dropped when the order is normalised. The order list filter `orderType` matches that field.
+
 `toUnifiedOrder()` (`server/orders.js`) reads any of them in the shop shape without changing the stored
 row: a manual order gets `totalMinor` from its amount, one line, `source: 'manual'`, its number, and
 counts as paid unless it is cancelled. Its VAT is the `taxLines` it carries, else the standard rate of

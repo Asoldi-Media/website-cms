@@ -35,7 +35,7 @@ export function FilterChips({ label, chips = [], value, onChange, multiple = fal
             className={cx('cms-focus cms-motion inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[13px] transition-colors', on ? 'border-accent bg-accent-soft text-accent-text' : 'border-strong bg-surface text-fg hover:bg-surface-2')}
           >
             {chip.label}
-            {Number.isFinite(chip.count) ? <span className="text-xs opacity-80">({chip.count})</span> : null}
+            {Number.isFinite(chip.count) ? <span className="text-xs">({chip.count})</span> : null}
           </button>
         );
       })}

@@ -31,6 +31,12 @@ function sendsOf(email, kind) {
   return email.sends.filter((s) => s.kind === kind);
 }
 
+function outboxHtml(cms, kind) {
+  const row = cms.emailEngine.outbox.list(20).find((item) => item.kind === kind);
+  assert.ok(row, kind);
+  return readFileSync(path.join(cms.emailEngine.outbox.dir, `${row.messageId.replace(/^local_/, '')}.html`), 'utf8');
+}
+
 /** The sender block, the automations' settings and their feature switches (an existing site starts with them off). */
 async function setup(base, admin, automations = {}) {
   assert.equal((await api(base, admin, 'PUT', '/email/settings', { identity: IDENTITY })).status, 200);
@@ -124,7 +130,11 @@ test('(a) a newsletter sign-up gives one confirmation mail and no welcome; the G
     await tick(cms);
     assert.equal(sendsOf(email, 'double-opt-in').length, 1);
     assert.equal(sendsOf(email, 'welcome').length, 0, 'no welcome before the confirmation');
-    const token = confirmToken(sendsOf(email, 'double-opt-in')[0].html);
+    const doiHtml = sendsOf(email, 'double-opt-in')[0].html;
+    assert.match(doiHtml, /Avsender:/);
+    assert.doesNotMatch(doiHtml, /\{\{\s*preferencesUrl\s*\}\}/);
+    assert.doesNotMatch(doiHtml, /Du får denne e-posten/);
+    const token = confirmToken(doiHtml);
     assert.ok(token);
 
     const files = ['cms/shop/customers.json', 'cms/email/signups.json'].map((f) => path.join(dataPath, f));
@@ -150,6 +160,9 @@ test('(a) a newsletter sign-up gives one confirmation mail and no welcome; the G
     assert.equal(welcome[0].consent.basis, 'consent');
     assert.notEqual(welcome[0].consent.grade, 'unverified');
     assert.equal(welcome[0].sender.legalName, IDENTITY.legalName);
+    assert.doesNotMatch(welcome[0].html, /\{\{\s*unsubscribeUrl\s*\}\}/);
+    assert.doesNotMatch(welcome[0].html, /Avsender:/);
+    assert.match(welcome[0].html, /© \d{4}/);
     assert.match(welcome[0].ref, /^wel_[0-9a-f]{24}$/);
     assert.equal(welcome[0].ref.includes('kari'), false);
     assert.ok(row(cms, 'kari@example.com').emailState.automations.welcomeSentAt);
@@ -160,6 +173,25 @@ test('(a) a newsletter sign-up gives one confirmation mail and no welcome; the G
     await tick(cms, Date.now() + 10 * 60_000);
     assert.equal(sendsOf(email, 'welcome').length, 1);
   }, { mode: 'engine', siteSeed: SEED });
+});
+
+test('local mode keeps the CMS footer on the confirmation and the welcome', async () => {
+  await withEmailSite(async ({ base, cms, admin }) => {
+    await setup(base, admin, { welcome: { enabled: true } });
+    assert.equal((await post(base, '/forms/frm_footer/submit', { email: 'lokal@example.com', _cms_page: '/' })).status, 201);
+    await tick(cms);
+    const doi = outboxHtml(cms, 'double-opt-in');
+    assert.match(doi, /Avsender:/);
+    assert.match(doi, /\{\{\s*preferencesUrl\s*\}\}/);
+    assert.match(doi, /Du får denne e-posten/);
+    const token = confirmToken(doi);
+    assert.equal((await post(base, '/email/confirm', { token })).status, 200);
+    await tick(cms);
+    const welcome = outboxHtml(cms, 'welcome');
+    assert.match(welcome, /\{\{\s*unsubscribeUrl\s*\}\}/);
+    assert.match(welcome, /Avsender:/);
+    assert.match(welcome, /Du får denne e-posten/);
+  }, { mode: 'local', siteSeed: SEED });
 });
 
 test('(a) welcome off: a confirmed sign-up gets no welcome; the confirmation link works 7 days', async () => {

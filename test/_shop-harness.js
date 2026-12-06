@@ -163,13 +163,15 @@ export function hubSignedHeaders(key, url, { method = 'POST', body = '', now = D
  *    committed a key closes the connection instead of answering (the answer is lost) and counts down;
  *  - every other route needs x-email-key = the committed key (else 401) and is recorded;
  *  - send dedupes kind:ref:step like the relay (409 duplicate) and answers `sendStatus` when set;
+ *  - POST /lint answers `lint` ({ status, body }, or a function of the body) or 200 { ok, terms: [] } and keeps the body on lastLint;
+ *  - GET /stats answers campaignStats[campaignId] when that entry exists, otherwise 404;
  *  - `quota` (null by default: no limit) set to { s, p1, p2 } caps accepted sends per class like the
  *    relay's daily quota (double-opt-in and welcome are s; cart-recovery, back-in-stock and test are p1;
  *    the rest p2) with 429 { code: 'quota', class }; `used` counts the accepted sends per class.
  * The returned state is the fake's memory: keys, sends, calls, suppressions, erased.
  */
 export function mountFakeEmailHub(app) {
-  const email = { requireCredential: false, credential: '', offerKey: true, dailyLimit: 3, requestsToday: 0, seq: 0, pendingKey: '', pendingKeyId: '', key: '', keyId: '', previousKey: '', sends: [], calls: [], suppressions: [], erased: [], sendStatus: null, eraseStatus: null, provisionRequests: 0, confirms: 0, dropConfirmAnswers: 0, seen: new Set(), quota: null, used: { p1: 0, s: 0, p2: 0 } };
+  const email = { requireCredential: false, credential: '', offerKey: true, dailyLimit: 3, requestsToday: 0, seq: 0, pendingKey: '', pendingKeyId: '', key: '', keyId: '', previousKey: '', sends: [], calls: [], suppressions: [], erased: [], sendStatus: null, eraseStatus: null, provisionRequests: 0, confirms: 0, dropConfirmAnswers: 0, seen: new Set(), quota: null, used: { p1: 0, s: 0, p2: 0 }, lint: null, lastLint: null, campaignStats: null };
   const newKey = () => randomBytes(32).toString('base64url');
   app.post('/api/hub/email/provision-request', (req, res) => {
     email.provisionRequests += 1;
@@ -211,7 +213,11 @@ export function mountFakeEmailHub(app) {
   app.post('/api/hub/email/send', (req, res) => {
     const body = req.body || {};
     email.sends.push(body);
-    if (email.sendStatus) return res.status(email.sendStatus.status).json(email.sendStatus.body);
+    if (typeof email.sendStatus === 'function') {
+      const answer = email.sendStatus(body);
+      if (answer) return res.status(answer.status).json(answer.body);
+    }
+    else if (email.sendStatus) return res.status(email.sendStatus.status).json(email.sendStatus.body);
     const dedupe = `${body.kind}:${body.ref || ''}:${body.step ?? ''}`;
     if (body.kind !== 'test' && email.seen.has(dedupe)) return res.status(409).json({ ok: false, code: 'duplicate' });
     if (email.quota) {
@@ -227,6 +233,21 @@ export function mountFakeEmailHub(app) {
     res.json({ items: email.suppressions.filter((row) => !since || (row.updatedAt || row.at) > since), next: null });
   });
   app.get('/api/hub/email/quota', (_req, res) => res.json({ day: '2026-11-04', mode: 'daily', site: { used: { p1: 0, s: 0, p2: 0, p3: 0 } }, pool: 'ok', campaigns: { allowed: false, reason: 'free_plan' }, paused: false, suspended: false }));
+  app.post('/api/hub/email/lint', (req, res) => {
+    email.lastLint = req.body || null;
+    const lint = email.lint;
+    if (typeof lint === 'function') {
+      const answer = lint(req.body) || {};
+      return res.status(answer.status || 200).json(answer.body || { ok: true });
+    }
+    if (lint && typeof lint === 'object') return res.status(lint.status || 200).json(lint.body || { ok: false });
+    return res.json({ ok: true, terms: [] });
+  });
+  app.get('/api/hub/email/stats', (req, res) => {
+    const id = String(req.query.campaignId || '');
+    if (email.campaignStats && id && email.campaignStats[id]) return res.json(email.campaignStats[id]);
+    return res.status(404).json({ ok: false, code: 'not_found' });
+  });
   app.delete('/api/hub/email/contacts', (req, res) => {
     if (email.eraseStatus) return res.status(email.eraseStatus.status).json(email.eraseStatus.body);
     email.erased.push(String(req.body?.email || ''));

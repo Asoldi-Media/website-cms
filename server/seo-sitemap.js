@@ -218,6 +218,15 @@ function pageEntries(seed, publicPath) {
   return out;
 }
 
+function extraEntries(extraPaths) {
+  const out = [];
+  for (const value of Array.isArray(extraPaths) ? extraPaths : []) {
+    const path = cleanPath(value);
+    if (path) out.push({ path, lastmod: '', changefreq: '', priority: '' });
+  }
+  return out;
+}
+
 function contentEntries(seed, store) {
   const rules = pageRules(seed);
   const kept = [];
@@ -241,12 +250,12 @@ function contentEntries(seed, store) {
  * Sitemap XML for a seed. Reads the pages file when `publicPath` is set. Everything else is pure.
  * @param {{seed?: object, publicPath?: string, store?: object}} options
  */
-export function buildSitemapXml({ seed, publicPath = '', store = null } = {}) {
+export function buildSitemapXml({ seed, publicPath = '', store = null, extraPaths = [] } = {}) {
   const origin = canonicalBase(seed?.seo?.canonicalOrigin);
   if (!origin) return '';
   const seen = new Set();
   const entries = [];
-  for (const row of [...pageEntries(seed, publicPath), ...contentEntries(seed, store)]) {
+  for (const row of [...pageEntries(seed, publicPath), ...contentEntries(seed, store), ...extraEntries(extraPaths)]) {
     const key = decodePath(row.path);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -281,7 +290,7 @@ function dataStamp(dataPath) {
  * files change, or after `invalidate()`.
  * @param {{siteSeed?: object, siteSeedPath?: string, publicPath?: string, store?: object, dataPath?: string, ttlMs?: number, clock?: () => number}} [options]
  */
-export function createSeoSitemap({ siteSeed, siteSeedPath, publicPath = '', store = null, dataPath = '', ttlMs = 600000, clock = Date.now } = {}) {
+export function createSeoSitemap({ siteSeed, siteSeedPath, publicPath = '', store = null, dataPath = '', ttlMs = 600000, clock = Date.now, partnerPath = null } = {}) {
   const seoSeed = createSeoSeed({ siteSeed, siteSeedPath });
   const db = store || (dataPath ? createStore(dataPath) : null);
   let cache = null;
@@ -289,11 +298,12 @@ export function createSeoSitemap({ siteSeed, siteSeedPath, publicPath = '', stor
   router.get('/sitemap.xml', (req, res, next) => {
     const seed = seoSeed(req);
     if (!seed || !canonicalBase(seed.seo?.canonicalOrigin)) return next();
-    const stamp = `${fileStamp(pagesFile(publicPath, seed))}|${dataStamp(dataPath)}`;
+    const partner = typeof partnerPath === 'function' ? String(partnerPath(seed) || '') : '';
+    const stamp = `${fileStamp(pagesFile(publicPath, seed))}|${dataStamp(dataPath)}|${partner}`;
     const now = Number(clock());
     // createSeoSeed returns a new object only when the seed file changed, so identity sees routes and language too.
     if (!cache || cache.seed !== seed || cache.stamp !== stamp || !(now - cache.at < ttlMs)) {
-      cache = { seed, stamp, at: now, body: buildSitemapXml({ seed, publicPath, store: db }) };
+      cache = { seed, stamp, at: now, body: buildSitemapXml({ seed, publicPath, store: db, extraPaths: partner ? [partner] : [] }) };
     }
     if (!isIndexableHost(req, seed)) res.setHeader('X-Robots-Tag', 'noindex');
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');

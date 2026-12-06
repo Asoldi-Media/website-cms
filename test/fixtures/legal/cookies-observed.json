@@ -1,0 +1,101 @@
+{
+  "kind": "recorded-run",
+  "script": "scripts/consent-smoke.mjs",
+  "presets": [
+    "shop-normal",
+    "planted-cookie",
+    "single-product",
+    "it-services",
+    "architect",
+    "restaurant-menu",
+    "saas-tiers",
+    "salon-bookings",
+    "craftsman-local"
+  ],
+  "date": "2026-11-14",
+  "commit": "269ba812ba104b8122b9e6f815481416bd097f75",
+  "cookies": {
+    "shop-normal": {
+      "accept": [
+        "cms_attr",
+        "cms_consent",
+        "cms_order_ref"
+      ],
+      "necessary": [
+        "cms_consent"
+      ]
+    },
+    "planted-cookie": {
+      "accept": [
+        "cms_consent",
+        "planted_extra"
+      ],
+      "necessary": []
+    },
+    "single-product": {
+      "accept": [
+        "cms_consent",
+        "cms_order_ref"
+      ],
+      "necessary": [
+        "cms_consent"
+      ]
+    },
+    "it-services": {
+      "accept": [
+        "cms_consent"
+      ],
+      "necessary": [
+        "cms_consent"
+      ]
+    },
+    "architect": {
+      "accept": [
+        "cms_attr",
+        "cms_consent"
+      ],
+      "necessary": [
+        "cms_consent"
+      ]
+    },
+    "restaurant-menu": {
+      "accept": [
+        "cms_attr",
+        "cms_consent",
+        "cms_order_ref"
+      ],
+      "necessary": [
+        "cms_consent"
+      ]
+    },
+    "saas-tiers": {
+      "accept": [
+        "cms_attr",
+        "cms_consent",
+        "cms_order_ref"
+      ],
+      "necessary": [
+        "cms_consent"
+      ]
+    },
+    "salon-bookings": {
+      "accept": [
+        "cms_attr",
+        "cms_consent",
+        "cms_order_ref"
+      ],
+      "necessary": [
+        "cms_consent"
+      ]
+    },
+    "craftsman-local": {
+      "accept": [
+        "cms_attr",
+        "cms_consent"
+      ],
+      "necessary": [
+        "cms_consent"
+      ]
+    }
+  }
+}

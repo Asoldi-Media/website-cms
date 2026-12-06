@@ -87,11 +87,15 @@ async function writeWithDeepSeek({ env, brief, usedTopics, fetchImpl }) {
 /**
  * Write at most one due local-blog post, or skip with a reason. `featureOn()` (optional) says
  * whether automatic posts are an effective feature of this site; when it answers false nothing
- * is written ('feature-off').
+ * is written ('feature-off'). `pullServes()` true means this site pulls posts instead, so this
+ * writer does not run and does not call out ('queue-pull').
  */
-export async function runLocalBlogOnce({ store, dataPath, hubUrl, siteKey, env = process.env, fetchImpl = fetch, now = new Date(), featureOn = null, } = {}) {
+export async function runLocalBlogOnce({ store, dataPath, hubUrl, siteKey, env = process.env, fetchImpl = fetch, now = new Date(), featureOn = null, pullServes = null, } = {}) {
     if (!localBlogEnabled(env))
         return { ok: false, skipped: 'disabled' };
+    // A site the queue pull serves does not also write local posts. Checked before any hub or model call.
+    if (typeof pullServes === 'function' && pullServes() === true)
+        return { ok: false, skipped: 'queue-pull' };
     if (typeof featureOn === 'function' && !(await featureOn()))
         return { ok: false, skipped: 'feature-off' };
     const token = String(env.LOCAL_BLOG_TOKEN || '').trim();

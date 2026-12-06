@@ -5,6 +5,7 @@
 import { createHash, randomBytes } from 'crypto';
 import { existsSync, mkdirSync, readFileSync } from 'fs';
 import { writeJsonAtomic } from '../atomic-write.js';
+import { readEmailSettings } from '../email/settings.js';
 import { join } from 'path';
 import { createShopDb, newId } from './db.js';
 import { createStock } from './stock.js';
@@ -12,7 +13,7 @@ import { createBookings } from './bookings.js';
 import { createGiftcards } from './giftcards.js';
 import { createHubClient } from './hub-client.js';
 import { priceCart } from './pricing.js';
-import { orderDocument, sellerBlock } from './documents.js';
+import { brandFromDesign, orderDocument, sellerBlock } from './documents.js';
 import { normalizeGiftcardCode } from './giftcards.js';
 import { NO_EVENTS } from '../events.js';
 import { NO_EMAIL_HOOKS } from '../email/hooks.js';
@@ -43,6 +44,17 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
   let emailState = null;
   // Cart recovery (server/email/hooks.js). The no-op set until createCmsRoutes wires the engine.
   let emailHooks = NO_EMAIL_HOOKS;
+  // shop.preorder. On until createCmsRoutes wires the feature tree; off makes a preorder line unsellable.
+  let allowPreorder = () => true;
+
+  function preorderAllowed() {
+    try {
+      return allowPreorder() !== false;
+    }
+    catch {
+      return true;
+    }
+  }
 
   function rememberOrigin(origin) {
     if (!origin) return;
@@ -124,6 +136,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
       getProduct: (id) => products.get(id) || null,
       available: (productId, variantId) => stock.available(productId, variantId, exceptRef),
       checkBooking: (product, booking, qty) => bookings.check(product, booking, qty, { exceptRef }),
+      allowPreorder: preorderAllowed(),
     });
     priced.errors.unshift(...errors);
     return priced;
@@ -159,7 +172,8 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
   /** Ask the hub to render + email a sales document; result is logged on the order. */
   async function sendDocument(order, kind, extra = {}) {
     const settings = db.getSettings();
-    const doc = orderDocument(order, { settings, siteName: await getSiteName(), origin: origin(), kind, ...extra });
+    const brand = brandFromDesign(readEmailSettings(dataPath).design);
+    const doc = orderDocument(order, { settings, siteName: await getSiteName(), origin: origin(), kind, ...extra, ...(brand ? { brand } : {}) });
     let entry;
     try {
       const sent = await hub.call('POST', '/api/hub/shop/document', { document: doc, to: extra.to || undefined, resend: Boolean(extra.resend) }, 40_000);
@@ -260,6 +274,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
       fulfillment: { status: lines.some((l) => l.requiresShipping) ? 'unfulfilled' : 'fulfilled', shipments: [] },
       events,
       ...emailHooks.orderFields(checkout, email),
+      ...(checkout.touch ? { touch: checkout.touch } : {}),
     });
     if (!created.ok) throw new Error(created.error);
     let order = created.order;
@@ -638,6 +653,10 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
     setEmailHooks(hooks) {
       emailHooks = hooks || NO_EMAIL_HOOKS;
     },
+    setAllowPreorder(fn) {
+      allowPreorder = typeof fn === 'function' ? fn : () => true;
+    },
+    preorderAllowed,
     get emailHooks() {
       return emailHooks;
     },
@@ -677,5 +696,6 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
     customers,
     finalize,
     store,
+    dataPath,
   };
 }

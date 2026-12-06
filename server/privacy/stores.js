@@ -20,6 +20,7 @@
  *   events           the event outbox                        the address is blanked at once
  *   backups          copies of the stores                    reached when the backup expires (30 days)
  *   analytics-events visit statistics, one file per day      the address is replaced in the rows that hold it
+ *   blog-queue-tombstones pulled item ids (no address)      deleted a year after the pull
  *
  * Retention (the daily job; report or delete per server/privacy/settings.js): each store with a rule
  * has retentionCandidates(now) and an applyRetention(now) that removes exactly those rows.
@@ -28,7 +29,7 @@
  *   customers        a sign-up never confirmed: 30 days after its last confirmation mail; a contact
  *                    without orders, consent or an opt-out: 730 days after its last change
  *   checkouts        finished checkouts 90 days after they started
- *   email            step rows 90 days after they closed; rows without an address 30 days
+ *   email            step rows and finished campaigns 90 days after they closed; rows without an address 30 days
  *   test-archive     30 days after it was made
  *   analytics-events 26 months after the day of the visit, whole day files
  */
@@ -40,6 +41,7 @@ import { writeJsonAtomic } from '../atomic-write.js';
 import { UNCONFIRMED_KEEP_MS, eligibility } from '../email/email-state.js';
 import { EVENTS_PERSONAL_DATA_STORE } from '../events.js';
 import { addressMatcher, urlAddressMatcher } from './match.js';
+import { registerBlogPullTombstones } from './registry.js';
 
 export const CHECKOUT_KEEP_DAYS = 90;
 /** Leads, form answers and contacts without orders are kept this long after their last activity. */
@@ -391,8 +393,8 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
         id: 'email',
         owner: 'email',
         path: 'cms/email/*',
-        fields: ['opt-out rows', 'mail steps (cart reminders and the like)', 'local outbox', 'the hub\'s copy (message log, opt-out record, Brevo)'],
-        retention: { days: 90, action: 'delete', note: 'step rows 90 days after they close, rows without an address 30 days; opt-outs while the site exists (as a hash after an erase)' },
+        fields: ['opt-out rows', 'mail steps (cart reminders and the like)', 'campaign rows', 'local outbox', 'the hub\'s copy (message log, opt-out record, Brevo)'],
+        retention: { days: 90, action: 'delete', note: 'step rows and finished campaigns 90 days after they close, rows without an address 30 days; opt-outs while the site exists (as a hash after an erase)' },
         export: (address) => emailEngine.exportEmail(address),
         retentionCandidates: (now) => emailEngine.retentionCandidates(now),
         applyRetention: (now) => emailEngine.applyRetention(now),
@@ -561,4 +563,5 @@ export function registerBuiltInStores(registry, { store, shop, events, emailEngi
             },
         });
     }
+    registerBlogPullTombstones(registry, store);
 }

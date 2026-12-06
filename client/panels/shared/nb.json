@@ -5,5 +5,10 @@
   "legacy.search": "Søk",
   "legacy.date": "Dato",
   "legacy.field": "Felt",
-  "legacy.frame": "Innebygd innhold"
+  "legacy.frame": "Innebygd innhold",
+  "mediaPicker.rights": "Jeg har rett til å bruke bildet",
+  "claimsBanner.title": "Regulert nettsted",
+  "claimsBanner.product": "Et regulert produkt vises ikke i butikken før eieren har bekreftet det med juridisk grunnlag. Endrer du navn, pris eller beskrivelse, må det bekreftes på nytt.",
+  "claimsBanner.post": "Innlegg venter på godkjenning fra eieren før de vises. Helsepåstander må følge de godkjente formuleringene ord for ord.",
+  "claimsBanner.blocked": "Disse ordene kan ikke publiseres:"
 }

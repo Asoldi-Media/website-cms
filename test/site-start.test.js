@@ -6,12 +6,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
+import { cmsPackageVersion } from '../server/capabilities.js';
+import { readMigrationsLedger, runBootMigrations } from '../server/migrations.js';
+import { MIGRATION_OFF_KEYS } from '../server/migrations/2.4.0-dark-defaults.js';
 import { DEFAULT_HUB_URL, resolveHubUrl, siteSettings, startSite } from '../server/site.js';
 import { listen } from './_cms-boot.js';
 
@@ -207,5 +210,45 @@ test('siteSettings reads PORT, the public folder, the seed path, the site key an
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(homeDataDir, { recursive: true, force: true });
+  }
+});
+
+test('startSite at package 2.4.0 runs the 2.4.0 migrations on a site that already has data', async () => {
+  assert.equal(cmsPackageVersion(), '2.4.0');
+  const root = mkdtempSync(join(tmpdir(), 'cms-boot-240-'));
+  const earlier = mkdtempSync(join(tmpdir(), 'cms-boot-231-'));
+  const data = join(root, 'data');
+  const earlierData = join(earlier, 'data');
+  const quiet = { error() {}, warn() {}, log() {} };
+  try {
+    mkdirSync(join(data, 'cms'), { recursive: true });
+    mkdirSync(join(earlierData, 'cms'), { recursive: true });
+    writeFileSync(join(data, 'cms', 'products.json'), '[]\n');
+    writeFileSync(join(earlierData, 'cms', 'products.json'), '[]\n');
+    const heldBack = runBootMigrations({ dataPath: earlierData, version: '2.3.1', log: quiet });
+    assert.equal(heldBack.ran.includes('2.4.0-dark-defaults'), false);
+    assert.equal(readMigrationsLedger(earlierData).applied['2.4.0-dark-defaults'], undefined);
+    const { app } = startSite({ root, env: { CMS_HUB_URL: '', CMS_DATA_PATH: data }, listen: false });
+    const server = app.listen(0, '127.0.0.1');
+    try {
+      await new Promise((resolve, reject) => {
+        server.once('listening', resolve);
+        server.once('error', reject);
+      });
+      const { port } = server.address();
+      const res = await fetch(`http://127.0.0.1:${port}/api/cms/health`);
+      assert.equal((await res.json()).packageVersion, '2.4.0');
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    const applied = readMigrationsLedger(data).applied;
+    for (const id of ['2.4.0-dark-defaults', '2.4.0-categories-v2', '2.4.0-posts-v2']) {
+      assert.equal(applied[id]?.status, 'ok', id);
+    }
+    const features = JSON.parse(readFileSync(join(data, 'cms', 'features.json'), 'utf8'));
+    for (const key of MIGRATION_OFF_KEYS) assert.equal(features.enabled[key], false, key);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(earlier, { recursive: true, force: true });
   }
 });

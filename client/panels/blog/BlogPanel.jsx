@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { statusLabel } from '../../i18n/status.js';
 import { MediaPicker } from '../shared/MediaPanel.jsx';
+import { ClaimsBanner } from '../shared/ClaimsBanner.jsx';
 const API = '/api/cms';
 function publicBody(post) {
     return (post?.blocks || [])
@@ -31,10 +32,18 @@ export function BlogPanel({ authHeaders, loading, setLoading, actor }) {
     const [coverPicker, setCoverPicker] = useState(false);
     const [query, setQuery] = useState('');
     const [statusFilter, setStatusFilter] = useState('all');
-    const setBlockImage = (index, url, alt) => {
+    const setBlockImage = (index, url, alt, extra = {}) => {
         setEditing((current) => {
             const blocks = [...(current.blocks || [])];
-            blocks[index] = { ...blocks[index], type: 'image', url, alt: alt ?? blocks[index]?.alt ?? '' };
+            blocks[index] = {
+                ...blocks[index],
+                type: 'image',
+                url,
+                alt: alt ?? blocks[index]?.alt ?? '',
+                credit: extra.credit || '',
+                width: extra.width ?? null,
+                height: extra.height ?? null,
+            };
             return { ...current, blocks };
         });
     };
@@ -92,7 +101,7 @@ export function BlogPanel({ authHeaders, loading, setLoading, actor }) {
     return (<div className="max-w-5xl">
       <MediaPicker authHeaders={authHeaders} open={pickerFor !== null} onClose={() => setPickerFor(null)} onPick={(item) => {
             if (pickerFor !== null)
-                setBlockImage(pickerFor, item.url, item.alt || undefined);
+                setBlockImage(pickerFor, item.url, item.alt || undefined, { credit: item.credit, width: item.width, height: item.height });
         }} kind="image"/>
       <MediaPicker authHeaders={authHeaders} open={coverPicker} onClose={() => setCoverPicker(false)} onPick={(item) => setEditing((p) => ({ ...p, featuredImage: item.url }))} kind="image"/>
       <div className="flex items-center justify-between mb-6">
@@ -160,6 +169,7 @@ export function BlogPanel({ authHeaders, loading, setLoading, actor }) {
             </div>)}
         </div>
         <aside className="rounded-xl bg-white border border-[#e3e3e3] p-4 space-y-3">
+          <ClaimsBanner kind="post" texts={[editing.title, editing.excerpt, ...(editing.blocks || []).map((b) => b.text || '')]}/>
           <p className="text-sm font-medium text-[#1a1c1e]">Publish</p>
           <select value={editing.status} onChange={(e) => setEditing((p) => ({ ...p, status: e.target.value }))} className="w-full px-3 py-2 rounded-lg bg-white border border-[#c9cccf] text-[#1a1c1e] text-sm">
             <option value="draft">Draft</option>

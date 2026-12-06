@@ -38,6 +38,9 @@ import { removeStaleTemps, writeJsonAtomic } from './atomic-write.js';
 import { BACKUP_MAX_SETS, backupDataDir, listBackups, pinBackup, pruneBackups, releaseBackupPin, restoreBackup } from './backup.js';
 import { migrateFeatureToggles } from './feature-store.js';
 import { migration as productsV2 } from './migrations/2.3.0-products.js';
+import { migration as categoriesV2 } from './migrations/2.4.0-categories.js';
+import { migration as postsV2 } from './migrations/2.4.0-posts.js';
+import { migration as darkDefaults } from './migrations/2.4.0-dark-defaults.js';
 import { stampOwnerShopEdits } from './settings-spec.js';
 import { numberManualOrders } from './migrations/2.3.0-orders-manual-numbers.js';
 
@@ -678,4 +681,7 @@ export const MIGRATIONS = Object.freeze([
         },
     },
     productsV2,
+    categoriesV2,
+    postsV2,
+    darkDefaults,
 ]);
