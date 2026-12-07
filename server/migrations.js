@@ -108,7 +108,9 @@ function backupRef(value) {
  * runs: [], pendingBackup, lastBackup, firstBoot? }. pendingBackup is the pinned copy taken before the
  * first attempt of migrations that have not all finished; lastBackup is that copy once they did.
  * firstBoot is { version, hadData }, written once when a boot creates the ledger: the running version
- * and whether the site already had data then (siteHadData). Ledgers made by 2.3.x and 2.4.0 have none.
+ * and whether the site already had data then (siteHadData). A pending restore request is applied first,
+ * so hadData describes the restored data. Ledgers made by 2.3.x and 2.4.0 have none. When a site moves
+ * to a new host, copy its data folder in before the first start there.
  */
 export function readMigrationsLedger(dataPath) {
     const raw = readJsonFile(migrationsLedgerPath(dataPath), null);
