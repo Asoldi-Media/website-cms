@@ -116,33 +116,53 @@ function folderHasFile(folder, keep) {
 }
 
 /**
- * True when the migration ledger (cms/private/state/migrations.json, see migrationsLedgerPath in
- * migrations.js; read here without importing it because migrations.js imports this file) has a run
- * by a package version earlier than `version` that did not fail. A run is appended only when a boot
- * finishes its migrations, so the boot that is still running is not in the ledger yet: a new site's
- * first boot (also when it runs the older-train migrations first) and its later boots on the same
- * version find no earlier run. A restore entry has no version and does not count, and a run with
- * `failed` set left no data behind, so it does not count either. The ledger keeps its last 20 runs
- * only; an earlier run can drop out of it, but the other rules then still hold for a site in use.
+ * The migration ledger file (cms/private/state/migrations.json, see migrationsLedgerPath in
+ * migrations.js; read here without importing it because migrations.js imports this file).
  */
-function ledgerHasEarlierRun(dataPath, version) {
-    const running = versionParts(version);
-    if (!running)
+function readLedgerFile(dataPath) {
+    return readJson(join(String(dataPath || ''), 'cms', 'private', 'state', 'migrations.json'), null);
+}
+
+/** -1, 0 or 1 for x.y.z versions a and b (pre-release tags ignored), or null when either is not a version. */
+function compareVersions(a, b) {
+    const left = versionParts(a);
+    const right = versionParts(b);
+    if (!left || !right)
+        return null;
+    for (let i = 0; i < 3; i += 1) {
+        if (left[i] !== right[i])
+            return left[i] < right[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+/**
+ * True when the ledger says the site was new at its first boot and that boot ran `version` or a
+ * later one: firstBoot { version, hadData: false } (written by runMigrations when it creates the
+ * ledger, before any migration runs and before the site serves). What the site writes after that
+ * first boot (the admin file, the email stores, visits) then does not make it an existing site for a
+ * retry after a failed boot or for a restore.
+ */
+function ledgerSaysNew(raw, version) {
+    const first = raw?.firstBoot;
+    if (!isPlainObject(first) || first.hadData !== false)
         return false;
-    const raw = readJson(join(String(dataPath || ''), 'cms', 'private', 'state', 'migrations.json'), null);
+    const order = compareVersions(first.version, version);
+    return order !== null && order >= 0;
+}
+
+/**
+ * True when the ledger has a run by a package version earlier than `version` that did not fail. A
+ * run is appended only when a boot finishes its migrations, so the boot that is still running is not
+ * in the ledger yet: a new site's first boot (also when it runs the older-train migrations first) and
+ * its later boots on the same version find no earlier run. A restore entry has no version and does
+ * not count, and a run with `failed` set left no data behind, so it does not count either. The
+ * ledger keeps its last 20 runs only; an earlier run can drop out of it, but the other rules then
+ * still hold for a site in use.
+ */
+function ledgerHasEarlierRun(raw, version) {
     const runs = Array.isArray(raw?.runs) ? raw.runs : [];
-    return runs.some((run) => {
-        if (run?.failed)
-            return false;
-        const was = versionParts(run?.version);
-        if (!was)
-            return false;
-        for (let i = 0; i < 3; i += 1) {
-            if (was[i] !== running[i])
-                return was[i] < running[i];
-        }
-        return false;
-    });
+    return runs.some((run) => !run?.failed && compareVersions(run?.version, version) === -1);
 }
 
 function versionParts(value) {
@@ -167,9 +187,17 @@ function versionParts(value) {
  *    `version`. A migration passes its own train, so it asks "did the site exist before my
  *    train?"; a boot that failed and a later fix release then do not make a new site existing.
  *    The default is the version in package.json.
+ * One thing overrides all of these: when the ledger's firstBoot says the site had no data at the
+ * ledger's creation and that boot ran `version` or later, the site is new, whatever it has written
+ * since (the server writes its admin file and email stores a moment after any boot, so a retry after
+ * a failed first boot would otherwise see them). Ledgers made before 2.4.1 have no firstBoot and
+ * use the rules above.
  * Form submissions and inbox rows are JSON stores in cms/, so the first rule already covers them.
  */
 export function siteHadData(dataPath, { version = cmsPackageVersion() } = {}) {
+    const ledger = readLedgerFile(dataPath);
+    if (ledgerSaysNew(ledger, version))
+        return false;
     const dir = join(String(dataPath || ''), 'cms');
     return folderHasFile(dir, (name) => name.endsWith('.json') && !NOT_SITE_DATA_FILES.includes(name))
         || folderHasFile(join(dir, 'shop'), (name) => name.endsWith('.json') && !NOT_SITE_DATA_FILES.includes(name))
@@ -177,7 +205,7 @@ export function siteHadData(dataPath, { version = cmsPackageVersion() } = {}) {
         || folderHasFile(join(dir, 'email'), (name) => name.endsWith('.json') && !isTempName(name))
         || folderHasFile(join(dir, 'uploads'), (name) => !name.startsWith('.') && !isTempName(name))
         || folderHasFile(join(dir, 'private'), (name) => !name.startsWith('.') && !isTempName(name) && !isSignInFileName(name) && !PRIVATE_BOOKKEEPING_FILES.includes(name))
-        || ledgerHasEarlierRun(dataPath, version);
+        || ledgerHasEarlierRun(ledger, version);
 }
 
 /**

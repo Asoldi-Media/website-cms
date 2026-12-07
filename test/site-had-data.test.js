@@ -7,7 +7,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { firstRunToggles, migrateFeatureToggles, readFeatureState, siteHadData } from '../server/feature-store.js';
-import { MIGRATIONS, migrationsLedgerPath, runMigrations } from '../server/migrations.js';
+import { backupDataDir } from '../server/backup.js';
+import { MIGRATIONS, cmsStateDir, migrationsLedgerPath, readMigrationsLedger, restoreRequestPath, runBootMigrations, runMigrations } from '../server/migrations.js';
 import { migration as darkDefaults } from '../server/migrations/2.4.0-dark-defaults.js';
 
 const NOW = Date.parse('2026-06-01T00:00:00.000Z');
@@ -272,5 +273,118 @@ test('the first-run toggles ask about the 2.3.0 train by default: a run by a lat
     assert.equal(firstRunToggles(root).existingSite, false);
     assert.equal(migrateFeatureToggles(root).created, true);
     assert.equal(readFeatureState(root).migration.existingSite, false);
+  });
+});
+
+function flakyMigration(state) {
+  return {
+    id: '2.4.0-zz-flaky',
+    train: '2.4.0',
+    description: 'Fails while state.broken is set.',
+    run() {
+      if (state.broken) throw new Error('disk full');
+      return { changed: 0 };
+    },
+  };
+}
+
+async function waitFor(check, ms = 5000) {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error('timed out');
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+test('a new site whose first full boot failed a migration and served is still new at the retry, with nothing pinned', async () => {
+  const { default: createCmsRoutes } = await import('../server/routes.js');
+  const root = tempRoot();
+  const real = { log: console.log, warn: console.warn, error: console.error };
+  try {
+    const state = { broken: true };
+    const at = MIGRATIONS.findIndex((m) => m.id === darkDefaults.id);
+    const list = [...MIGRATIONS.slice(0, at), flakyMigration(state), ...MIGRATIONS.slice(at)];
+    Object.assign(console, quiet);
+    const first = createCmsRoutes({ dataPath: root, siteKey: 'retry-site', adminSecret: 'test-secret', hubEnroll: false, bootDelayMs: 3600000, migrations: list });
+    first.cms.scheduler.stop();
+    // The server writes its admin file and email stores a moment after any boot.
+    await waitFor(() => existsSync(path.join(root, 'cms', 'admin.json')) && existsSync(path.join(root, 'cms', 'email-templates.json')));
+    Object.assign(console, real);
+    assert.equal(readMigrationsLedger(root).runs.at(-1).failed, '2.4.0-zz-flaky');
+    assert.deepEqual(readMigrationsLedger(root).firstBoot, { version: readMigrationsLedger(root).runs[0].version, hadData: false });
+    state.broken = false;
+    Object.assign(console, quiet);
+    const second = createCmsRoutes({ dataPath: root, siteKey: 'retry-site', adminSecret: 'test-secret', hubEnroll: false, bootDelayMs: 3600000, migrations: list });
+    second.cms.scheduler.stop();
+    Object.assign(console, real);
+    const pinned = JSON.parse(readFileSync(featuresFile(root), 'utf8')).enabled;
+    for (const key of PINNED) assert.notEqual(pinned[key], false, key);
+    assert.equal(readFeatureState(root).migration.existingSite, false);
+  } finally {
+    Object.assign(console, real);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the first ledger write records whether the site had data: an empty site false, a site with data and no ledger true', () => {
+  withRoot((root) => {
+    runMigrations({ dataPath: root, version: '2.4.0', migrations: [], now: NOW, log: quiet });
+    assert.deepEqual(readMigrationsLedger(root).firstBoot, { version: '2.4.0', hadData: false });
+    runMigrations({ dataPath: root, version: '2.4.1', migrations: [], now: NOW + 1000, log: quiet });
+    assert.deepEqual(readMigrationsLedger(root).firstBoot, { version: '2.4.0', hadData: false }, 'recorded once');
+  });
+  withRoot((root) => {
+    // A 2.2.x site: stored data, no ledger yet.
+    put(root, 'cms/orders.json', '[]');
+    runMigrations({ dataPath: root, version: '2.4.0', migrations: [darkDefaults], now: NOW, log: quiet });
+    assert.deepEqual(readMigrationsLedger(root).firstBoot, { version: '2.4.0', hadData: true });
+    assert.equal(siteHadData(root, { version: '2.4.0' }), true);
+    const stored = JSON.parse(readFileSync(featuresFile(root), 'utf8')).enabled;
+    for (const key of PINNED) assert.equal(stored[key], false, key);
+  });
+});
+
+test('a ledger without firstBoot (made by 2.3.x or 2.4.0) keeps the older rules', () => {
+  withRoot((root) => {
+    putLedger(root, [{ at: '2026-05-01T10:00:00.000Z', version: '2.4.0', ran: [], failed: null }]);
+    put(root, 'cms/admin.json', '{}');
+    assert.equal(siteHadData(root, { version: '2.4.0' }), true, 'a stored file counts');
+  });
+  withRoot((root) => {
+    putLedger(root, [{ at: '2026-05-01T10:00:00.000Z', version: '2.3.0', ran: [], failed: null }]);
+    assert.equal(siteHadData(root, { version: '2.4.0' }), true, 'an earlier run counts');
+    assert.equal(siteHadData(root, { version: '2.3.0' }), false, 'a run by the same version does not');
+  });
+});
+
+test('firstBoot says new only for a boot on the same or a later version than the train', () => {
+  withRoot((root) => {
+    mkdirSync(path.dirname(migrationsLedgerPath(root)), { recursive: true });
+    writeFileSync(migrationsLedgerPath(root), JSON.stringify({ v: 1, applied: {}, runs: [], firstBoot: { version: '2.4.1', hadData: false } }));
+    put(root, 'cms/admin.json', '{}');
+    assert.equal(siteHadData(root, { version: '2.4.0' }), false);
+    assert.equal(siteHadData(root, { version: '2.4.1' }), false);
+    assert.equal(siteHadData(root, { version: '2.4.2' }), true, 'a train after the first boot falls back to the rules');
+  });
+});
+
+test('a restore request keeps firstBoot, and the empty new site is still left alone afterwards', () => {
+  withRoot((root) => {
+    const state = { broken: true };
+    const registry = [flakyMigration(state), darkDefaults];
+    const first = runBootMigrations({ dataPath: root, version: '2.4.1', migrations: registry, now: NOW, log: quiet });
+    assert.equal(first.status, 'failed');
+    const before = readMigrationsLedger(root).firstBoot;
+    assert.deepEqual(before, { version: '2.4.1', hadData: false });
+    put(root, 'cms/products.json', '[]');
+    const set = backupDataDir(root, 'before-restore', { now: new Date(NOW + 500) });
+    put(root, 'cms/products.json', '[{"id":"p1"}]');
+    mkdirSync(cmsStateDir(root), { recursive: true });
+    writeFileSync(restoreRequestPath(root), JSON.stringify({ backupId: set.id, requestedBy: 'developer', reason: 'rollback', holdMigrations: false }));
+    state.broken = false;
+    const second = runBootMigrations({ dataPath: root, version: '2.4.2', migrations: registry, now: NOW + 1000, log: quiet });
+    assert.equal(second.restore.status, 'ok');
+    assert.deepEqual(readMigrationsLedger(root).firstBoot, before);
+    assert.equal(existsSync(featuresFile(root)), false, 'nothing was pinned');
   });
 });

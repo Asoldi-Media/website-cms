@@ -36,7 +36,7 @@ import { hostname } from 'os';
 import { join } from 'path';
 import { removeStaleTemps, writeJsonAtomic } from './atomic-write.js';
 import { BACKUP_MAX_SETS, backupDataDir, listBackups, pinBackup, pruneBackups, releaseBackupPin, restoreBackup } from './backup.js';
-import { migrateFeatureToggles } from './feature-store.js';
+import { migrateFeatureToggles, siteHadData } from './feature-store.js';
 import { migration as productsV2 } from './migrations/2.3.0-products.js';
 import { migration as categoriesV2 } from './migrations/2.4.0-categories.js';
 import { migration as postsV2 } from './migrations/2.4.0-posts.js';
@@ -105,8 +105,10 @@ function backupRef(value) {
 
 /**
  * The ledger: { v, applied: { id: { status, at, durationMs, attempts, train, backup, error? } },
- * runs: [], pendingBackup, lastBackup }. pendingBackup is the pinned copy taken before the first
- * attempt of migrations that have not all finished; lastBackup is that copy once they did.
+ * runs: [], pendingBackup, lastBackup, firstBoot? }. pendingBackup is the pinned copy taken before the
+ * first attempt of migrations that have not all finished; lastBackup is that copy once they did.
+ * firstBoot is { version, hadData }, written once when a boot creates the ledger: the running version
+ * and whether the site already had data then (siteHadData). Ledgers made by 2.3.x and 2.4.0 have none.
  */
 export function readMigrationsLedger(dataPath) {
     const raw = readJsonFile(migrationsLedgerPath(dataPath), null);
@@ -117,7 +119,14 @@ export function readMigrationsLedger(dataPath) {
         runs: Array.isArray(raw?.runs) ? raw.runs : [],
         pendingBackup: backupRef(raw?.pendingBackup),
         lastBackup: backupRef(raw?.lastBackup),
+        ...(firstBootRef(raw?.firstBoot) ? { firstBoot: firstBootRef(raw.firstBoot) } : {}),
     };
+}
+
+function firstBootRef(value) {
+    return value && typeof value === 'object' && typeof value.version === 'string' && typeof value.hadData === 'boolean'
+        ? { version: value.version, hadData: value.hadData }
+        : null;
 }
 
 function validateRegistry(migrations) {
@@ -444,11 +453,18 @@ export function runMigrations({ dataPath, version, migrations = MIGRATIONS, now 
         return { status: waiting ? 'locked' : 'none', ran: [], failed: null, backup: null, pending, holder: lock.holder };
     }
     try {
+        // No ledger file yet: this boot creates it and records whether the site already has data, before any
+        // migration runs and before the site serves (see siteHadData in feature-store.js).
+        const firstLedger = !existsSync(migrationsLedgerPath(dataPath));
         const restoredNow = beforeRun?.();
         // A restore keeps one set more (its safety copy), as restoreBackup does.
         const pruned = pruneQuietly(dataPath, { now, log, maxSets: restoredNow ? BACKUP_MAX_SETS + 1 : BACKUP_MAX_SETS });
         const done = (result) => (pruned.length ? { ...result, pruned } : result);
         const ledger = readMigrationsLedger(dataPath);
+        if (firstLedger && !ledger.firstBoot) {
+            ledger.firstBoot = { version: String(version), hadData: siteHadData(dataPath, { version }) };
+            writeJsonAtomic(migrationsLedgerPath(dataPath), ledger);
+        }
         const pending = pendingMigrations(ledger, version, migrations);
         const hold = readMigrationsHold(dataPath);
         if (hold && hold.version !== String(version)) {
