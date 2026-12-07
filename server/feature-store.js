@@ -29,6 +29,11 @@ import { NO_EVENTS } from './events.js';
 
 export const FEATURES_FILE = 'features.json';
 const HISTORY_MAX = 50;
+/**
+ * The train that wrote the first-run toggles (the 2.3.0 features migration). The first-run writer asks
+ * whether the site existed before this train, however late it runs (a locked or failed boot can delay it).
+ */
+export const FIRST_RUN_TRAIN = '2.3.0';
 /** Keys written off for a site that existed before the feature tree, so no new email starts on its own. */
 export const EXISTING_SITE_OFF_KEYS = Object.freeze(['email.automations.welcome', 'email.automations.winback', 'email.notifications.checkoutStarted']);
 /** Shop module switches of earlier versions and the feature key that replaces each. */
@@ -113,10 +118,12 @@ function folderHasFile(folder, keep) {
 /**
  * True when the migration ledger (cms/private/state/migrations.json, see migrationsLedgerPath in
  * migrations.js; read here without importing it because migrations.js imports this file) has a run
- * by a package version earlier than `version`. A run is appended only when a boot finishes its
- * migrations, so the boot that is still running is not in the ledger yet: a new site's first boot
- * (also when it runs the older-train migrations first) and its later boots on the same version find
- * no earlier run. A restore entry has no version and does not count.
+ * by a package version earlier than `version` that did not fail. A run is appended only when a boot
+ * finishes its migrations, so the boot that is still running is not in the ledger yet: a new site's
+ * first boot (also when it runs the older-train migrations first) and its later boots on the same
+ * version find no earlier run. A restore entry has no version and does not count, and a run with
+ * `failed` set left no data behind, so it does not count either. The ledger keeps its last 20 runs
+ * only; an earlier run can drop out of it, but the other rules then still hold for a site in use.
  */
 function ledgerHasEarlierRun(dataPath, version) {
     const running = versionParts(version);
@@ -125,6 +132,8 @@ function ledgerHasEarlierRun(dataPath, version) {
     const raw = readJson(join(String(dataPath || ''), 'cms', 'private', 'state', 'migrations.json'), null);
     const runs = Array.isArray(raw?.runs) ? raw.runs : [];
     return runs.some((run) => {
+        if (run?.failed)
+            return false;
         const was = versionParts(run?.version);
         if (!was)
             return false;
@@ -147,12 +156,17 @@ function versionParts(value) {
  *    data, so an existing site is never taken for a new one);
  *  - a file in cms/analytics-events/ (visit statistics: a brochure site with no orders or saved
  *    content still has them);
+ *  - a JSON store in cms/email/ (settings, intents, campaigns) or a file in cms/uploads/ (the media
+ *    index and the owner's uploads): a 2.2.x site that goes straight to a later version has them
+ *    and no ledger. A new site has neither after its first start;
  *  - a file directly in cms/private/ (what the site made while it was used: change requests,
  *    uploaded download files, archived test orders, ad-conversion queues). The folders secrets/ and
  *    state/ do not count, they exist on a new site after its first start, and neither does
  *    backups (cms/backups is a sibling folder that this check never reads);
- *  - the migration ledger shows a run by an earlier package version than `version` (the running
- *    one, by default the version in package.json).
+ *  - the migration ledger shows a run, that did not fail, by an earlier package version than
+ *    `version`. A migration passes its own train, so it asks "did the site exist before my
+ *    train?"; a boot that failed and a later fix release then do not make a new site existing.
+ *    The default is the version in package.json.
  * Form submissions and inbox rows are JSON stores in cms/, so the first rule already covers them.
  */
 export function siteHadData(dataPath, { version = cmsPackageVersion() } = {}) {
@@ -160,6 +174,8 @@ export function siteHadData(dataPath, { version = cmsPackageVersion() } = {}) {
     return folderHasFile(dir, (name) => name.endsWith('.json') && !NOT_SITE_DATA_FILES.includes(name))
         || folderHasFile(join(dir, 'shop'), (name) => name.endsWith('.json') && !NOT_SITE_DATA_FILES.includes(name))
         || folderHasFile(join(dir, 'analytics-events'), (name) => !name.startsWith('.') && !isTempName(name))
+        || folderHasFile(join(dir, 'email'), (name) => name.endsWith('.json') && !isTempName(name))
+        || folderHasFile(join(dir, 'uploads'), (name) => !name.startsWith('.') && !isTempName(name))
         || folderHasFile(join(dir, 'private'), (name) => !name.startsWith('.') && !isTempName(name) && !isSignInFileName(name) && !PRIVATE_BOOKKEEPING_FILES.includes(name))
         || ledgerHasEarlierRun(dataPath, version);
 }
@@ -169,7 +185,7 @@ export function siteHadData(dataPath, { version = cmsPackageVersion() } = {}) {
  * A module switch counts only when the owner set it: true turns the key on, false keeps it off
  * unless the site has data for it (data always wins, so nothing in use disappears).
  */
-export function firstRunToggles(dataPath, { version } = {}) {
+export function firstRunToggles(dataPath, { version = FIRST_RUN_TRAIN } = {}) {
     const cms = join(String(dataPath || ''), 'cms');
     const shop = join(cms, 'shop');
     const existingSite = siteHadData(dataPath, { version });
@@ -215,7 +231,7 @@ export function firstRunToggles(dataPath, { version } = {}) {
  * Write features.json from firstRunToggles when it does not exist yet (idempotent: an existing
  * file is never changed). Returns { changed, created, existingSite, enabled }.
  */
-export function migrateFeatureToggles(dataPath, { now = Date.now(), version } = {}) {
+export function migrateFeatureToggles(dataPath, { now = Date.now(), version = FIRST_RUN_TRAIN } = {}) {
     if (readFeatureState(dataPath).exists)
         return { changed: 0, created: false };
     const first = firstRunToggles(dataPath, { version });

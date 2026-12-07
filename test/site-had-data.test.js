@@ -33,12 +33,11 @@ function featuresFile(root) {
   return path.join(root, 'cms', 'features.json');
 }
 
-function ctxFor(root, version) {
+function ctxFor(root) {
   mkdirSync(path.join(root, 'cms'), { recursive: true });
   return {
     dataPath: root,
     cmsDir: path.join(root, 'cms'),
-    version,
     now: NOW,
     log: quiet,
     readJson(rel, fallback) {
@@ -139,7 +138,7 @@ test('a new site on its first boot stays new, also when older-train migrations r
       train: '2.4.0',
       description: 'Records what siteHadData says in the middle of the first boot.',
       run(ctx) {
-        seen.push(siteHadData(ctx.dataPath, { version: ctx.version }));
+        seen.push(siteHadData(ctx.dataPath, { version: probe.train }));
         return { changed: 0 };
       },
     };
@@ -172,7 +171,7 @@ test('a second boot on the same version, with no data, is still a new site', () 
 test('a brochure site from 2.3.0 with no data: the dark-defaults migration pins its keys off when visit files exist', () => {
   withRoot((root) => {
     put(root, 'cms/analytics-events/2026-05-30.jsonl', '{"type":"pageview","path":"/"}\n');
-    const result = darkDefaults.run(ctxFor(root, '2.4.0'));
+    const result = darkDefaults.run(ctxFor(root));
     assert.equal(result.changed, PINNED.length);
     const stored = JSON.parse(readFileSync(featuresFile(root), 'utf8')).enabled;
     for (const key of PINNED) assert.equal(stored[key], false, key);
@@ -201,5 +200,77 @@ test('first-run toggles of an existing site: the three email keys are off when v
   withRoot((root) => {
     putLedger(root, [{ at: '2026-05-01T10:00:00.000Z', version: '2.2.2', ran: [], failed: null }]);
     assert.equal(firstRunToggles(root, { version: '2.4.0' }).existingSite, true);
+  });
+});
+
+test('a ledger run that failed does not count', () => {
+  withRoot((root) => {
+    putLedger(root, [{ at: '2026-05-01T10:00:00.000Z', version: '2.3.0', backup: null, ran: [], failed: '2.3.0-something' }]);
+    assert.equal(siteHadData(root, { version: '2.4.0' }), false);
+  });
+});
+
+test('cms/email JSON stores and files in cms/uploads count as data, and the first migration run of a new site writes neither', () => {
+  withRoot((root) => {
+    put(root, 'cms/email/settings.json', '{}');
+    assert.equal(siteHadData(root, { version: '2.4.0' }), true);
+  });
+  withRoot((root) => {
+    put(root, 'cms/uploads/media-index.json', '{}');
+    assert.equal(siteHadData(root, { version: '2.4.0' }), true);
+  });
+  withRoot((root) => {
+    put(root, 'cms/uploads/.keep', '');
+    put(root, 'cms/uploads/photo.jpg.tmp-4242-1', 'x');
+    put(root, 'cms/email/settings.json.tmp-4242-1', '{}');
+    assert.equal(siteHadData(root, { version: '2.4.0' }), false);
+  });
+  withRoot((root) => {
+    const first = runMigrations({ dataPath: root, version: '2.4.0', now: NOW, log: quiet });
+    assert.equal(first.status, 'ok');
+    assert.equal(existsSync(path.join(root, 'cms', 'email')), false, 'the migrations write nothing in cms/email');
+    assert.equal(existsSync(path.join(root, 'cms', 'uploads')), false, 'the migrations write nothing in cms/uploads');
+  });
+});
+
+test('a new site whose first boot failed a migration, then started on a fix release, is still new', () => {
+  withRoot((root) => {
+    let broken = true;
+    const flaky = {
+      id: '2.4.1-flaky',
+      train: '2.4.1',
+      description: 'Fails once.',
+      run() {
+        if (broken) throw new Error('disk full');
+        return { changed: 0 };
+      },
+    };
+    const registry = [flaky, darkDefaults];
+    const first = runMigrations({ dataPath: root, version: '2.4.1', migrations: registry, now: NOW, log: quiet });
+    assert.equal(first.status, 'failed');
+    assert.equal(first.failed, flaky.id);
+    broken = false;
+    const second = runMigrations({ dataPath: root, version: '2.4.2', migrations: registry, now: NOW + 1000, log: quiet });
+    assert.equal(second.status, 'ok');
+    assert.ok(second.ran.includes(darkDefaults.id));
+    assert.equal(existsSync(featuresFile(root)), false, 'nothing was pinned on a site with no data');
+  });
+});
+
+test('the dark-defaults migration run again on a later version (after a restore) leaves an empty new site alone', () => {
+  withRoot((root) => {
+    putLedger(root, [{ at: '2026-05-01T10:00:00.000Z', version: '2.4.1', backup: null, ran: [], failed: null }]);
+    const result = runMigrations({ dataPath: root, version: '2.4.2', migrations: [darkDefaults], now: NOW, log: quiet });
+    assert.deepEqual(result.ran, [darkDefaults.id]);
+    assert.equal(existsSync(featuresFile(root)), false);
+  });
+});
+
+test('the first-run toggles ask about the 2.3.0 train by default: a run by a later version does not make a site existing', () => {
+  withRoot((root) => {
+    putLedger(root, [{ at: '2026-05-01T10:00:00.000Z', version: '2.4.1', ran: [], failed: null }]);
+    assert.equal(firstRunToggles(root).existingSite, false);
+    assert.equal(migrateFeatureToggles(root).created, true);
+    assert.equal(readFeatureState(root).migration.existingSite, false);
   });
 });

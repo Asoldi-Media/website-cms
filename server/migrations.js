@@ -485,7 +485,6 @@ export function runMigrations({ dataPath, version, migrations = MIGRATIONS, now 
         let failed = null;
         const ctx = {
             dataPath,
-            version,
             cmsDir: join(dataPath, 'cms'),
             now,
             log,
@@ -662,7 +661,7 @@ export const MIGRATIONS = Object.freeze([
         description: 'Write cms/features.json once: the owner keeps every feature that has data or that the shop module switches turned on, and a site that existed before keeps new automatic email (welcome, win-back, checkout started) off.',
         provides: ['features.existing-site-email-defaults'],
         run(ctx) {
-            return { changed: migrateFeatureToggles(ctx.dataPath, { now: ctx.now, version: ctx.version }).changed };
+            return { changed: migrateFeatureToggles(ctx.dataPath, { now: ctx.now }).changed };
         },
     },
     {

@@ -2,7 +2,7 @@
 
 ## 2.4.1 (unreleased)
 
-- A site now also counts as one that existed before the upgrade when it has visit statistics files in `cms/analytics-events/`, a file the site made directly in `cms/private/` (change requests, download files, archived test orders), or a migration ledger run by an earlier version. A 2.3.0 brochure site with no saved data therefore gets the 2.4.0 dark defaults (change requests, consent, generated legal pages, back-in-stock mail and the product feed pinned off) instead of the new-site defaults, so generated `/personvern` and `/informasjonskapsler` pages no longer appear next to the template's own privacy page. A new site stays new on its first boot and on later boots of the same version.
+- A site now also counts as one that existed before the upgrade when it has visit statistics files in `cms/analytics-events/`, a JSON store in `cms/email/`, a file in `cms/uploads/`, a file the site made directly in `cms/private/` (change requests, download files, archived test orders), or a migration ledger run by an earlier version that did not fail (each migration asks about its own train). A 2.3.0 brochure site with no saved data therefore gets the 2.4.0 dark defaults (change requests, consent, generated legal pages, back-in-stock mail and the product feed pinned off) instead of the new-site defaults, so generated `/personvern` and `/informasjonskapsler` pages no longer appear next to the template's own privacy page. A new site stays new on its first boot and on later boots of the same version.
 
 ## 2.4.0 (2026-12-06)
 

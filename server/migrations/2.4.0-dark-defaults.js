@@ -121,11 +121,11 @@ export const migration = {
     description: 'On a site that already has data, pin change requests, legal pages, consent, back-in-stock mail and the product feed off where the site has not set them.',
     /**
      * Pin the keys off where the site has not set them.
-     * @param {{dataPath: string, version?: string, now: number, readJson: Function, writeJson: Function}} ctx
+     * @param {{dataPath: string, now: number, readJson: Function, writeJson: Function}} ctx
      * @returns {{changed: number}}
      */
     run(ctx) {
-        if (!siteHadData(ctx.dataPath, { version: ctx.version }))
+        if (!siteHadData(ctx.dataPath, { version: migration.train }))
             return { changed: 0 };
         const raw = ctx.readJson('features.json', null);
         const enabled = plain(raw?.enabled) ? { ...raw.enabled } : {};
