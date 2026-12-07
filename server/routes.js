@@ -388,7 +388,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     // Boot pruned expired backups; the scheduler's daily job prunes after that (backups expire after 30 days).
     // First run of this version: the owner's feature toggles from the data the site already has (feature-store.js).
     try {
-        migrateFeatureToggles(resolvedDataPath, { now: clock() });
+        migrateFeatureToggles(resolvedDataPath, { now: clock(), version: PACKAGE_VERSION });
     }
     catch (error) {
         console.warn(`[cms] Feature toggles could not be prepared: ${error?.message || error}`);

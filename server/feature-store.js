@@ -21,7 +21,9 @@
 import { createHash } from 'crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
-import { writeJsonAtomic } from './atomic-write.js';
+import { isTempName, writeJsonAtomic } from './atomic-write.js';
+import { cmsPackageVersion } from './capabilities.js';
+import { isSignInFileName } from './secret.js';
 import { FEATURE_NODES, mergeFeatureSpecs, normalizeFeatureKey, resolveFeatures, treeInputFromLegacy } from './features.js';
 import { NO_EVENTS } from './events.js';
 
@@ -91,21 +93,75 @@ export function readFeatureState(dataPath) {
 export const NOT_SITE_DATA_FILES = Object.freeze([FEATURES_FILE, 'dev-hub-config.json', 'site-settings.json']);
 
 /**
- * True when the site had stored data before this version (any JSON store in cms/ or cms/shop/
- * other than NOT_SITE_DATA_FILES). An unknown store counts as data, so an existing site is never
- * taken for a new one.
+ * Files directly in cms/private that are not the owner's data: the daily visitor salt (a key that
+ * is replaced every day). Sign-in files, temp files and dot files are skipped by their names, and the
+ * folders in cms/private (secrets/ and state/) are skipped because they are CMS bookkeeping that a
+ * brand-new site also has after its first start.
  */
-export function siteHadData(dataPath) {
-    const dir = join(String(dataPath || ''), 'cms');
-    const has = (folder) => {
-        try {
-            return readdirSync(folder).some((name) => name.endsWith('.json') && !NOT_SITE_DATA_FILES.includes(name));
-        }
-        catch {
+const PRIVATE_BOOKKEEPING_FILES = Object.freeze(['analytics-day-salt.json']);
+
+/** True when `folder` holds a file that passes `keep(name)`. A missing or unreadable folder holds none. */
+function folderHasFile(folder, keep) {
+    try {
+        return readdirSync(folder, { withFileTypes: true }).some((entry) => entry.isFile() && keep(entry.name));
+    }
+    catch {
+        return false;
+    }
+}
+
+/**
+ * True when the migration ledger (cms/private/state/migrations.json, see migrationsLedgerPath in
+ * migrations.js; read here without importing it because migrations.js imports this file) has a run
+ * by a package version earlier than `version`. A run is appended only when a boot finishes its
+ * migrations, so the boot that is still running is not in the ledger yet: a new site's first boot
+ * (also when it runs the older-train migrations first) and its later boots on the same version find
+ * no earlier run. A restore entry has no version and does not count.
+ */
+function ledgerHasEarlierRun(dataPath, version) {
+    const running = versionParts(version);
+    if (!running)
+        return false;
+    const raw = readJson(join(String(dataPath || ''), 'cms', 'private', 'state', 'migrations.json'), null);
+    const runs = Array.isArray(raw?.runs) ? raw.runs : [];
+    return runs.some((run) => {
+        const was = versionParts(run?.version);
+        if (!was)
             return false;
+        for (let i = 0; i < 3; i += 1) {
+            if (was[i] !== running[i])
+                return was[i] < running[i];
         }
-    };
-    return has(dir) || has(join(dir, 'shop'));
+        return false;
+    });
+}
+
+function versionParts(value) {
+    const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(value || ''));
+    return m ? m.slice(1, 4).map(Number) : null;
+}
+
+/**
+ * True when the site existed before this version. Any one of these says so:
+ *  - a JSON store in cms/ or cms/shop/ other than NOT_SITE_DATA_FILES (an unknown store counts as
+ *    data, so an existing site is never taken for a new one);
+ *  - a file in cms/analytics-events/ (visit statistics: a brochure site with no orders or saved
+ *    content still has them);
+ *  - a file directly in cms/private/ (what the site made while it was used: change requests,
+ *    uploaded download files, archived test orders, ad-conversion queues). The folders secrets/ and
+ *    state/ do not count, they exist on a new site after its first start, and neither does
+ *    backups (cms/backups is a sibling folder that this check never reads);
+ *  - the migration ledger shows a run by an earlier package version than `version` (the running
+ *    one, by default the version in package.json).
+ * Form submissions and inbox rows are JSON stores in cms/, so the first rule already covers them.
+ */
+export function siteHadData(dataPath, { version = cmsPackageVersion() } = {}) {
+    const dir = join(String(dataPath || ''), 'cms');
+    return folderHasFile(dir, (name) => name.endsWith('.json') && !NOT_SITE_DATA_FILES.includes(name))
+        || folderHasFile(join(dir, 'shop'), (name) => name.endsWith('.json') && !NOT_SITE_DATA_FILES.includes(name))
+        || folderHasFile(join(dir, 'analytics-events'), (name) => !name.startsWith('.') && !isTempName(name))
+        || folderHasFile(join(dir, 'private'), (name) => !name.startsWith('.') && !isTempName(name) && !isSignInFileName(name) && !PRIVATE_BOOKKEEPING_FILES.includes(name))
+        || ledgerHasEarlierRun(dataPath, version);
 }
 
 /**
@@ -113,10 +169,10 @@ export function siteHadData(dataPath) {
  * A module switch counts only when the owner set it: true turns the key on, false keeps it off
  * unless the site has data for it (data always wins, so nothing in use disappears).
  */
-export function firstRunToggles(dataPath) {
+export function firstRunToggles(dataPath, { version } = {}) {
     const cms = join(String(dataPath || ''), 'cms');
     const shop = join(cms, 'shop');
-    const existingSite = siteHadData(dataPath);
+    const existingSite = siteHadData(dataPath, { version });
     const settings = readJson(join(shop, 'settings.json'), {});
     const modules = isPlainObject(settings?.modules) ? settings.modules : {};
     const products = readJson(join(cms, 'products.json'), []);
@@ -159,10 +215,10 @@ export function firstRunToggles(dataPath) {
  * Write features.json from firstRunToggles when it does not exist yet (idempotent: an existing
  * file is never changed). Returns { changed, created, existingSite, enabled }.
  */
-export function migrateFeatureToggles(dataPath, { now = Date.now() } = {}) {
+export function migrateFeatureToggles(dataPath, { now = Date.now(), version } = {}) {
     if (readFeatureState(dataPath).exists)
         return { changed: 0, created: false };
-    const first = firstRunToggles(dataPath);
+    const first = firstRunToggles(dataPath, { version });
     const at = new Date(now).toISOString();
     writeJsonAtomic(featuresPath(dataPath), {
         rev: 1,

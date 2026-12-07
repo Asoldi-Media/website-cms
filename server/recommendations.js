@@ -1,5 +1,5 @@
 /**
- * Related products for one product. Manual picks come first. With no manual list, products
+ * Related products for one product. When the product has manual picks, only those are shown. With no manual list, products
  * bought in the same paid order rank by how often that happens. Nothing else is added here:
  * the same-category list stays in the page filler, and only when the caller has no orders.
  */
