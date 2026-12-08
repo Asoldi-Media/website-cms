@@ -123,5 +123,5 @@ export function createStock({ db, store, events = NO_EVENTS }) {
     for (const item of items) if (item.quantity > 0) adjust(item.productId, item.variantId, item.quantity);
   }
 
-  return { available, heldSlots, hold, release, commit, restock, activeHolds };
+  return { available, heldSlots, hold, release, commit, restock, activeHolds, adjust };
 }

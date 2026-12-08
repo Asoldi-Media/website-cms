@@ -55,6 +55,7 @@ registered fails it.
 | `events` (`cms/private/state/events.jsonl`) | addresses in checkout, customer, lead and review events | 14 days | the address is blanked at once |
 | `backups` (`cms/backups/*`) | copies of the stores | at most 30 days and 10 sets | reached when the backup expires |
 | `customer-access` (`cms/private/state/customer-access.jsonl`) | hashes of the addresses and the customer ids read through the API, the key id, a salted hash of the client address | 400 days | kept (it holds no address); the export lists the rows of the address's hash |
+| `api-access-log` (`cms/private/api-access-log.jsonl`) | the key id, when, how many customer rows were returned, a salted hash of the client address | 400 days (the daily privacy job and the scheduler) | nothing to erase; an export is empty |
 | `analytics-events` (`cms/analytics-events/*.jsonl`) | daily visitor and session keys (made on the server, new every day), device class, page path with its query string, link target, referrer, host | 26 months after the day of the visit, whole day files (the daily `privacy.retention` job) | the address is replaced in the rows that hold it, as written or percent-encoded in a page address (`an%40example.no`, also encoded twice), judged as a whole address after decoding |
 | `capi-pending` (`cms/private/capi-pending.json`) | client address, browser and Meta browser and click ids, held only until a purchase is reported and only when the cookie banner granted marketing | 7 days, and at most 500 rows (the module deletes them on every write and when the daily job counts them, in either retention mode) | delete the rows |
 | `capi-log` (`cms/private/capi-log.json`) | event id and the checkout ref of a reported purchase. No access key, no e-mail address and no hash of one, no raw address | 30 days, the last 200 rows (the daily `privacy.retention` job) | delete the rows |
@@ -130,6 +131,10 @@ Every read of customer rows through `createCustomersApiReader` (`server/privacy/
 emailHashes, ipHash }`, also for a call that found nothing. The addresses are kept only as SHA-256
 tombstones and the client address as a salted hash. Rows are kept 400 days; the owner reads them with
 `GET /api/cms/admin/privacy/access-log`.
+
+`GET /api/cms/v1/customers` writes one row per call to `cms/private/api-access-log.jsonl`: `{ keyId, at, count, ipHash }`.
+`ipHash` is the sha256 of the client address plus the site salt. The address itself is not stored. Rows older than 400
+days are removed when the scheduler runs. The owner reads them with `GET /api/cms/admin/api-keys/access-log`.
 
 ## Salted hashes
 

@@ -343,6 +343,15 @@ export const ROUTE_FEATURES = Object.freeze({
     'PUT /admin/wizards/:id': 'forms.wizard',
     'GET /wizards/:id': 'forms.wizard',
     'POST /wizards/:id/submit': 'forms.wizard',
+    // API keys for other systems (integrations.apiKeys). Off answers like any other feature that is off.
+    'GET /v1/products': 'integrations.apiKeys',
+    'PATCH /v1/products/:id/stock': 'integrations.apiKeys',
+    'GET /v1/orders': 'integrations.apiKeys',
+    'GET /v1/customers': 'integrations.apiKeys',
+    'GET /admin/api-keys': 'integrations.apiKeys',
+    'POST /admin/api-keys': 'integrations.apiKeys',
+    'GET /admin/api-keys/access-log': 'integrations.apiKeys',
+    'DELETE /admin/api-keys/:id': 'integrations.apiKeys',
 });
 
 function compile(pattern) {
