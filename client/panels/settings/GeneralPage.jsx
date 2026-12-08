@@ -79,8 +79,8 @@ export function GeneralPage({ ctx }) {
       <Card title={t('genPage.site')}>
         <div className="grid gap-4 md:grid-cols-2">
           <Input label={t('genPage.siteName')} value={form.siteName} onChange={(value) => set({ siteName: value })} disabled={!owner} />
-          <Input label={t('genPage.contactEmail')} type="email" value={form.contactEmail} onChange={(value) => set({ contactEmail: value })} error={error('contactEmail')} disabled={!owner} />
-          <Input label={t('genPage.phone')} type="tel" value={form.phone} onChange={(value) => set({ phone: value })} disabled={!owner} />
+          <Input label={t('genPage.contactEmail')} hint={t('genPage.contactEmailHint')} type="email" value={form.contactEmail} onChange={(value) => set({ contactEmail: value })} error={error('contactEmail')} disabled={!owner} />
+          <Input label={t('genPage.phone')} hint={t('genPage.phoneHint')} type="tel" value={form.phone} onChange={(value) => set({ phone: value })} disabled={!owner} />
         </div>
       </Card>
       <Card title={t('genPage.social')}>

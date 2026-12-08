@@ -4,6 +4,7 @@
  * The settings spec already seeds that section (settings-spec.js). An owner save stamps `social`
  * in the edit map, so a later spec leaves the saved addresses alone. Empty text clears one network.
  * A value that is not an https address on that network is rejected; it is never rewritten.
+ * read() leaves such a stored value blank. A save that omits a network keeps the stored text.
  *
  * `social.link` is filled here. The contract registry already reserves the name, so it stays out of
  * the live slot list until that release (the same way review slots are filled early).
@@ -38,17 +39,26 @@ const plain = (value) => Boolean(value) && typeof value === 'object' && !Array.i
 
 function hostOk(hostname, roots) {
     const host = String(hostname || '').toLowerCase().replace(/\.$/, '');
-    return roots.some((root) => host === root || host.endsWith(`.${root}`));
+    return roots.some((root) => {
+        if (host !== root && !host.endsWith(`.${root}`))
+            return false;
+        // l.<root> and lm.<root> are redirectors (l.facebook.com, lm.facebook.com, and the same on every root).
+        const prefix = host === root ? '' : host.slice(0, -(root.length + 1));
+        const label = prefix.split('.').pop();
+        return label !== 'l' && label !== 'lm';
+    });
 }
 
 /** The trimmed https address, or '' when it is empty or not allowed for `net`. */
 export function profileUrl(net, value) {
-    if (!Object.prototype.hasOwnProperty.call(HOSTS, net) || typeof value !== 'string')
+    if (!Object.hasOwn(HOSTS, net) || typeof value !== 'string')
         return '';
-    if (value.length > MAX_URL || hasControl(value))
+    if (value.length > MAX_URL || hasControl(value) || value.includes('\\'))
         return '';
     const trimmed = value.trim();
-    if (!trimmed)
+    // Node's URL parser accepts https:/host and https:/\host and stores them as written.
+    // A browser treats those as relative links, so the raw text has to start with https://.
+    if (!trimmed || !/^https:\/\//i.test(trimmed))
         return '';
     let parsed;
     try {
@@ -57,30 +67,29 @@ export function profileUrl(net, value) {
     catch {
         return '';
     }
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password)
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port)
         return '';
     if (!hostOk(parsed.hostname, HOSTS[net]))
         return '';
     return trimmed;
 }
 
-/** All six networks, with '' where nothing is stored. */
+/** All six networks. '' where nothing is stored or the stored text cannot be published. */
 export function socialForm(raw) {
     const input = plain(raw) ? raw : {};
     const out = {};
     for (const net of SOCIAL_NETWORKS)
-        out[net] = typeof input[net] === 'string' ? input[net] : '';
+        out[net] = profileUrl(net, Object.hasOwn(input, net) ? input[net] : '');
     return out;
 }
 
 /** Only addresses that pass the host rules. Extra keys are dropped. */
 export function publishedSocial(raw) {
-    const input = plain(raw) ? raw : {};
+    const form = socialForm(raw);
     const out = {};
     for (const net of SOCIAL_NETWORKS) {
-        const url = profileUrl(net, input[net]);
-        if (url)
-            out[net] = url;
+        if (form[net])
+            out[net] = form[net];
     }
     return out;
 }
@@ -95,7 +104,7 @@ export function validateSocial(input) {
     const errors = {};
     const values = {};
     for (const net of SOCIAL_NETWORKS) {
-        if (!Object.prototype.hasOwnProperty.call(input, net))
+        if (!Object.hasOwn(input, net))
             continue;
         const raw = input[net];
         if (typeof raw !== 'string') {
@@ -120,8 +129,8 @@ export function validateSocial(input) {
 
 /**
  * Store for the social section. `siteSettings` is createSiteSettings(); `settingsSpec` gives
- * stampEdited and locked. read() is the form (every network, blanks included). published() is
- * the map a page and the public profile may show.
+ * stampEdited and locked. read() is the form (every network, blanks included). A stored value
+ * that fails the host rules is blank here. published() is the map a page and the public profile may show.
  */
 export function createSocialSettings({ siteSettings, settingsSpec, clock = () => Date.now() }) {
     const read = () => {
@@ -138,11 +147,17 @@ export function createSocialSettings({ siteSettings, settingsSpec, clock = () =>
             const current = read();
             if (expectedRev !== undefined && String(expectedRev) !== current.rev)
                 return { status: 409, body: { message: 'The settings changed since you opened the page.', ...current } };
-            const merged = { ...current.values, ...checked.values };
+            // The form blanks a value it cannot publish, so an omitted network keeps the stored text.
+            const rawSocial = siteSettings.read().social;
+            const previous = plain(rawSocial) ? rawSocial : {};
             const stored = {};
             for (const net of SOCIAL_NETWORKS) {
-                if (merged[net])
-                    stored[net] = merged[net];
+                if (Object.hasOwn(checked.values, net)) {
+                    if (checked.values[net])
+                        stored[net] = checked.values[net];
+                }
+                else if (Object.hasOwn(previous, net) && typeof previous[net] === 'string' && previous[net])
+                    stored[net] = previous[net];
             }
             siteSettings.write('social', stored, new Date(clock()).toISOString());
             settingsSpec.stampEdited('social');
@@ -194,7 +209,7 @@ export function fillSocialSlots(html, profiles) {
         if (el.attribs[SLOT] !== SOCIAL_LINK_SLOT)
             continue;
         const net = String(el.attribs[SOCIAL_ATTR] || '').trim().toLowerCase();
-        const url = links[net];
+        const url = Object.hasOwn(links, net) && typeof links[net] === 'string' ? links[net] : '';
         if (!url) {
             if (el.attribs[MISSING] === 'keep')
                 continue;

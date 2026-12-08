@@ -11,6 +11,7 @@ import { normalizeShopSettings } from '../server/shop/settings.js';
 import { createShopDb } from '../server/shop/db.js';
 import { featureRegistry } from '../server/features.js';
 import { createSettingsSpec, createSiteSettings, registerBuiltInSections } from '../server/settings-spec.js';
+import { createGeneralSettings } from '../server/settings-store.js';
 import { createSocialSettings, fillSocialSlots, siteProfile, validateSocial } from '../server/social-profiles.js';
 import { api, withShop } from './_shop-harness.js';
 
@@ -67,7 +68,7 @@ test('social.link filler shows the two configured icons and hides the two empty 
 
 test('social profile validation: each network host, and the rejected forms', () => {
   const ok = {
-    facebook: ['https://facebook.com/eksempelverksted', 'https://www.facebook.com/eksempelverksted', 'https://m.facebook.com/eksempelverksted', 'https://fb.com/eksempelverksted', 'https://www.fb.me/eksempelverksted'],
+    facebook: ['https://facebook.com/eksempelverksted', 'https://www.facebook.com/eksempelverksted', 'https://m.facebook.com/eksempelverksted', 'https://fb.com/eksempelverksted', 'https://www.fb.me/eksempelverksted', 'https://facebook.com:443/eksempelverksted'],
     instagram: ['https://instagram.com/eksempelverksted', 'https://www.instagram.com/eksempelverksted'],
     linkedin: ['https://www.linkedin.com/in/eksempel', 'https://no.linkedin.com/company/eksempel'],
     tiktok: ['https://www.tiktok.com/@eksempelverksted'],
@@ -96,8 +97,26 @@ test('social profile validation: each network host, and the rejected forms', () 
     'https://facebook.com.evil.example/eksempelverksted',
     'https://notfacebook.com/eksempelverksted',
     'https://facebook.com/a\nb',
+    'https:/facebook.com/x',
+    'https:facebook.com/x',
+    'https:/\\facebook.com/x',
+    'https://facebook.com:8443/x',
+    'https://facebook.com/a\\b',
+    'https://example.invalid/fb',
   ]) {
     assert.equal(validateSocial({ facebook: bad }).errors.facebook, 'url', bad);
+  }
+  const redirectors = {
+    facebook: ['https://l.facebook.com/x', 'https://lm.facebook.com/x', 'https://l.fb.com/x', 'https://lm.fb.me/x', 'https://www.lm.facebook.com/x'],
+    instagram: ['https://l.instagram.com/x', 'https://lm.instagram.com/x'],
+    linkedin: ['https://l.linkedin.com/in/x', 'https://lm.linkedin.com/in/x'],
+    tiktok: ['https://l.tiktok.com/@x', 'https://lm.tiktok.com/@x'],
+    youtube: ['https://l.youtube.com/@x', 'https://lm.youtu.be/x'],
+    x: ['https://l.x.com/x', 'https://lm.twitter.com/x'],
+  };
+  for (const [net, urls] of Object.entries(redirectors)) {
+    for (const url of urls)
+      assert.equal(validateSocial({ [net]: url }).errors[net], 'url', url);
   }
   assert.equal(validateSocial({ youtube: 'https://vimeo.com/eksempel' }).errors.youtube, 'url');
   assert.equal(validateSocial({ x: 'https://facebook.com/eksempelverksted' }).errors.x, 'url');
@@ -228,6 +247,115 @@ test('GET /api/cms/site-profile is public and the general page saves profiles wi
   }, {
     siteConfig: { name: 'Eksempel Verksted', features: { users: true, ecommerce: true } },
   });
+});
+
+test('object property names used as a network are hidden and never become the href', () => {
+  const html = `<p>
+    <a data-cms-slot="social.link" data-cms-social="constructor" href="#">C</a>
+    <a data-cms-slot="social.link" data-cms-social="toString" href="#">T</a>
+    <a data-cms-slot="social.link" data-cms-social="__proto__" href="#">P</a>
+    <a data-cms-slot="social.link" data-cms-social="facebook" href="#">F</a>
+  </p>`;
+  const filled = fillSocialSlots(html, PROFILES);
+  for (const net of ['constructor', 'toString', '__proto__']) {
+    const el = icon(filled, net);
+    assert.equal('hidden' in el.attribs, true, net);
+    assert.equal(el.attribs.href, '#', net);
+  }
+  assert.equal(filled.includes('>C<'), false);
+  assert.equal(filled.includes('>T<'), false);
+  assert.equal(filled.includes('>P<'), false);
+  assert.equal(filled.includes('function'), false);
+  assert.equal(filled.includes('[object Object]'), false);
+  assert.equal(icon(filled, 'facebook').attribs.href, PROFILES.facebook);
+  const inherited = Object.create({ facebook: 'https://facebook.com/arvet' });
+  inherited.instagram = 'https://instagram.com/ekte';
+  const checked = validateSocial(inherited);
+  assert.equal(checked.ok, true);
+  assert.equal(Object.hasOwn(checked.values, 'facebook'), false);
+  assert.equal(checked.values.instagram, 'https://instagram.com/ekte');
+  assert.deepEqual(siteProfile({ config: { name: 'Eksempel' }, social: inherited }).social, { instagram: 'https://instagram.com/ekte' });
+});
+
+test('a stored address that fails the rules does not block a phone save and is not published', () => {
+  const prefix = 'https://facebook.com/';
+  const longUrl = `${prefix}${'a'.repeat(420 - prefix.length)}`;
+  assert.ok(longUrl.length >= 301 && longUrl.length <= 500);
+  for (const url of ['https://example.invalid/fb', longUrl]) {
+    const root = tempData();
+    try {
+      const { spec, siteSettings, social } = setup(root);
+      const general = createGeneralSettings({ siteSettings, settingsSpec: spec });
+      const seeded = spec.applySpec({ rev: 1, sections: { social: { facebook: url } } }, { source: 'hub' });
+      assert.ok(seeded.stored.includes('social'), url);
+      assert.equal(siteSettings.read().social.facebook, url);
+      const loaded = social.read();
+      const phone = general.write({ phone: '+4700000011' }, general.read().rev);
+      assert.equal(phone.status, 200, url);
+      assert.equal(phone.body.values.phone, '+4700000011');
+      const posted = social.write(loaded.values, loaded.rev);
+      assert.equal(posted.status, 200, url);
+      assert.equal(social.published().facebook, undefined, url);
+      assert.equal(loaded.values.facebook, '', url);
+      siteSettings.write('social', { facebook: url });
+      const partial = social.write({ instagram: 'https://instagram.com/annet' }, social.read().rev);
+      assert.equal(partial.status, 200, url);
+      assert.equal(siteSettings.read().social.facebook, url, 'a network the request did not touch stays stored');
+      assert.equal(social.published().facebook, undefined, url);
+      assert.equal(partial.body.values.facebook, '', url);
+    }
+    finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('the general page blanks a seeded bad profile and a phone save leaves it unpublished', async () => {
+  await withShop(async ({ base, admin, hub }) => {
+    hub.siteConfig = {
+      name: 'Eksempel Verksted',
+      features: { users: true },
+      pendingSettings: { rev: 1, sections: { social: { facebook: 'https://example.invalid/fb' } } },
+    };
+    assert.equal((await fetch(`${base}/config`)).status, 200);
+    const first = await api(base, admin, 'GET', '/admin/settings/general');
+    assert.equal(first.status, 200);
+    const saved = await api(base, admin, 'PUT', '/admin/settings/general', {
+      rev: first.data.rev,
+      socialRev: first.data.socialRev,
+      values: { phone: '+4700000011' },
+      social: first.data.social,
+    });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.data.values.phone, '+4700000011');
+    assert.equal(first.data.social.facebook, '');
+    assert.equal(saved.data.social.facebook, '');
+    const profile = await (await fetch(`${base}/site-profile`)).json();
+    assert.equal(profile.contact.phone, '+4700000011');
+    assert.equal(profile.social.facebook, undefined);
+  }, {
+    siteConfig: { name: 'Eksempel Verksted', features: { users: true } },
+  });
+});
+
+test('the general page says the contact e-mail and phone are published', () => {
+  const nb = JSON.parse(readFileSync(new URL('../client/panels/settings/nb.json', import.meta.url), 'utf8'));
+  const en = JSON.parse(readFileSync(new URL('../client/panels/settings/en.json', import.meta.url), 'utf8'));
+  const page = readFileSync(new URL('../client/panels/settings/GeneralPage.jsx', import.meta.url), 'utf8');
+  const docs = readFileSync(new URL('../docs/cms-contract.md', import.meta.url), 'utf8');
+  assert.match(en['genPage.contactEmailHint'], /published/i);
+  assert.match(en['genPage.phoneHint'], /published/i);
+  assert.match(en['genPage.socialHint'], /published/i);
+  assert.match(en['genPage.socialHint'], /contact e-mail/i);
+  assert.match(en['genPage.socialHint'], /phone/i);
+  assert.match(nb['genPage.contactEmailHint'], /publiser/i);
+  assert.match(nb['genPage.phoneHint'], /publiser/i);
+  assert.match(nb['genPage.socialHint'], /publiser/i);
+  assert.match(nb['genPage.socialHint'], /e-post/i);
+  assert.match(nb['genPage.socialHint'], /telefon/i);
+  assert.match(page, /genPage\.contactEmailHint/);
+  assert.match(page, /genPage\.phoneHint/);
+  assert.match(docs, /contact e-mail and phone are published/i);
 });
 
 test('client social strings do not say Coming soon', () => {
