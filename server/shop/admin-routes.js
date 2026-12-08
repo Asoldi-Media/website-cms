@@ -137,6 +137,43 @@ export function mountShopAdmin(router, shop, ops, { adminAuth, ownerAuth, privat
     db.audit({ action: 'giftcard-update', by: actor(req), id: card.id, patch: { active: req.body?.active, adjust: req.body?.adjust } });
     res.json(publicGiftcard(giftcards.all().find((c) => c.id === card.id)));
   });
+  router.post('/shop/admin/giftcards/:id/resend', ownerAuth, async (req, res) => {
+    try {
+      const card = giftcards.all().find((c) => c.id === req.params.id);
+      if (!card) return res.status(404).json({ message: 'Fant ikke gavekortet.' });
+      const to = clean(card.recipientEmail, 160);
+      if (!to) return res.status(400).json({ message: 'Gavekortet har ingen e-postadresse.' });
+      const stored = card.orderId ? store.getOrderById(card.orderId) : null;
+      const order = stored || {
+        id: '',
+        number: card.orderNumber || card.id,
+        purchasedAt: card.createdAt,
+        currency: card.currency,
+        customerName: card.recipientName || '',
+        customerEmail: to,
+        customerPhone: '',
+        lines: [],
+        discounts: [],
+        taxLines: [],
+        subtotalMinor: card.initialMinor,
+        totalMinor: card.initialMinor,
+        giftcardPayments: [],
+        amountPaidMinor: card.initialMinor,
+        paymentProvider: 'manual',
+        providerCheckoutId: '',
+      };
+      const entry = await shop.sendDocument(order, 'giftcard', {
+        extra: { giftcard: { code: card.code, amountMinor: card.initialMinor, expiresAt: card.expiresAt, recipientName: card.recipientName, message: card.message } },
+        to,
+        resend: true,
+      });
+      db.audit({ action: 'giftcard-resend', by: actor(req), id: card.id, ok: Boolean(entry?.ok) && !entry?.error });
+      if (!entry?.ok || entry.error) return res.status(502).json({ message: entry?.error || 'E-posten ble ikke sendt.' });
+      res.json({ ok: true });
+    } catch (err) {
+      send(res, err);
+    }
+  });
 
   // Customers (server/shop/customers.js). The list stays an array; ?filter= buyers | repeat | lapsed90 |
   // tag:<tag> | spent-gt:<kr>, ?q= and ?page=&pageSize= narrow it, and X-Total-Count gives the full count.

@@ -220,6 +220,7 @@
   "status.subscription.trialing": "Trial period",
   "status.subscription.past_due": "Overdue",
   "status.subscription.paused": "Paused",
+  "status.subscription.unpaid": "Not paid",
   "status.subscription.canceled": "Ended",
   "status.subscription.cancelled": "Ended",
   "status.checkout.held": "Reserved",

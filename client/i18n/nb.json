@@ -220,6 +220,7 @@
   "status.subscription.trialing": "Prøveperiode",
   "status.subscription.past_due": "Forfalt",
   "status.subscription.paused": "Pauset",
+  "status.subscription.unpaid": "Ubetalt",
   "status.subscription.canceled": "Avsluttet",
   "status.subscription.cancelled": "Avsluttet",
   "status.checkout.held": "Reservert",

@@ -14,7 +14,7 @@ export const STATUS = Object.freeze({
   booking: { pending: 'warning', confirmed: 'success', completed: 'neutral', cancelled: 'danger', no_show: 'danger' },
   post: { draft: 'neutral', scheduled: 'info', published: 'success', pending: 'warning' },
   review: { pending: 'warning', approved: 'success', hidden: 'neutral', rejected: 'danger' },
-  subscription: { active: 'success', trialing: 'info', past_due: 'danger', paused: 'neutral', canceled: 'neutral', cancelled: 'neutral' },
+  subscription: { active: 'success', trialing: 'info', past_due: 'danger', paused: 'neutral', unpaid: 'danger', canceled: 'neutral', cancelled: 'neutral' },
   checkout: { held: 'info', paid: 'success', expired: 'warning' },
 });
 

@@ -1,7 +1,9 @@
-/** Shop operation routes: bookings, reviews, discounts, gift cards and subscriptions. */
+/** Shop operation routes: bookings and reviews. Discounts, gift cards and subscriptions use the marketing pages. */
 import { LegacyPanel, legacyProps } from '../shared/LegacyPanel.jsx';
-import { ShopDiscountsPanel, ShopGiftcardsPanel } from './ShopMarketingPanels.jsx';
-import { ShopBookingsPanel, ShopReviewsPanel, ShopSubscriptionsPanel } from './ShopOpsPanels.jsx';
+import { DiscountsPage } from '../marketing/DiscountsPage.jsx';
+import { GiftcardsPage } from '../marketing/GiftcardsPage.jsx';
+import { SubscriptionsPage } from '../marketing/SubscriptionsPage.jsx';
+import { ShopBookingsPanel, ShopReviewsPanel } from './ShopOpsPanels.jsx';
 
 function screen(Panel) {
   return function ShopScreen({ ctx, title }) {
@@ -18,8 +20,14 @@ export const BookingsScreen = screen(ShopBookingsPanel);
 /** #/reviews */
 export const ReviewsScreen = screen(ShopReviewsPanel);
 /** #/marketing/discounts */
-export const DiscountsScreen = screen(ShopDiscountsPanel);
+export function DiscountsScreen({ ctx, title }) {
+  return <DiscountsPage title={title} isOwner={ctx?.isOwner === true} />;
+}
 /** #/marketing/giftcards */
-export const GiftcardsScreen = screen(ShopGiftcardsPanel);
+export function GiftcardsScreen({ ctx, title }) {
+  return <GiftcardsPage title={title} isOwner={ctx?.isOwner === true} />;
+}
 /** #/marketing/subscriptions */
-export const SubscriptionsScreen = screen(ShopSubscriptionsPanel);
+export function SubscriptionsScreen({ ctx, title }) {
+  return <SubscriptionsPage title={title} isOwner={ctx?.isOwner === true} />;
+}
