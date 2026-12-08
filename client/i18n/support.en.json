@@ -1,0 +1,4 @@
+{
+  "analyticsMaps": "Google Maps SERP via DataForSEO. Keywords come from the keyword plan in Website Maker.",
+  "analyticsSetup": "The measurement code is the GA4 measurement ID. Saving is PUT /api/cms/analytics with measurementId, propertyId and domain. The check is POST /api/cms/analytics/verify against the DNS TXT record."
+}

@@ -1,0 +1,4 @@
+{
+  "analyticsMaps": "Google Maps SERP via DataForSEO. Keywords come from the keyword plan in Website Maker.",
+  "analyticsSetup": "Målingskoden er GA4 measurement ID. Lagring er PUT /api/cms/analytics med measurementId, propertyId og domain. Sjekken er POST /api/cms/analytics/verify mot DNS TXT."
+}
