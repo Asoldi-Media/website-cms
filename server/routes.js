@@ -30,6 +30,7 @@ import { embedRuntimeScript } from './consent/embeds.js';
 import { CONSENT_COOKIE, CONSENT_MAX_AGE_SEC, readConsent, saveConsent, setVisitorCookie } from './consent/cookies.js';
 import { consentRuntimeScript } from './integrations/consent-runtime.js';
 import { configureMetaCapi, listCapiDeliveries, sendMetaTestEvent, syncMetaCapi } from './integrations/meta-capi.js';
+import { configureWebhooks, mountWebhookAdmin, syncWebhooks } from './integrations/webhooks.js';
 import { createIntegrationSettings, integrationView, setIntegrationsProvider } from './integrations/scripts.js';
 import { clearTouch, rememberTouch } from './attribution.js';
 import { analyticsTrackerScript, rangeFromPreset as analyticsRangeFromPreset, summarizeTrafficEvents } from './analytics-tracker.js';
@@ -669,6 +670,13 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         featureOn: (config) => featureStore.isEffective(config || hubConfig.peek() || configFallback(), 'integrations.metaCapi'),
     });
     hubConfig.onChange(({ config }) => syncMetaCapi(resolvedDataPath, config));
+    configureWebhooks({
+        dataPath: resolvedDataPath,
+        clock,
+        scheduler,
+        featureOn: (config) => featureStore.isEffective(config || hubConfig.peek() || configFallback(), 'integrations.webhooks'),
+    });
+    hubConfig.onChange(({ config }) => syncWebhooks(resolvedDataPath, config));
     const contentTypesStore = createContentTypesStore({ dataPath: resolvedDataPath, onClientEdit: (section) => settingsSpec.stampEdited(section) });
     /** The shop mode (shop-mode.js): its own file, written by the applier and by the owner. */
     const shopMode = createShopMode({ dataPath: resolvedDataPath, seed: () => siteSeed, siteSettings: siteSettingsStore, clock });
@@ -1280,6 +1288,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         const result = await sendMetaTestEvent(resolvedDataPath);
         res.status(result.status).json(result.body);
     });
+    // Outbound webhooks (server/integrations/webhooks.js). Owner only, and only while the feature is effective.
+    mountWebhookAdmin(router, { allow, dataPath: resolvedDataPath });
     router.get('/admin/settings/consent', adminAuth, (_req, res) => {
         res.json(integrationSettings.consent.read());
     });

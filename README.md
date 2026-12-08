@@ -255,5 +255,6 @@ If a client’s domain changes, update the **Domain** in the hub for that site. 
 - [docs/seo.md](docs/seo.md)
 - [docs/site-routes.md](docs/site-routes.md)
 - [docs/storefront.md](docs/storefront.md)
+- [docs/webhooks.md](docs/webhooks.md)
 
 [CONTEXT.md](CONTEXT.md) is the short overview for a new checkout. Changes are in [CHANGELOG.md](CHANGELOG.md).

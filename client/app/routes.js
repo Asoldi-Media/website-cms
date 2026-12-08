@@ -112,6 +112,7 @@ export const ROUTES = Object.freeze([
   route('/settings/email', { id: 'settings.email', group: 'settings', label: 'settings.email', feature: 'email', tab: 'settings', owner: true, nav: true, load: load.email, screen: 'EmailSettingsScreen' }),
   route('/settings/integrations', { id: 'settings.integrations', group: 'settings', label: 'settings.integrations', feature: 'integrations.scripts', tab: 'settings', nav: true, load: load.settings, screen: 'IntegrationsScreen' }),
   route('/settings/integrations/meta', { id: 'settings.integrations.meta', group: 'settings', label: 'settings.meta', feature: 'integrations.metaCapi', tab: 'settings', nav: true, load: load.settings, screen: 'MetaScreen' }),
+  route('/settings/integrations/webhooks', { id: 'settings.integrations.webhooks', group: 'settings', label: 'settings.webhooks', feature: 'integrations.webhooks', tab: 'settings', nav: true, load: load.settings, screen: 'WebhooksScreen' }),
   route('/settings/features', { id: 'settings.features', group: 'settings', label: 'settings.features', tab: 'settings', nav: true, load: load.settings, screen: 'FeaturesScreen' }),
   route('/settings/shop-status', { id: 'settings.shopStatus', group: 'settings', label: 'settings.shopStatus', feature: 'shop', tab: 'settings', nav: true, load: load.settings, screen: 'ShopStatusScreen' }),
   route('/settings/store', { id: 'settings.store', group: 'settings', label: 'settings.store', feature: 'shop', tab: 'settings', nav: true, load: load.settings, screen: 'ShopSettingsScreen', section: 'store' }),

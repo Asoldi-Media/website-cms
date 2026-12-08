@@ -274,6 +274,7 @@
   "settings.privacy": "Privacy",
   "settings.integrations": "Scripts and tracking",
   "settings.meta": "Meta conversions",
+  "settings.webhooks": "Webhooks",
   "settings.legal": "Legal pages",
   "settings.email": "Email",
 
