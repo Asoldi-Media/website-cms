@@ -1,11 +1,15 @@
 /** Website routes: the site editor (#/site?route=/om-oss), pages, media and forms. */
+import { useState } from 'react';
 import { navigate, toHash } from '../../app/router.js';
-import { LegacyPanel, legacyProps } from '../shared/LegacyPanel.jsx';
-import { MediaPanel } from '../shared/MediaPanel.jsx';
-import { GeneralPanel } from './GeneralPanel.jsx';
-import { PagesPanel } from './PagesPanel.jsx';
+import { Page } from '../../ui/index.js';
+import { LegacyPanel } from '../shared/LegacyPanel.jsx';
+import { FormsPage } from './FormsPage.jsx';
+import { InboxPage } from './InboxPage.jsx';
+import { MediaPage } from './MediaPage.jsx';
+import { PagesPage } from './PagesPage.jsx';
 import { SiteEditorPanel } from './SiteEditorPanel.jsx';
 import { WizardBuilder } from './WizardBuilder.jsx';
+import './texts.js';
 
 /** Links the editor's lock notes still give with the old tab names. */
 const OLD_TABS = { blog: '/blog', ecommerce: '/products', pages: '/site/pages', media: '/site/media', forms: '/site/forms', website: '/site' };
@@ -20,29 +24,37 @@ export function SiteEditorScreen({ ctx, title, query }) {
 }
 
 /** #/site/pages: opening a page goes to the editor on that route. */
-export function PagesScreen({ ctx, title }) {
+export function PagesScreen({ title }) {
   return (
-    <LegacyPanel title={title} ownTitle>
-      <PagesPanel authHeaders={ctx.authHeaders} onOpenPage={(pageRoute) => navigate(toHash('/site', { route: pageRoute }))} />
-    </LegacyPanel>
+    <Page title={title}>
+      <PagesPage onOpenPage={(pageRoute) => navigate(toHash('/site', { route: pageRoute }))} />
+    </Page>
   );
 }
 
 /** #/site/media */
 export function MediaScreen({ ctx, title }) {
   return (
-    <LegacyPanel title={title} ownTitle>
-      <MediaPanel authHeaders={ctx.authHeaders} actor={ctx.actor} />
-    </LegacyPanel>
+    <Page title={title}>
+      <MediaPage actor={ctx.actor} />
+    </Page>
   );
 }
 
-/** #/site/forms: website forms and the inbox. */
+/** #/site/forms: website forms, the inbox and the wizard. */
 export function FormsScreen({ ctx, title }) {
+  const [formFilter, setFormFilter] = useState('');
   return (
-    <LegacyPanel title={title} ownTitle>
-      <GeneralPanel {...legacyProps(ctx)} siteName={ctx.siteName} start="forms" />
-      <WizardBuilder authHeaders={ctx.authHeaders} enabled={ctx.effective?.has?.('forms.wizard') === true} />
-    </LegacyPanel>
+    <Page title={title}>
+      <div className="min-w-0 space-y-8">
+        <FormsPage
+          siteName={ctx.siteName}
+          selectedId={formFilter}
+          onSelectForm={(id) => setFormFilter((current) => (current === id ? '' : id))}
+        />
+        <InboxPage formFilter={formFilter} onClearFilter={() => setFormFilter('')} />
+        <WizardBuilder authHeaders={ctx.authHeaders} enabled={ctx.effective?.has?.('forms.wizard') === true} />
+      </div>
+    </Page>
   );
 }
