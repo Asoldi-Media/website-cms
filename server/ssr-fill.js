@@ -14,7 +14,7 @@
  *   fillCart(html, {...})                                    cart.count, cart.link, cart.total, cart.crossSell
  *   applyWhen(html, ctx)                                     data-cms-when
  *   fillRelated(html, {product, products, ...})              product.related
- *   fillPage(html, {kind, ...})                              all of the above for a page kind
+ *   fillPage(html, {kind, ...})                              all of the above for a page kind, then social.link when the page has one
  */
 import { compileHtml, HtmlIndex, indexHtml, Splicer } from './html-splice.js';
 import { formatDate, formatMoney, parseAmount } from './format.js';
@@ -25,6 +25,7 @@ import { esc, htmlToText, renderBlocks, safeUrl, sanitizePulled } from './saniti
 import { forProduct } from './recommendations.js';
 import { productVariants, variantPricing } from './shop/product.js';
 import { fillReviewSlots } from './view-models/reviews.js';
+import { fillSocialSlots } from './social-profiles.js';
 
 const SLOT = 'data-cms-slot';
 
@@ -1085,6 +1086,12 @@ function planFinish(sp, index, { ctx, map = null, compare = null }) {
   if (root) sp.setAttr(root, 'data-cms-ssr', '1');
 }
 
+/** social.link icons, after the other slot passes. A page without that slot is returned as it is. */
+function finishSocial(html, ctx) {
+  if (typeof html !== 'string' || !/data-cms-slot\s*=\s*["']social\./i.test(html)) return html;
+  return fillSocialSlots(html, ctx && ctx.social);
+}
+
 /** `<html data-cms-ssr="1">`, so the browser runtime knows the page is filled. */
 export function markSsr(html) {
   const index = ix(html);
@@ -1108,13 +1115,13 @@ export function fillProduct(html, { product, products = [], categories = [], ctx
   const { map, compareValid } = productActions(product, ctx, categories);
   const catalogType = product.productType || ctx.catalogType;
   return {
-    html: runStages(compileHtml(html), [
+    html: finishSocial(runStages(compileHtml(html), [
       (sp, index) => planWhen(sp, index, ctx, catalogType),
       (sp, index) => planPinned(sp, index, { products, categories, ctx }),
       (sp, index) => planRelated(sp, index, { product, products, categories, ctx }),
       (sp, index) => planListings(sp, index, { products, categories, ctx }),
       (sp, index) => planFinish(sp, index, { ctx, map, compare: { valid: compareValid } }),
-    ]),
+    ]), ctx),
   };
 }
 
@@ -1123,12 +1130,12 @@ export function fillPost(html, { post, posts = [], products = [], categories = [
   if (!post) return { notFound: true };
   const map = postActions(post, ctx);
   return {
-    html: runStages(compileHtml(html), [
+    html: finishSocial(runStages(compileHtml(html), [
       (sp, index) => planWhen(sp, index, ctx),
       (sp, index) => planPinned(sp, index, { products, categories, ctx }),
       (sp, index) => planListings(sp, index, { products, posts, categories, ctx }),
       (sp, index) => planFinish(sp, index, { ctx, map }),
-    ]),
+    ]), ctx),
   };
 }
 
@@ -1138,14 +1145,12 @@ export function fillPost(html, { post, posts = [], products = [], categories = [
  */
 export function fillPage(html, { kind = '', products = [], posts = [], categories = [], ctx }) {
   const source = kind === 'blog-index' ? 'posts' : kind === 'product-index' || kind === 'product-category' ? 'catalog' : '';
-  const page = runStages(compileHtml(html), [
+  let page = runStages(compileHtml(html), [
     (sp, index) => planWhen(sp, index, ctx),
     (sp, index) => planPinned(sp, index, { products, categories, ctx }),
     (sp, index) => planListings(sp, index, { products, posts, categories, ctx, source }),
     (sp, index) => planFinish(sp, index, { ctx }),
   ]);
-  if (/data-cms-slot\s*=\s*["']reviews\./i.test(page)) {
-    return { html: fillReviewSlots(page, ctx?.reviews || null) };
-  }
-  return { html: page };
+  if (/data-cms-slot\s*=\s*["']reviews\./i.test(page)) page = fillReviewSlots(page, ctx?.reviews || null);
+  return { html: finishSocial(page, ctx) };
 }

@@ -197,6 +197,7 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
     if (storefront?.v2 && typeof storefront.contentContext === 'function') more = await storefront.contentContext(req, { product: extra.product || null });
     // The seed holds only the routes it overrides; the links need the resolved table.
     const ctx = { ...makeContext(seed, { ...more, categoryId: extra.categoryId || '', pageTitle: extra.pageTitle || '' }), routes };
+    if (typeof cms?.socialProfiles === 'function') ctx.social = cms.socialProfiles();
     // Empty when the network has never delivered a host, so a post renders as it did before.
     const departed = cms?.partnerLinks?.departedHosts?.() || [];
     if (departed.length) ctx.departedNetworkHosts = departed;

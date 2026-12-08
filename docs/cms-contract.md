@@ -153,3 +153,9 @@ answers with `hub.checkedAt` null.
   `none`; a site without a hub link uses its local or fallback config). Health never calls the hub for it, so it stays
   `''` after a start until the CMS has read its hub config once (any `GET /api/cms/config` or admin request does, and
   so does the scheduler's first heartbeat about 10 seconds after start).
+
+## Social profile links
+
+`GET /api/cms/site-profile` is public and cacheable (`Cache-Control: public, max-age=60`). It needs no sign-in. The body is `{ name, contact, social }`. `name` is the site name from the public config allowlist (`publicConfig` in `server/public-config.js`). `contact` has `email` and `phone` only when the general settings have them. `social` maps a network to its saved https address: `facebook`, `instagram`, `linkedin`, `tiktok`, `youtube` and `x`. A network with no address is left out. Hub fields, tokens and the rest of the settings file are not copied.
+
+A template element `[data-cms-slot="social.link"][data-cms-social="<network>"]` gets that address as `href` and `rel="noopener noreferrer"`. `target` stays as the template wrote it. A network with no address is hidden the same way an empty slot is hidden (`hidden`, and the inner content is cleared). The slot name is already in the contract registry. It is filled now and is not renamed. The settings spec seeds the `social` section once; an owner save stamps the section, and a later spec does not overwrite that save.

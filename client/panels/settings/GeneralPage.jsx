@@ -1,7 +1,7 @@
 /**
- * #/settings/general (Generelt): the site's name and contact details, the languages it offers and
- * the admin's accent colour. One SaveBar; a save carries the revision it was loaded with, so a
- * second person's newer save is never overwritten.
+ * #/settings/general (Generelt): the site's name, contact details and social profiles, the languages
+ * it offers and the admin's accent colour. One SaveBar; a save carries the revision it was loaded
+ * with, so a second person's newer save is never overwritten.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from '../../api.js';
@@ -15,12 +15,14 @@ import { notify } from '../../ui/toast-bus.js';
 import './texts.js';
 
 const LANGUAGES = ['nb', 'en'];
+const SOCIAL = ['facebook', 'instagram', 'linkedin', 'tiktok', 'youtube', 'x'];
 
 /** @param {{ctx: {isOwner: boolean}}} props */
 export function GeneralPage({ ctx }) {
   const { t } = useT();
   const [state, setState] = useState(null);
   const [form, setForm] = useState(null);
+  const [links, setLinks] = useState(null);
   const [errors, setErrors] = useState({});
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -29,21 +31,26 @@ export function GeneralPage({ ctx }) {
     .then((data) => {
       setState(data);
       setForm(data.values);
+      setLinks(data.social);
       setErrors({});
       setFailed(false);
     })
     .catch(() => setFailed(true)), []);
   useEffect(() => { load(); }, [load]);
 
-  const dirty = useDirty(state?.values ?? null, form);
+  const dirty = useDirty(
+    state ? { values: state.values, social: state.social } : null,
+    form && links ? { values: form, social: links } : null,
+  );
   const set = (patch) => setForm((current) => ({ ...current, ...patch }));
 
   const save = async () => {
     setSaving(true);
     try {
-      const saved = await api.put('/admin/settings/general', { rev: state.rev, values: form }, { quiet: true });
+      const saved = await api.put('/admin/settings/general', { rev: state.rev, values: form, social: links, socialRev: state.socialRev }, { quiet: true });
       setState(saved);
       setForm(saved.values);
+      setLinks(saved.social);
       setErrors({});
       notify({ tone: 'success', message: t('genPage.saved') });
     }
@@ -61,19 +68,27 @@ export function GeneralPage({ ctx }) {
   };
 
   if (failed) return <Banner tone="danger">{t('genPage.loadFailed')}</Banner>;
-  if (!form) return <Skeleton lines={5} label={t('app.loading')} />;
+  if (!form || !links) return <Skeleton lines={5} label={t('app.loading')} />;
   const owner = ctx.isOwner === true;
   const error = (field) => (errors[field] ? t(`genPage.error.${errors[field]}`) : undefined);
   const toggleLanguage = (code, on) => set({ languages: on ? [...new Set([...form.languages, code])] : form.languages.filter((l) => l !== code) });
   return (
     <div className="space-y-4" data-page="general">
-      <SaveBar dirty={dirty} saving={saving} onSave={save} onDiscard={() => { setForm(state.values); setErrors({}); }} />
+      <SaveBar dirty={dirty} saving={saving} onSave={save} onDiscard={() => { setForm(state.values); setLinks(state.social); setErrors({}); }} />
       {owner ? null : <p className="text-sm text-muted">{t('genPage.readOnly')}</p>}
       <Card title={t('genPage.site')}>
         <div className="grid gap-4 md:grid-cols-2">
           <Input label={t('genPage.siteName')} value={form.siteName} onChange={(value) => set({ siteName: value })} disabled={!owner} />
           <Input label={t('genPage.contactEmail')} type="email" value={form.contactEmail} onChange={(value) => set({ contactEmail: value })} error={error('contactEmail')} disabled={!owner} />
           <Input label={t('genPage.phone')} type="tel" value={form.phone} onChange={(value) => set({ phone: value })} disabled={!owner} />
+        </div>
+      </Card>
+      <Card title={t('genPage.social')}>
+        <p className="mb-4 text-sm text-muted">{t('genPage.socialHint')}</p>
+        <div className="grid gap-4 md:grid-cols-2">
+          {SOCIAL.map((net) => (
+            <Input key={net} label={t(`genPage.social.${net}`)} type="url" value={links[net] ?? ''} onChange={(value) => setLinks((current) => ({ ...current, [net]: value }))} error={error(net)} disabled={!owner} />
+          ))}
         </div>
       </Card>
       <Card title={t('genPage.languages')}>

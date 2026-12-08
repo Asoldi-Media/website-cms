@@ -42,6 +42,7 @@ export const ROUTE_FEATURES = Object.freeze({
     'GET /config': 'core',
     'GET /features': 'core',
     'GET /features/public': 'core',
+    'GET /site-profile': 'core',
     'PUT /features': 'core',
     'GET /hub-enroll-proof': 'core',
     'GET /capabilities': 'core',

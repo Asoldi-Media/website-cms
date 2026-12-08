@@ -16,7 +16,8 @@ import { evaluateCollection, findCollection, publicCollection } from './collecti
 import { filterOrders, isReadOnlyOrder, rangeFromPreset, unifiedOrders } from './orders.js';
 import { salesReport } from './shop/reports.js';
 import { createDashboard, lowStockCount } from './dashboard.js';
-import { createGeneralSettings } from './settings-store.js';
+import { createGeneralSettings, validateGeneral } from './settings-store.js';
+import { createSocialSettings, siteProfile, validateSocial } from './social-profiles.js';
 import { createShopMode, modeSells } from './shop-mode.js';
 import { legacyFeaturesOf, specFromSeed } from './setup-source.js';
 import { publicLead } from './leads.js';
@@ -1231,16 +1232,52 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     });
     // The general settings page and the dashboard (settings-store.js, dashboard.js).
     const generalSettings = createGeneralSettings({ siteSettings: siteSettingsStore, settingsSpec, clock });
+    const socialSettings = createSocialSettings({ siteSettings: siteSettingsStore, settingsSpec, clock });
+    const generalBody = (general, social = socialSettings.read()) => ({ ...general, social: social.values, socialRev: social.rev });
     router.get('/admin/settings/general', adminAuth, (_req, res) => {
-        res.json(generalSettings.read());
+        res.json(generalBody(generalSettings.read()));
     });
     router.put('/admin/settings/general', allow(), (req, res) => {
         if (!requireOwner(req.actor)) {
             res.status(403).json({ message: 'Forbidden' });
             return;
         }
+        const socialSent = req.body && Object.prototype.hasOwnProperty.call(req.body, 'social');
+        if (socialSent) {
+            const socialChecked = validateSocial(req.body.social);
+            const generalChecked = validateGeneral(req.body?.values);
+            if (!socialChecked.ok || !generalChecked.ok) {
+                res.status(400).json({ message: 'Invalid settings', errors: { ...(generalChecked.errors || {}), ...(socialChecked.errors || {}) } });
+                return;
+            }
+            const currentSocial = socialSettings.read();
+            if (req.body.socialRev !== undefined && String(req.body.socialRev) !== currentSocial.rev) {
+                res.status(409).json({ message: 'The settings changed since you opened the page.', ...generalBody(generalSettings.read(), currentSocial) });
+                return;
+            }
+        }
         const result = generalSettings.write(req.body?.values, req.body?.rev);
-        res.status(result.status).json(result.body);
+        if (result.status !== 200 || !socialSent) {
+            res.status(result.status).json(result.status === 200 ? generalBody(result.body) : result.body);
+            return;
+        }
+        const socialResult = socialSettings.write(req.body.social, req.body.socialRev);
+        if (socialResult.status !== 200) {
+            res.status(socialResult.status).json({ ...socialResult.body, values: result.body.values, rev: result.body.rev });
+            return;
+        }
+        res.status(200).json({ ...result.body, social: socialResult.body.values, socialRev: socialResult.body.rev });
+    });
+    // Public site name, contact and profile links. Cacheable. No sign-in. Nothing private.
+    router.get('/site-profile', async (_req, res) => {
+        const config = await hubConfig.get().catch(() => hubConfig.peek() || {});
+        const general = generalSettings.read().values;
+        res.set('Cache-Control', 'public, max-age=60');
+        res.json(siteProfile({
+            config,
+            contact: { email: general.contactEmail, phone: general.phone },
+            social: socialSettings.published(),
+        }));
     });
     const integrationSettings = createIntegrationSettings({ siteSettings: siteSettingsStore, settingsSpec, dataPath: resolvedDataPath });
     router.get('/admin/settings/integrations', adminAuth, (_req, res) => {
@@ -1437,6 +1474,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             pageviewTotal: () => analyticsEvents.read(clock() - 90 * 86_400_000, clock()).length,
             posts: () => store.getAllPosts(),
             passwordPending: () => Boolean(readInitialAdminFile(resolvedDataPath)),
+            social: () => socialSettings.published(),
             todos: () => {
                 const orders = dashOrders().filter((o) => !o.test && o.number);
                 const posts = store.getAllPosts();
@@ -3003,6 +3041,6 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     scheduler.register({ id: 'seo.linkNetwork', everyMs: PARTNER_LINKS_EVERY_MS }, () => partnerLinks.pull(), { when: () => partnerLinks.scheduled() });
     scheduler.start({ bootDelayMs });
     // For tests and diagnostics; not part of the HTTP API.
-    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, emailAutomations, legal, shop, privacy, customerAccess: privacy.accessLog, shopMode, storefront, store, siteEdits, dataPath: resolvedDataPath, changeRequests, wizards, blogQueue: blogPull, partnerLinks }) });
+    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, emailAutomations, legal, shop, privacy, customerAccess: privacy.accessLog, shopMode, storefront, store, siteEdits, dataPath: resolvedDataPath, changeRequests, wizards, blogQueue: blogPull, partnerLinks, socialProfiles: () => socialSettings.published() }) });
     return router;
 }
