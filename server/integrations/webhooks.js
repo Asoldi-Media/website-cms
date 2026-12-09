@@ -679,9 +679,11 @@ export function webhookMaintenanceDue(dataPath) {
     const now = nowOf(dataPath);
     if ((Number(due.count) || 0) > WEBHOOK_LOG_MAX) return true;
     if (Number.isFinite(due.oldestAt) && now - due.oldestAt > WEBHOOK_LOG_DAYS * DAY_MS) return true;
-    if (!featureOn(dataPath)) return false;
     const open = Array.isArray(due.open) ? due.open : [];
+    // Nothing open: answer without asking the feature check. On a site with no hub link that check
+    // reads the fallback config, which also resets the public analytics switch, on every tick.
     if (!open.length) return false;
+    if (!featureOn(dataPath)) return false;
     const byId = new Map(readStore(dataPath).map((hook) => [hook.id, hook]));
     return open.some((row) => actionableCached(byId, row, now));
 }

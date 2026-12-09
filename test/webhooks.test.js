@@ -851,3 +851,16 @@ test('an unreadable secrets file does not cause the old copy to be removed', () 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('the retry check does not ask the feature check while no delivery is open', () => {
+  const root = tempData();
+  try {
+    let asked = 0;
+    configureWebhooks({ dataPath: root, featureOn: () => { asked += 1; return true; } });
+    const before = asked;
+    for (let i = 0; i < 5; i += 1) assert.equal(webhookMaintenanceDue(root), false);
+    assert.equal(asked, before, 'an idle tick leaves the feature check alone');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
