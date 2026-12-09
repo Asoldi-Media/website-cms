@@ -707,6 +707,87 @@ test('previewSegment is empty when suppressed is missing', () => {
   assert.equal(open.count, 1);
 });
 
+test('unknown filter keys are reported at most ten at a time, cut and cleaned', () => {
+  const raw = {};
+  raw['ha\nsline'] = 1;
+  raw['go\u202A\u202E\u2066\u2069od'] = 1;
+  raw['k'.repeat(100)] = 1;
+  for (let i = 3; i < 30; i += 1)
+    raw[`field${i}`] = 1;
+  const result = normalizeFilters(raw);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'unknown_keys');
+  assert.equal(result.field, 'filters');
+  assert.equal(result.dropped.length, 10);
+  assert.equal(result.droppedMore, true);
+  assert.deepEqual(result.dropped.slice(0, 3), ['hasline', 'good', 'k'.repeat(40)]);
+  assert.equal(result.dropped.every((key) => key.length <= 40), true);
+  const unsafe = /[\p{Cc}\u202A-\u202E\u2066-\u2069]/u;
+  assert.equal(result.dropped.some((key) => unsafe.test(key)), false);
+
+  const few = normalizeFilters({ coast: 'north', tide: 'low', wind: 'calm' });
+  assert.equal(few.ok, false);
+  assert.deepEqual(few.dropped, ['coast', 'tide', 'wind']);
+  assert.equal(Object.hasOwn(few, 'droppedMore'), false);
+});
+
+test('a stored row that is not an object keeps the file untouched on save', async () => {
+  await withDir((dir) => {
+    const store = createSegmentStore({ dataPath: dir, clock: () => NOW });
+    const file = emailSegmentsPath(dir);
+    mkdirSync(path.dirname(file), { recursive: true });
+    const text = JSON.stringify({
+      version: 1,
+      items: [
+        { id: 'seg_ok', name: 'Ok', filters: { orders: { min: 1 } }, createdAt: AT, updatedAt: AT },
+        null,
+        7,
+        ['seg_not_a_row'],
+      ],
+    });
+    writeFileSync(file, text);
+    const listed = store.list();
+    assert.equal(listed.damaged, true);
+    assert.equal(JSON.stringify(listed).includes('seg_not_a_row'), false);
+    assert.deepEqual(store.get('seg_ok'), { ok: false, code: 'not_found' });
+    const before = readFileSync(file);
+    const created = store.create({ name: 'Ny', filters: {} });
+    assert.equal(created.ok, false);
+    assert.equal(created.code, 'unreadable');
+    assert.equal(JSON.stringify(created).includes('seg_not_a_row'), false);
+    assert.deepEqual(readFileSync(file), before);
+
+    // A null or a number used to be filtered out, so the next save rewrote the file without it.
+    const loose = JSON.stringify({
+      version: 1,
+      items: [
+        { id: 'seg_ok', name: 'Ok', filters: {}, createdAt: AT, updatedAt: AT },
+        null,
+        7,
+      ],
+    });
+    writeFileSync(file, loose);
+    assert.equal(store.list().damaged, true);
+    assert.equal(store.create({ name: 'Ny', filters: {} }).code, 'unreadable');
+    assert.equal(readFileSync(file, 'utf8'), loose);
+
+    const clean = JSON.stringify({
+      version: 1,
+      items: [
+        { id: 'seg_ok', name: 'Ok', filters: { orders: { min: 1 } }, createdAt: AT, updatedAt: AT },
+      ],
+    });
+    writeFileSync(file, clean);
+    const saved = store.create({ name: 'Ny', filters: {} });
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    const after = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(after.items.length, 2);
+    assert.equal(after.items[0].id, 'seg_ok');
+    assert.equal(after.items[1].name, 'Ny');
+    assert.equal(store.list().damaged, undefined);
+  });
+});
+
 test('a segment name strips bidi overrides and line separators', async () => {
   await withDir((dir) => {
     const store = createSegmentStore({ dataPath: dir, clock: () => NOW });

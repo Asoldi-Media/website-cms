@@ -9,9 +9,11 @@
  *
  * Every write is a read-modify-write under segments.json.lock. A missing file is an empty list.
  * A file that is there and cannot be read is an empty list on read and an error on write, so a
- * damaged file is never replaced with an empty one. A row whose filters are missing, not an
- * object, or refused by normalizeFilters is unreadable: get returns null and list sets damaged.
- * A write is then refused and the file is left unchanged. Only a stored {} means no extra filter.
+ * damaged file is never replaced with an empty one. A row that is not a plain object is that same
+ * unreadable file, and list reports damaged, so a later save cannot drop the row and hide it.
+ * A row whose filters are missing, not an object, or refused by normalizeFilters is unreadable:
+ * get returns null and list sets damaged. A write is then refused and the file is left unchanged.
+ * Only a stored {} means no extra filter.
  */
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
@@ -34,6 +36,8 @@ const DAY_MAX = 3650;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PREVIEW_CAP = 5;
 const LOCK_WAIT_MS = 200;
+const DROPPED_MAX = 10;
+const DROPPED_LEN = 40;
 const FILTER_KEYS = new Set(['orders', 'lastOrder', 'tags', 'listIds']);
 /** Lower-cased tag text that is never a match, so a prototype name cannot hit a contact. */
 const NEVER_TAG = new Set(['__proto__', 'constructor', 'tostring']);
@@ -44,6 +48,11 @@ function clean(value, max = 80) {
 
 function cleanName(value) {
     return String(value ?? '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, '').trim();
+}
+
+/** A key named in an error: no controls or bidi overrides, and short enough to print. */
+function droppedKey(key) {
+    return key.replace(/[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu, '').slice(0, DROPPED_LEN);
 }
 
 function plain(value) {
@@ -161,9 +170,10 @@ function readListIds(value) {
 
 /**
  * Unknown keys are dropped when a known key remains. A body whose keys are all unknown is refused
- * ({ ok:false, code:'unknown_keys', field:'filters', dropped }) so it cannot be stored as {}.
- * A value that is present and not valid refuses the whole body
- * ({ ok:false, code:'bad_value', field }); it is never clamped or omitted. {} is kept: no extra filter.
+ * ({ ok:false, code:'unknown_keys', field:'filters', dropped, droppedMore? }) so it cannot be stored
+ * as {}. dropped is the first 10 keys, each printable and at most 40 characters. droppedMore is
+ * true only when some keys were left out. A value that is present and not valid refuses the whole
+ * body ({ ok:false, code:'bad_value', field }); it is never clamped or omitted. {} is kept: no extra filter.
  */
 export function normalizeFilters(raw) {
     if (!plain(raw))
@@ -196,9 +206,14 @@ export function normalizeFilters(raw) {
             return listIds;
         filters.listIds = listIds.value;
     }
-    const dropped = Object.keys(raw).filter((key) => !FILTER_KEYS.has(key));
-    if (dropped.length && !Object.keys(raw).some((key) => FILTER_KEYS.has(key)))
-        return { ok: false, code: 'unknown_keys', field: 'filters', dropped };
+    const unknown = Object.keys(raw).filter((key) => !FILTER_KEYS.has(key));
+    if (unknown.length && !Object.keys(raw).some((key) => FILTER_KEYS.has(key))) {
+        const dropped = unknown.slice(0, DROPPED_MAX).map(droppedKey);
+        const refused = { ok: false, code: 'unknown_keys', field: 'filters', dropped };
+        if (unknown.length > DROPPED_MAX)
+            refused.droppedMore = true;
+        return refused;
+    }
     return { ok: true, filters };
 }
 
@@ -401,8 +416,10 @@ export function createSegmentStore({ dataPath, clock = () => Date.now() } = {}) 
         try {
             return readOrThrow();
         }
-        catch {
-            return { version: 1, items: [] };
+        catch (error) {
+            return error?.damaged === true
+                ? { version: 1, items: [], damaged: true }
+                : { version: 1, items: [] };
         }
     }
 
@@ -418,7 +435,10 @@ export function createSegmentStore({ dataPath, clock = () => Date.now() } = {}) 
         }
         if (!plain(raw) || !Array.isArray(raw.items))
             throw Object.assign(new Error('The segment file could not be read.'), { code: 'segments_unreadable' });
-        return { version: 1, items: raw.items.filter((row) => row && typeof row === 'object') };
+        // Dropping the row here would let the next save rewrite the file without it.
+        if (raw.items.some((row) => !plain(row)))
+            throw Object.assign(new Error('The segment file could not be read.'), { code: 'segments_unreadable', damaged: true });
+        return { version: 1, items: raw.items };
     }
 
     function write(data) {
@@ -538,9 +558,10 @@ export function createSegmentStore({ dataPath, clock = () => Date.now() } = {}) 
     }
 
     function list() {
+        const data = read();
         const items = [];
-        let damaged = false;
-        for (const row of read().items) {
+        let damaged = data.damaged === true;
+        for (const row of data.items) {
             const segment = toStored(row);
             if (!segment) {
                 damaged = true;
