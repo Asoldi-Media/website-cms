@@ -22,6 +22,7 @@ const load = Object.freeze({
   orders: () => import('../panels/orders/screens.jsx'),
   products: () => import('../panels/products/screens.jsx'),
   shop: () => import('../panels/shop/screens.jsx'),
+  bookings: () => import('../panels/bookings/screens.jsx'),
   customers: () => import('../panels/customers/screens.jsx'),
   blog: () => import('../panels/blog/screens.jsx'),
   marketing: () => import('../panels/marketing/screens.jsx'),
@@ -72,7 +73,9 @@ export const ROUTES = Object.freeze([
   route('/customers', { id: 'customers', group: 'customers', label: 'nav.customers', feature: 'shop', tab: 'customers', nav: true, load: load.customers, screen: 'CustomersScreen' }),
   route('/customers/:id', { id: 'customers.item', group: 'customers', label: 'nav.customers', feature: 'shop', tab: 'customers', load: load.customers, screen: 'CustomersScreen' }),
 
-  route('/bookings', { id: 'bookings', group: 'bookings', label: 'nav.bookings', feature: 'shop.bookings', tab: 'bookings', nav: true, load: load.shop, screen: 'BookingsScreen' }),
+  // The older list (create, reschedule, paid, finished statuses) stays beside the calendar.
+  route('/bookings/legacy', { id: 'bookings-legacy', group: 'bookings', label: 'nav.bookings', feature: 'shop.bookings', tab: 'bookings', load: load.shop, screen: 'BookingsScreen' }),
+  route('/bookings', { id: 'bookings', group: 'bookings', label: 'nav.bookings', feature: 'shop.bookings', tab: 'bookings', nav: true, load: load.bookings, screen: 'BookingsScreen' }),
 
   route('/blog', { id: 'blog', group: 'content', label: 'nav.blog', feature: 'blog', tab: 'blog', nav: true, load: load.blog, screen: 'BlogScreen' }),
   route('/blog/:id', { id: 'blog.item', group: 'content', label: 'nav.blog', feature: 'blog', tab: 'blog', load: load.blog, screen: 'BlogScreen' }),
