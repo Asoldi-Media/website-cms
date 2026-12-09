@@ -1,7 +1,7 @@
 # API for other systems
 
 A site owner can issue keys so a cash register or a stock system can read the catalogue, change stock,
-and read paid orders and customers. The feature is `integrations.apiKeys`. While it is not effective,
+and read orders and customers. The feature is `integrations.apiKeys`. While it is not effective,
 every route below answers the same way as any other feature that is off: a call that sends
 `Authorization: Bearer …` gets `403` `{ "code": "feature_off", "key": "integrations.apiKeys" }`, and a
 call without that header gets `404` `{ "code": "feature_off" }`.
@@ -16,7 +16,9 @@ Send the key in the header:
 Authorization: Bearer cmsk_<id>_<secret>
 ```
 
-The key is shown once, when the owner creates it. It is never accepted in the query string. A query
+The scheme is case-insensitive (`Bearer` and `bearer` are the same). The key is shown once, when the
+owner creates it, and the file that stores its hash lives in the site's secrets folder. It is never
+accepted in the query string. A query
 parameter named `key`, `api_key`, `access_token` or `token`, or any query value that contains `cmsk_`,
 is refused with `401` even when the header is valid. These routes do not use cookies.
 
@@ -44,11 +46,14 @@ Failures are JSON: `{ "error": { "code", "message" } }`. The body never contains
 | 401 | `unauthorized` | The key is missing, malformed, revoked, or was sent in the query string |
 | 403 | `forbidden` | The key does not have the scope |
 | 404 | `not_found` | The product or the admin key id does not exist |
-| 429 | `rate_limited` | The key has made more than 120 requests in the last minute |
+| 429 | `rate_limited` | The key has made more than 120 requests in the last minute, or this address has failed authentication more than 30 times in the last minute |
 
 `429` also sends `Retry-After` (seconds until the oldest request in that minute falls out of the window).
-The limit is per key, on a rolling minute. The 121st request in that minute is refused. Once the window
-has passed, the next request is counted again.
+The limit of 120 is per key, on a rolling minute, and it is counted in each process: two processes
+serving the site each allow 120 requests in that minute. The 121st request in that minute is refused,
+and it does not update the key's last-used time. Once the window has passed, the next request is
+counted again. A wrong key is limited separately: 30 failures a minute from one address, then `429`.
+That count is also per process and is dropped when the minute has passed.
 
 ## Pages
 
@@ -79,19 +84,22 @@ or `{ "variantId": "…", "delta": -1 }`. Send one of `qty` and `delta`, not bot
 omitted when the product has a single variant.
 
 `qty` and `delta` must be whole numbers. The resulting count must be zero or higher. A result below
-zero is refused and the stored count is left as it was. The change uses the same stock path as an
-admin edit, so a change emits `stock.changed`, and `stock.low` when the count crosses the product's
-low-stock line (or the shop default).
+zero is refused and the stored count is left as it was. Sending the count the product already has
+changes nothing. The owner's sold-out mark is left as it is. A count that does change uses the same
+stock path as an admin edit, so it emits `stock.changed` once, and `stock.low` when the count crosses
+the product's low-stock line (or the shop default).
 
 The response is `{ "productId", "variantId", "stock" }` with the new count.
 
 ## Orders
 
-`GET /api/cms/v1/orders` needs `orders:read`. Only orders whose payment status is `paid` are returned,
-with the same pages as products. An item has `id`, `number`, `status`, `paymentStatus`, `currency`,
+`GET /api/cms/v1/orders` needs `orders:read`. Orders whose payment status is `paid`,
+`partially_refunded` or `refunded` are returned, with the same pages as products. A test order
+(`order.test`) is left out. An item has `id`, `number`, `status`, `paymentStatus`, `currency`,
 `totalMinor`, `customerEmail`, `customerName`, `purchasedAt`, `createdAt`, `updatedAt` and `lines`
-(`productId`, `variantId`, `name`, `sku`, `quantity`, `lineTotalMinor`). Card data, payment references
-and provider customer ids are not included.
+(`productId`, `variantId`, `name`, `sku`, `quantity`, `lineTotalMinor`). `paymentStatus` is the
+order's own status, so a refund is visible. Card data, payment references and provider customer ids
+are not included. Each call appends one access-log row, the same shape as a customers call.
 
 ## Customers
 
@@ -99,14 +107,15 @@ and provider customer ids are not included.
 `consent` and `updatedAt`. `consent` is the contact's status from the e-mail state
 (`eligible`, `pending_doi`, `unverified`, `suppressed` or `none`). No other customer fields are returned.
 
-Each call appends exactly one row to `cms/private/api-access-log.jsonl`:
+Each call appends exactly one row to `cms/private/secrets/api-access-log.jsonl` (orders do the same):
 
 ```json
-{ "keyId": "<id>", "at": "<ISO time>", "count": 2, "ipHash": "<sha256 of the client address plus the site salt>" }
+{ "keyId": "<id>", "at": "<ISO time>", "count": 2, "ipHash": "<salted HMAC of the client address, h: and 32 hex characters>" }
 ```
 
-`count` is how many customer rows this response contains. The client address is not stored. Rows are
-kept 400 days and removed when the scheduler runs. The same file is in the personal-data registry
+`count` is how many rows this response contains. The client address is not stored. `ipHash` is the
+same salted HMAC the other logs use. Rows are kept 400 days and at most 50,000, and removed when the
+scheduler runs. The same file is in the personal-data registry
 ([personal-data.md](personal-data.md)); an export for an address is empty, because the log has no address.
 
 The owner reads the newest rows with `GET /api/cms/admin/api-keys/access-log`.

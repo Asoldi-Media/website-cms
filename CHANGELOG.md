@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- API keys (`integrations.apiKeys`): the owner can issue a key for a cash register or a stock system. The key reads products, stock, orders and customers under `/api/cms/v1`. See [docs/api-v1.md](docs/api-v1.md).
+
 ## 2.4.0 (2026-12-06)
 
 - Release 2.4.0. The feature keys are already in the registry since 2.3.0; this release gives them their code. On a site that already has data, `changeRequests`, `site.consent`, `site.legalPages`, `email.automations.backInStock` and `seo.productFeed` are pinned off. A new site gets the registry default unless the Maker seed's `setup.featureSpec.defaults` says otherwise. `forms.wizard` and `integrations.metaCapi` default off. `reviews`, `reviews.onsite`, `reviews.google`, `site.media` and `integrations.scripts` default on and do nothing without their own data. `email.campaigns` stays true (2.3.1 reads it). The key tables are in [docs/release-trains.md](docs/release-trains.md). `node scripts/release-train.mjs check 2.4.0` lists the keys and fails when one is missing from the registry.

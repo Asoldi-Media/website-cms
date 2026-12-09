@@ -89,7 +89,7 @@ export function createStock({ db, store, events = NO_EVENTS }) {
     if (next.length !== holds.length) db.save('holds', next);
   }
 
-  function adjust(productId, variantId, delta, lowStockDefault = db.getSettings().checkout.lowStockAt) {
+  function adjust(productId, variantId, delta, lowStockDefault = db.getSettings().checkout.lowStockAt, { keepSoldOut = false } = {}) {
     const product = store.getProductById(productId);
     if (!product) return null;
     if (variantId && variantId !== 'default' && product.variants?.length) {
@@ -100,9 +100,12 @@ export function createStock({ db, store, events = NO_EVENTS }) {
     }
     if (typeof product.stockQty !== 'number') return { product, qty: '' };
     const qty = Math.max(0, product.stockQty + delta);
-    const updated = store.updateProduct(product.id, { stockQty: qty, soldOut: false }).product;
+    // A payment or a refund clears the owner's sold-out mark. An API stock sync does not.
+    const patch = keepSoldOut ? { stockQty: qty } : { stockQty: qty, soldOut: false };
+    const updated = store.updateProduct(product.id, patch).product;
     emitStockChanges(events, product, updated, lowStockDefault);
-    return { product: updated, qty };
+    const stored = updated?.stockQty;
+    return { product: updated, qty: typeof stored === 'number' ? stored : qty };
   }
 
   /** Payment confirmed: decrement tracked stock and drop the hold. Returns items that hit the low-stock line. */

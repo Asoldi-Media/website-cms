@@ -6,7 +6,13 @@ import { parseMajor } from './money.js';
 import { descriptionText } from '../description.js';
 
 export const PRODUCT_KINDS = ['physical', 'digital', 'service', 'booking', 'subscription', 'giftcard'];
+/** Shop file routes never list or send these names. The real files live in the secrets folder. */
+const RESERVED_SHOP_FILES = new Set(['api-keys.json', 'api-access-log.jsonl']);
 const DAY = 24 * 60 * 60 * 1000;
+
+export function isReservedShopFileName(name) {
+  return RESERVED_SHOP_FILES.has(String(name ?? ''));
+}
 
 function clean(value, max = 200) {
   return String(value ?? '').trim().slice(0, max);

@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { api, createProduct, withShop } from './_shop-harness.js';
+import { createPiiHasher } from '../server/privacy/ip-hash.js';
+import { cmsSecretsDir } from '../server/secret.js';
 
 const SAME = '2026-06-01T12:00:00.000Z';
 
@@ -113,10 +115,11 @@ test('a stock change goes through the shop stock path, so stock.changed and stoc
   });
 });
 
-test('order pages return paid orders only, in a stable order, and leave card data out', async () => {
+test('order pages return paid and refunded orders, skip test orders, and write one access row per call', async () => {
   await withShop(async ({ base, root, admin }) => {
     await enableKeys(base, admin);
     const token = await makeKey(base, admin, ['orders:read']);
+    const id = token.split('_')[1];
     writeFileSync(path.join(root, 'cms', 'orders.json'), JSON.stringify([
       {
         id: 'ord_b', number: '1002', paymentStatus: 'paid', status: 'new', totalMinor: 2000, currency: 'NOK',
@@ -137,19 +140,38 @@ test('order pages return paid orders only, in a stable order, and leave card dat
       {
         id: 'ord_part', paymentStatus: 'partially_refunded', paymentRef: 'partialsecretcard', updatedAt: SAME, createdAt: SAME,
       },
+      {
+        id: 'ord_back', paymentStatus: 'refunded', paymentRef: 'refundsecretcard', updatedAt: SAME, createdAt: SAME,
+      },
+      {
+        id: 'ord_test', test: true, paymentStatus: 'paid', paymentRef: 'testsecretcard', updatedAt: SAME, createdAt: SAME,
+      },
     ]));
+    const logPath = path.join(cmsSecretsDir(root), 'api-access-log.jsonl');
+    const all = await api(base, bearer(token), 'GET', '/v1/orders?limit=10');
+    assert.equal(all.status, 200, JSON.stringify(all.data));
+    assert.deepEqual(all.data.items.map((item) => item.id), ['ord_a', 'ord_b', 'ord_back', 'ord_part']);
+    assert.equal(all.data.items.find((item) => item.id === 'ord_part').paymentStatus, 'partially_refunded');
+    assert.equal(all.data.items.find((item) => item.id === 'ord_back').paymentStatus, 'refunded');
+    assert.equal(all.data.items.find((item) => item.id === 'ord_b').customerEmail, 'bee@example.invalid');
     const query = `/v1/orders?updated_since=${encodeURIComponent(SAME)}&limit=1`;
     const first = await api(base, bearer(token), 'GET', query);
     assert.equal(first.status, 200, JSON.stringify(first.data));
     assert.deepEqual(first.data.items.map((item) => item.id), ['ord_a']);
     const second = await api(base, bearer(token), 'GET', `${query}&cursor=${encodeURIComponent(first.data.nextCursor)}`);
     assert.deepEqual(second.data.items.map((item) => item.id), ['ord_b']);
-    assert.equal(second.data.nextCursor, null);
-    const body = JSON.stringify([first.data, second.data]);
-    for (const hidden of ['4242424242424242', 'cus_secretcard', 'cs_secretcheckout', '9088', 'pi_othersecret', 'pendingsecretcard', 'partialsecretcard', 'ord_wait', 'ord_part', 'stripeCustomerId']) {
+    assert.ok(second.data.nextCursor);
+    const body = JSON.stringify([all.data, first.data, second.data]);
+    for (const hidden of ['4242424242424242', 'cus_secretcard', 'cs_secretcheckout', '9088', 'pi_othersecret', 'pendingsecretcard', 'partialsecretcard', 'refundsecretcard', 'testsecretcard', 'ord_wait', 'ord_test', 'stripeCustomerId']) {
       assert.equal(body.includes(hidden), false, hidden);
     }
-    assert.equal(second.data.items[0].customerEmail, 'bee@example.invalid');
+    const lines = readFileSync(logPath, 'utf8').trim().split('\n');
+    assert.equal(lines.length, 3, 'one access row per orders call');
+    const rows = lines.map((line) => JSON.parse(line));
+    assert.deepEqual(rows.map((row) => row.keyId), [id, id, id]);
+    assert.deepEqual(rows.map((row) => row.count), [4, 1, 1]);
+    assert.equal(readFileSync(logPath, 'utf8').includes('127.0.0.1'), false);
+    assert.equal(readFileSync(logPath, 'utf8').includes('bee@example.invalid'), false);
   });
 });
 
@@ -170,7 +192,7 @@ test('each customers call appends one access row with the key id and the page co
         updatedAt: SAME, createdAt: SAME,
       },
     ]));
-    const logPath = path.join(root, 'cms', 'private', 'api-access-log.jsonl');
+    const logPath = path.join(cmsSecretsDir(root), 'api-access-log.jsonl');
     const first = await api(base, bearer(token), 'GET', '/v1/customers');
     assert.equal(first.status, 200, JSON.stringify(first.data));
     const byId = Object.fromEntries(first.data.items.map((row) => [row.id, row]));
@@ -184,7 +206,8 @@ test('each customers call appends one access row with the key id and the page co
     const row = JSON.parse(lines[0]);
     assert.equal(row.keyId, id);
     assert.equal(row.count, first.data.items.length);
-    assert.match(row.ipHash, /^[a-f0-9]{64}$/);
+    assert.equal(row.ipHash, createPiiHasher({ dataPath: root }).ipHash('127.0.0.1'));
+    assert.match(row.ipHash, /^h:[a-f0-9]{32}$/);
     assert.equal(readFileSync(logPath, 'utf8').includes('127.0.0.1'), false);
     assert.equal(readFileSync(logPath, 'utf8').includes('@'), false);
     assert.equal(readFileSync(logPath, 'utf8').includes('ada@example.invalid'), false);
@@ -204,7 +227,71 @@ test('each customers call appends one access row with the key id and the page co
     assert.equal(adminLog.data.rows[0].count, 1);
     assert.equal(adminLog.data.rows[0].keyId, id);
     const store = cms.privacy.list().find((item) => item.id === 'api-access-log');
+    assert.equal(store.path, 'cms/private/secrets/api-access-log.jsonl');
     assert.equal(store.retention.days, 400);
     assert.equal(store.retention.action, 'delete');
+  });
+});
+
+test('pages follow code-point order, so a cursor does not skip a row whose id differs only by case', async () => {
+  await withShop(async ({ base, root, admin }) => {
+    await enableKeys(base, admin);
+    const token = await makeKey(base, admin, ['products:read']);
+    writeFileSync(path.join(root, 'cms', 'products.json'), JSON.stringify([
+      product('p-a', 'Lower', SAME, 1),
+      product('p-A', 'Upper', SAME, 2),
+    ]));
+    const query = `/v1/products?updated_since=${encodeURIComponent(SAME)}&limit=1`;
+    const first = await api(base, bearer(token), 'GET', query);
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    assert.deepEqual(first.data.items.map((item) => item.id), ['p-A']);
+    const second = await api(base, bearer(token), 'GET', `${query}&cursor=${encodeURIComponent(first.data.nextCursor)}`);
+    assert.equal(second.status, 200, JSON.stringify(second.data));
+    assert.deepEqual(second.data.items.map((item) => item.id), ['p-a']);
+    assert.equal(second.data.nextCursor, null);
+  });
+});
+
+function storedProduct(root, id) {
+  return JSON.parse(readFileSync(path.join(root, 'cms', 'products.json'), 'utf8')).find((row) => row.id === id);
+}
+
+test('a sold-out product stays sold out, a same count does not write, and a real change emits stock.changed once', async () => {
+  await withShop(async ({ base, root, admin, cms }) => {
+    await enableKeys(base, admin);
+    const sold = await createProduct(base, admin, { name: 'Mug', price: 100, stockQty: 8, lowStockAt: 3 });
+    const marked = await api(base, admin, 'PUT', `/products/${sold.id}`, { soldOut: true });
+    assert.equal(marked.status, 200, JSON.stringify(marked.data));
+    assert.equal(marked.data.soldOut, true);
+    assert.equal(marked.data.stockQty, 0);
+    const token = await makeKey(base, admin, ['products:stock', 'products:read']);
+    const seen = [];
+    cms.events.subscribe('api-v1-soldout', { handle: (evt) => seen.push(evt) });
+    const before = storedProduct(root, sold.id).updatedAt;
+    const same = await api(base, bearer(token), 'PATCH', `/v1/products/${sold.id}/stock`, { qty: 0 });
+    assert.equal(same.status, 200, JSON.stringify(same.data));
+    assert.equal(same.data.stock, 0);
+    assert.equal(storedProduct(root, sold.id).soldOut, true);
+    assert.equal(storedProduct(root, sold.id).updatedAt, before);
+    assert.deepEqual(seen, []);
+    const changed = await api(base, bearer(token), 'PATCH', `/v1/products/${sold.id}/stock`, { qty: 4 });
+    assert.equal(changed.status, 200, JSON.stringify(changed.data));
+    const afterSold = await api(base, admin, 'GET', `/products/${sold.id}`);
+    assert.equal(afterSold.data.soldOut, true);
+    assert.deepEqual(seen.filter((evt) => evt.type === 'stock.changed'), []);
+
+    const live = await createProduct(base, admin, { name: 'Bowl', price: 100, stockQty: 9, lowStockAt: 3 });
+    seen.length = 0;
+    const untouched = await api(base, bearer(token), 'PATCH', `/v1/products/${live.id}/stock`, { qty: 9 });
+    assert.equal(untouched.status, 200, JSON.stringify(untouched.data));
+    assert.equal(untouched.data.stock, 9);
+    assert.deepEqual(seen, []);
+    const moved = await api(base, bearer(token), 'PATCH', `/v1/products/${live.id}/stock`, { qty: 2 });
+    assert.equal(moved.status, 200, JSON.stringify(moved.data));
+    assert.equal(moved.data.stock, 2);
+    assert.equal(seen.filter((evt) => evt.type === 'stock.changed').length, 1);
+    assert.equal(seen.filter((evt) => evt.type === 'stock.low').length, 1);
+    const again = await api(base, admin, 'GET', `/products/${sold.id}`);
+    assert.equal(again.data.soldOut, true);
   });
 });

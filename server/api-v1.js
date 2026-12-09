@@ -13,24 +13,36 @@ import { createApiKeys } from './integrations/api-keys.js';
 
 const FEATURE_KEY = 'integrations.apiKeys';
 const QUERY_NAMES = new Set(['key', 'api_key', 'apikey', 'access_token', 'token']);
+const ORDER_PAYMENTS = new Set(['paid', 'partially_refunded', 'refunded']);
+const AUTH_FAIL_LIMIT = 30;
+const AUTH_FAIL_WINDOW_MS = 60_000;
+const AUTH_FAIL_MAX_KEYS = 1024;
 
 function fail(res, status, code, message) {
     res.status(status).json({ error: { code, message } });
 }
 
+function authHeader(req) {
+    return String(req.get?.('authorization') || '').trim();
+}
+
+/** RFC 7235: the scheme is case-insensitive. The credential is the rest of the header. */
+function bearer(req) {
+    const match = /^Bearer\s+(\S.*)$/i.exec(authHeader(req));
+    return match ? match[1].trim() : '';
+}
+
+function hasBearer(req) {
+    return /^Bearer\s+\S/i.test(authHeader(req));
+}
+
 /** Same answer the feature guard gives a Bearer call, or a public call, when a feature is off. */
 function featureOff(req, res) {
-    const auth = String(req.get?.('authorization') || '');
-    if (auth.startsWith('Bearer ')) {
+    if (hasBearer(req)) {
         res.status(403).json({ code: 'feature_off', key: FEATURE_KEY, message: 'Denne funksjonen er ikke aktivert.' });
         return;
     }
     res.status(404).json({ code: 'feature_off', message: 'Not available' });
-}
-
-function bearer(req) {
-    const auth = String(req.get?.('authorization') || '');
-    return auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
 }
 
 /** A key in the query string is refused, even when the Authorization header is also set. */
@@ -45,9 +57,17 @@ function queryCarriesKey(req) {
     return false;
 }
 
+function cmp(a, b) {
+    if (a < b)
+        return -1;
+    if (a > b)
+        return 1;
+    return 0;
+}
+
 function byUpdatedThenId(a, b) {
-    const time = String(a.updatedAt || '').localeCompare(String(b.updatedAt || ''));
-    return time || String(a.id || '').localeCompare(String(b.id || ''));
+    const time = cmp(String(a.updatedAt || ''), String(b.updatedAt || ''));
+    return time || cmp(String(a.id || ''), String(b.id || ''));
 }
 
 function encodeCursor(row) {
@@ -67,10 +87,73 @@ function decodeCursor(value) {
 }
 
 function afterCursor(row, cursor) {
-    const time = String(row.updatedAt || '').localeCompare(cursor.u);
-    if (time)
-        return time > 0;
-    return String(row.id || '').localeCompare(cursor.i) > 0;
+    const time = String(row.updatedAt || '');
+    if (time !== cursor.u)
+        return time > cursor.u;
+    return String(row.id || '') > cursor.i;
+}
+
+/**
+ * Failed authentications for one process. `limit` failures in `windowMs` from one address, then
+ * blocked until the window passes. The map drops expired entries and never grows past `maxKeys`.
+ */
+export function createAuthFailureLimiter({ clock = () => Date.now(), limit = AUTH_FAIL_LIMIT, windowMs = AUTH_FAIL_WINDOW_MS, maxKeys = AUTH_FAIL_MAX_KEYS } = {}) {
+    const hits = new Map();
+
+    function keyOf(ip) {
+        const text = String(ip ?? '').trim().slice(0, 80);
+        return text || 'unknown';
+    }
+
+    function prune(now) {
+        for (const [key, times] of hits) {
+            const kept = times.filter((at) => now - at < windowMs);
+            if (kept.length)
+                hits.set(key, kept);
+            else
+                hits.delete(key);
+        }
+    }
+
+    function retryAfter(times, now) {
+        return Math.max(1, Math.ceil((times[0] + windowMs - now) / 1000));
+    }
+
+    function blocked(ip) {
+        const now = clock();
+        prune(now);
+        const times = hits.get(keyOf(ip)) || [];
+        if (times.length >= limit)
+            return { limited: true, retryAfter: retryAfter(times, now) };
+        return { limited: false };
+    }
+
+    function note(ip) {
+        const now = clock();
+        prune(now);
+        const key = keyOf(ip);
+        const times = hits.get(key) || [];
+        if (times.length >= limit)
+            return { limited: true, retryAfter: retryAfter(times, now) };
+        if (!hits.has(key) && hits.size >= maxKeys) {
+            let oldestKey = null;
+            let oldestAt = Infinity;
+            for (const [name, list] of hits) {
+                const first = list[0] ?? Infinity;
+                if (first < oldestAt) {
+                    oldestAt = first;
+                    oldestKey = name;
+                }
+            }
+            if (oldestKey)
+                hits.delete(oldestKey);
+        }
+        times.push(now);
+        hits.set(key, times);
+        return { limited: false };
+    }
+
+    return { blocked, note, get size() { return hits.size; } };
 }
 
 function pageRows(rows, { since, limit, cursor }) {
@@ -177,6 +260,7 @@ function integer(value) {
  */
 export function mountApiV1(router, { dataPath, clock = () => Date.now(), store, shop, ownerAuth, featureOn = () => false, privacy = null, scheduler = null } = {}) {
     const keys = createApiKeys({ dataPath, clock });
+    const authFailures = createAuthFailureLimiter({ clock });
     if (privacy)
         privacy.register(keys.personalStore());
     if (scheduler)
@@ -198,10 +282,22 @@ export function mountApiV1(router, { dataPath, clock = () => Date.now(), store, 
         return false;
     }
 
+    function tooMany(res, retryAfter, message) {
+        res.set('Retry-After', String(retryAfter));
+        fail(res, 429, 'rate_limited', message);
+    }
+
     async function gateKey(req, res, scope) {
         if (!gateFeature(req, res))
             return null;
+        const ip = clientIp(req);
+        const prior = authFailures.blocked(ip);
+        if (prior.limited) {
+            tooMany(res, prior.retryAfter, 'Too many attempts.');
+            return null;
+        }
         if (queryCarriesKey(req)) {
+            authFailures.note(ip);
             fail(res, 401, 'unauthorized', 'Send the key in the Authorization header.');
             return null;
         }
@@ -210,17 +306,17 @@ export function mountApiV1(router, { dataPath, clock = () => Date.now(), store, 
             row = await keys.authenticate(bearer(req));
         }
         catch {
+            authFailures.note(ip);
             fail(res, 401, 'unauthorized', 'The key was refused.');
+            return null;
+        }
+        if (row?.limited) {
+            tooMany(res, row.retryAfter, 'Too many requests for this key.');
             return null;
         }
         if (!row) {
+            authFailures.note(ip);
             fail(res, 401, 'unauthorized', 'The key was refused.');
-            return null;
-        }
-        const limit = keys.hit(row.id);
-        if (limit.limited) {
-            res.set('Retry-After', String(limit.retryAfter));
-            fail(res, 429, 'rate_limited', 'Too many requests for this key.');
             return null;
         }
         if (scope && !row.scopes.includes(scope)) {
@@ -304,7 +400,11 @@ export function mountApiV1(router, { dataPath, clock = () => Date.now(), store, 
                 fail(res, 400, 'bad_request', 'Stock cannot go below zero.');
                 return;
             }
-            const result = shop.stock.adjust(product.id, variant.id, next - current);
+            if (next === current) {
+                res.json({ productId: product.id, variantId: variant.id, stock: current });
+                return;
+            }
+            const result = shop.stock.adjust(product.id, variant.id, next - current, undefined, { keepSoldOut: true });
             if (!result || typeof result.qty !== 'number') {
                 fail(res, 400, 'bad_request', 'Stock was not changed.');
                 return;
@@ -325,8 +425,10 @@ export function mountApiV1(router, { dataPath, clock = () => Date.now(), store, 
             const page = readPage(req, res);
             if (!page)
                 return;
-            const rows = store.getAllOrders().filter((order) => order.paymentStatus === 'paid').map(publicOrder);
-            res.json(pageRows(rows, page));
+            const rows = store.getAllOrders().filter((order) => order && order.test !== true && ORDER_PAYMENTS.has(order.paymentStatus)).map(publicOrder);
+            const body = pageRows(rows, page);
+            keys.recordAccess({ keyId: row.id, count: body.items.length, ip: clientIp(req) });
+            res.json(body);
         }
         catch {
             if (!res.headersSent)
@@ -363,9 +465,15 @@ export function mountApiV1(router, { dataPath, clock = () => Date.now(), store, 
     }
 
     router.get('/admin/api-keys', ownerAuth, (req, res) => {
-        if (!ownerGate(req, res))
-            return;
-        res.json({ keys: keys.list() });
+        try {
+            if (!ownerGate(req, res))
+                return;
+            res.json({ keys: keys.list() });
+        }
+        catch {
+            if (!res.headersSent)
+                fail(res, 500, 'error', 'The keys could not be read.');
+        }
     });
 
     router.post('/admin/api-keys', ownerAuth, async (req, res) => {
