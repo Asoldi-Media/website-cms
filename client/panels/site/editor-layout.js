@@ -92,28 +92,18 @@ export function deviceLabelKey(device) {
 }
 
 /**
- * Inspector chrome. The drawer is a non-modal right panel: no scrim and no focus trap,
- * so the header (the blocks control) and the preview keep receiving clicks.
- * The sheet stays a bottom dialog. It has no scrim, so the header stays clickable.
+ * Inspector chrome. The drawer and the sheet are non-modal panels: no scrim, no focus
+ * trap and no aria-modal, so the header (the blocks control) and the preview keep
+ * receiving clicks and keyboard focus.
  * @param {string} presentation
  */
 export function inspectorChrome(presentation) {
-  if (presentation === 'drawer') {
+  if (presentation === 'drawer' || presentation === 'sheet') {
     return {
       role: 'dialog',
       modal: false,
       scrim: false,
       trapFocus: false,
-      blocksReachable: true,
-      previewClickable: true,
-    };
-  }
-  if (presentation === 'sheet') {
-    return {
-      role: 'dialog',
-      modal: true,
-      scrim: false,
-      trapFocus: true,
       blocksReachable: true,
       previewClickable: true,
     };
@@ -129,8 +119,9 @@ export function inspectorChrome(presentation) {
 }
 
 /**
- * Side always shows the column. Drawer and sheet render only with a selection,
- * and stay hidden after the drawer is dismissed until the preview is clicked again.
+ * Drawer and sheet render only with a selection, and stay hidden after they are
+ * dismissed until the preview is clicked again or the reopen control is used.
+ * Side always shows the column.
  * @param {{ presentation?: string, selected?: object | null, panelHidden?: boolean }} state
  */
 export function inspectorShown({ presentation, selected, panelHidden }) {
@@ -140,12 +131,22 @@ export function inspectorShown({ presentation, selected, panelHidden }) {
 }
 
 /**
- * Closing the drawer only hides the panel. The selected section stays so a block
- * can still be inserted. Side and sheet clear the selection.
+ * True when the panel was dismissed but its selection is still held, so a button
+ * in the header can bring it back without a click in the preview.
+ * @param {{ presentation?: string, selected?: object | null, panelHidden?: boolean }} state
+ */
+export function inspectorCanReopen({ presentation, selected, panelHidden }) {
+  if (presentation !== 'drawer' && presentation !== 'sheet') return false;
+  return Boolean(selected) && Boolean(panelHidden);
+}
+
+/**
+ * Closing the drawer or the sheet only hides the panel. The selected element and
+ * section stay so a block can still be inserted. Side clears the selection.
  * @param {{ presentation?: string, selected?: object | null, selectedSection?: string }} state
  */
 export function applyInspectorClose({ presentation, selected, selectedSection }) {
-  if (presentation === 'drawer') {
+  if (presentation === 'drawer' || presentation === 'sheet') {
     return {
       selected: selected ?? null,
       selectedSection: selectedSection || '',

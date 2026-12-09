@@ -113,8 +113,10 @@ function PanelHeading({ titleId, title, chip }) {
 }
 
 /**
- * Drawer or sheet. The drawer is not modal: no scrim, no focus trap.
+ * Drawer or sheet. Neither is modal: no scrim, no focus trap.
  * Escape and the close button call onClose, which commits pending text first.
+ * Both sit on layer 10, below the editor header (layer 20), so the blocks list that
+ * opens from the header is never covered. Dialogs that must cover the editor use layer 50.
  * Sheet height uses dvh, with the 70vh class as the fallback when dvh is ignored.
  */
 function InspectorFrame({ presentation, title, chip, onClose, children }) {
@@ -150,8 +152,8 @@ function InspectorFrame({ presentation, title, chip, onClose, children }) {
       aria-labelledby={titleId}
       tabIndex={-1}
       className={sheet
-        ? 'fixed inset-x-0 bottom-0 z-50 flex max-h-[70vh] flex-col overflow-hidden border-t border-neutral-200 bg-white text-neutral-900 shadow-cms-raised'
-        : 'absolute inset-y-0 right-0 z-30 flex w-80 max-w-[calc(100%-3rem)] min-h-0 flex-col border-l border-neutral-200 bg-white text-neutral-900 shadow-cms-raised'}
+        ? 'fixed inset-x-0 bottom-0 z-10 flex max-h-[70vh] flex-col overflow-hidden border-t border-neutral-200 bg-white text-neutral-900 shadow-cms-raised'
+        : 'absolute inset-y-0 right-0 z-10 flex w-80 max-w-[calc(100%-3rem)] min-h-0 flex-col border-l border-neutral-200 bg-white text-neutral-900 shadow-cms-raised'}
       style={sheet ? { maxHeight: '70dvh' } : undefined}
     >
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-neutral-200 px-4 py-3">
@@ -177,6 +179,8 @@ export function SiteEditorInspector({ selected, onClose, onTextChange, onHrefCha
   const [text, setText] = useState(() => selected?.value || '');
   const [href, setHref] = useState(() => selected?.href || '');
   const [price, setPrice] = useState(() => String(selected?.value || '').replace(/[^0-9.,-]/g, ''));
+  const [seenValue, setSeenValue] = useState(() => selected?.value || '');
+  const [seenHref, setSeenHref] = useState(() => selected?.href || '');
   const textRef = useRef(text);
   const hrefRef = useRef(href);
   const pendingText = useRef(false);
@@ -188,6 +192,24 @@ export function SiteEditorInspector({ selected, onClose, onTextChange, onHrefCha
     setText(selected?.value || '');
     setHref(selected?.href || '');
     setPrice(String(selected?.value || '').replace(/[^0-9.,-]/g, ''));
+    setSeenValue(selected?.value || '');
+    setSeenHref(selected?.href || '');
+  } else if (selected) {
+    // Same element, new value (for example after the preview reloaded): follow it
+    // unless an edit that is not committed yet would be overwritten.
+    const nextValue = selected.value || '';
+    const nextHref = selected.href || '';
+    if (nextValue !== seenValue) {
+      setSeenValue(nextValue);
+      if (!pendingText.current) {
+        setText(nextValue);
+        setPrice(nextValue.replace(/[^0-9.,-]/g, ''));
+      }
+    }
+    if (nextHref !== seenHref) {
+      setSeenHref(nextHref);
+      if (!pendingHref.current) setHref(nextHref);
+    }
   }
   if (!pendingText.current) textRef.current = text;
   if (!pendingHref.current) hrefRef.current = href;

@@ -15,6 +15,7 @@ import {
   deviceLabelKey,
   frameStyle,
   inspectorAutofocusId,
+  inspectorCanReopen,
   inspectorChrome,
   inspectorShown,
   layoutMode,
@@ -170,6 +171,7 @@ test('every siteEditor. key exists in nb and en with a non-empty value', () => {
     'siteEditor.blocks.open',
     'siteEditor.blocks.title',
     'siteEditor.inspector.title',
+    'siteEditor.inspector.open',
     'siteEditor.close',
   ]) {
     assert.equal(nbKeys.includes(key), true, key);
@@ -352,7 +354,7 @@ test('the inspector renders today\'s markup in side mode, the same fields in dra
       assert.equal(document.querySelector('aside'), null, presentation);
       const dialog = document.querySelector('[role="dialog"]');
       assert.ok(dialog, presentation);
-      if (presentation === 'sheet') assert.equal(dialog.getAttribute('aria-modal'), 'true');
+      assert.equal(dialog.getAttribute('aria-modal'), null, presentation);
     }
   }
 });
@@ -368,7 +370,9 @@ test('the drawer stays off the header and the preview, and closing it keeps the 
   assert.equal(sheet.scrim, false);
   assert.equal(sheet.blocksReachable, true);
   assert.equal(sheet.previewClickable, true);
-  assert.equal(sheet.modal, true);
+  assert.equal(sheet.modal, false);
+  assert.equal(sheet.trapFocus, false);
+  assert.equal(sheet.role, 'dialog');
   assert.equal(inspectorChrome('side').blocksReachable, true);
 
   const panel = read('client/panels/site/SiteEditorPanel.jsx');
@@ -425,8 +429,66 @@ test('the drawer stays off the header and the preview, and closing it keeps the 
   assert.equal(reopened.selectedSection, 'sec-a');
   assert.equal(inspectorShown({ presentation: 'drawer', ...reopened }), true);
 
-  assert.equal(applyInspectorClose({ presentation: 'sheet', selected, selectedSection: 'sec-a' }).selectedSection, '');
+  const closedSheet = applyInspectorClose({ presentation: 'sheet', selected, selectedSection: 'sec-a' });
+  assert.equal(closedSheet.selectedSection, 'sec-a');
+  assert.equal(closedSheet.selected, selected);
+  assert.equal(closedSheet.panelHidden, true);
+  assert.equal(inspectorShown({ presentation: 'sheet', selected, panelHidden: true }), false);
   assert.equal(applyInspectorClose({ presentation: 'side', selected, selectedSection: 'sec-a' }).selected, null);
+});
+
+function layer(className) {
+  const hit = /(?:^|\s)z-(\d+)(?:\s|$)/.exec(className || '');
+  return hit ? Number(hit[1]) : null;
+}
+
+test('the header sits above the drawer and the sheet, and above nothing that covers a dialog', async () => {
+  const panel = read('client/panels/site/SiteEditorPanel.jsx');
+  const header = /<header className="([^"]*)"/.exec(panel);
+  assert.ok(header);
+  assert.match(header[1], /(?:^|\s)relative(?:\s|$)/);
+  const headerLayer = layer(header[1]);
+  assert.ok(headerLayer > 0);
+  assert.match(panel, /Popover label=\{t\('siteEditor.blocks.title'\)\}/);
+
+  for (const presentation of ['drawer', 'sheet']) {
+    renderInspector({ presentation, selected: TEXT });
+    assert.equal(await waitFor(() => document.querySelector('[role="dialog"]')), true, presentation);
+    const dialog = document.querySelector('[role="dialog"]');
+    const own = layer(dialog.getAttribute('class'));
+    assert.ok(own > 0, presentation);
+    assert.ok(own < headerLayer, `${presentation} layer ${own} must stay below the header layer ${headerLayer}`);
+    // Dialogs that cover the editor (media picker, modals) use layer 50 and stay above both.
+    assert.ok(own < 50, presentation);
+  }
+  assert.ok(headerLayer < 50);
+});
+
+test('the reopen control appears only for a hidden drawer or sheet that keeps its selection', () => {
+  const selected = { ...TEXT, sectionKey: 'sec-a' };
+  for (const presentation of ['drawer', 'sheet']) {
+    assert.equal(inspectorCanReopen({ presentation, selected, panelHidden: true }), true, presentation);
+    assert.equal(inspectorCanReopen({ presentation, selected, panelHidden: false }), false, presentation);
+    assert.equal(inspectorCanReopen({ presentation, selected: null, panelHidden: true }), false, presentation);
+  }
+  assert.equal(inspectorCanReopen({ presentation: 'side', selected, panelHidden: true }), false);
+  const panel = read('client/panels/site/SiteEditorPanel.jsx');
+  assert.match(panel, /inspectorCanReopen\(/);
+  assert.match(panel, /siteEditor\.inspector\.open/);
+});
+
+test('the same element follows a new value unless an edit is pending', async () => {
+  renderInspector({ presentation: 'drawer', selected: LINK });
+  assert.equal(await waitFor(() => document.querySelector('#inspector-text')?.value === LINK.value), true);
+  const fresh = { ...LINK, value: 'Ny tekst etter innlasting', href: '/nytt-mal' };
+  updateInspector({ presentation: 'drawer', selected: fresh });
+  assert.equal(await waitFor(() => document.querySelector('#inspector-text')?.value === fresh.value), true);
+  assert.equal(document.querySelector('#inspector-href').value, '/nytt-mal');
+
+  typeInto(document.querySelector('#inspector-text'), 'Skrevet av brukeren');
+  updateInspector({ presentation: 'drawer', selected: { ...fresh, value: 'Annen tekst fra siden' } });
+  await later();
+  assert.equal(document.querySelector('#inspector-text').value, 'Skrevet av brukeren');
 });
 
 test('escape and the close button commit the pending text before the panel closes', async () => {
@@ -512,7 +574,7 @@ test('the first field takes autofocus, the chip is shown, and the sheet height u
       const close = dialog.querySelector('button[aria-label]');
       close.focus();
       const tab = keydown(close, 'Tab', { shiftKey: true });
-      assert.equal(tab.defaultPrevented, true);
+      assert.equal(tab.defaultPrevented, false);
     }
   }
 });

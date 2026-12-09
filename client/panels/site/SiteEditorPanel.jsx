@@ -1,10 +1,10 @@
 /** Visual editor. Patches are drafted here and published onto the public HTML. */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Monitor, Smartphone, Tablet, Undo2, Redo2, Globe } from 'lucide-react';
+import { Monitor, Smartphone, Tablet, Undo2, Redo2, Globe, PanelRightOpen } from 'lucide-react';
 import { t } from '../../i18n/index.js';
 import { Button, Popover } from '../../ui/index.js';
 import { MediaPicker } from '../shared/MediaPanel.jsx';
-import { applyInspectorClose, applyPreviewSelect, deviceFrame, deviceLabelKey, frameStyle, layoutMode, nextPaletteOpen } from './editor-layout.js';
+import { applyInspectorClose, applyPreviewSelect, deviceFrame, deviceLabelKey, frameStyle, inspectorCanReopen, layoutMode, nextPaletteOpen } from './editor-layout.js';
 import { SiteEditorInspector } from './SiteEditorInspector.jsx';
 const API = '/api/cms';
 const DEVICES = [
@@ -526,6 +526,7 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
             </div>
           </div>)}
         </Popover>
+        {inspectorCanReopen({ presentation: mode.inspector, selected, panelHidden }) ? (<Button variant="secondary" size="sm" icon={PanelRightOpen} onClick={() => setPanelHidden(false)}>{t('siteEditor.inspector.open')}</Button>) : null}
         <button type="button" onClick={undo} className="p-2 rounded-md text-neutral-600 hover:bg-neutral-100" title="Angre">
           <Undo2 size={16}/>
         </button>

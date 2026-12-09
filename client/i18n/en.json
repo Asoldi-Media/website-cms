@@ -194,6 +194,7 @@
   "siteEditor.blocks.open": "Blocks",
   "siteEditor.blocks.title": "Insert a block",
   "siteEditor.inspector.title": "Editing",
+  "siteEditor.inspector.open": "Show editing panel",
   "siteEditor.close": "Close",
   "status.order.new": "New",
   "status.order.confirmed": "Confirmed",

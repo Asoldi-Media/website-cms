@@ -194,6 +194,7 @@
   "siteEditor.blocks.open": "Blokker",
   "siteEditor.blocks.title": "Sett inn blokk",
   "siteEditor.inspector.title": "Redigering",
+  "siteEditor.inspector.open": "Vis redigering",
   "siteEditor.close": "Lukk",
   "status.order.new": "Ny",
   "status.order.confirmed": "Bekreftet",
