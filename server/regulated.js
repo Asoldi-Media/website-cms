@@ -437,7 +437,9 @@ function translationRows(post) {
             title: entry.title || '',
             excerpt: entry.excerpt || '',
             slug: entry.slug || '',
-            blocks: (Array.isArray(entry.blocks) ? entry.blocks : []).map((block) => (block && typeof block === 'object' ? String(block.text ?? '') : '')),
+            blocks: (Array.isArray(entry.blocks) ? entry.blocks : []).map((block) => (block && typeof block === 'object'
+                ? { type: block.type, text: String(block.text ?? ''), url: block.url ?? '', alt: block.alt ?? '', level: block.level ?? null }
+                : { type: undefined, text: '', url: '', alt: '', level: null })),
         });
     }
     return rows;
@@ -465,7 +467,7 @@ export function postFingerprint(post) {
 function postTexts(post) {
     const texts = [post?.title, post?.excerpt, ...(post?.categories || []), ...(post?.tags || []), ...(post?.blocks || []).flatMap((b) => [b.text, b.alt])];
     for (const row of translationRows(post))
-        texts.push(row.title, row.excerpt, row.slug, ...row.blocks);
+        texts.push(row.title, row.excerpt, row.slug, ...row.blocks.flatMap((b) => [b.text, b.alt]));
     return texts;
 }
 

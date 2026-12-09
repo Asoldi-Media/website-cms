@@ -688,3 +688,26 @@ test('postAlternates accepts one trailing slash and a capitalised host', () => {
     assert.deepEqual(postAlternates(post, { origin: 'https://example.invalid//', defaultLocale: 'nb' }), []);
     assert.deepEqual(postAlternates(post, { origin: 'https://example.invalid/oven/', defaultLocale: 'nb' }), []);
 });
+
+test('a translated image url, alt text and block type count for approval and for the claims check', () => {
+    const gate = regulatedGate();
+    const image = { type: 'image', url: '/uploads/loaf.jpg', alt: 'A loaf', text: '' };
+    const approved = {
+        ...FINGERPRINT_POST,
+        status: 'published',
+        approval: { state: 'approved' },
+        translations: { en: { title: 'Rye bread', excerpt: '', slug: 'rye-bread', blocks: [image] } },
+    };
+    const swapped = { ...approved, translations: { en: { ...approved.translations.en, blocks: [{ ...image, url: '/uploads/other.jpg' }] } } };
+    assert.notEqual(postFingerprint(swapped), postFingerprint(approved), 'an image swap in a translation changes the fingerprint');
+    const retyped = { ...approved, translations: { en: { ...approved.translations.en, blocks: [{ ...image, type: 'heading', level: 2 }] } } };
+    assert.notEqual(postFingerprint(retyped), postFingerprint(approved), 'a block type or level change changes the fingerprint');
+    assert.equal(gate.postGate(swapped, approved).post.status, 'pending', 'an approved post goes back to pending');
+    const claim = gate.postGate({
+        title: 'Oven notes',
+        status: 'pending',
+        blocks: [],
+        translations: { en: { title: 'Oven notes', excerpt: '', slug: 'oven-notes', blocks: [{ ...image, alt: 'This cures cancer' }] } },
+    }, null);
+    assert.equal(claim.ok, false, 'a claim in a translated image alt text is refused like one in the post');
+});
