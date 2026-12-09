@@ -496,7 +496,7 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
         setIframeNonce((n) => n + 1);
     }
     const markerMissing = pages.length > 0 && page.slots && page.slots.hasMarkers === false && !hasMarkers;
-    return (<div className="h-[100dvh] max-h-[100dvh] flex flex-col bg-neutral-50 text-neutral-900 overflow-hidden">
+    return (<div className="h-[calc(100dvh-3.5rem)] max-h-[calc(100dvh-3.5rem)] lg:h-[100dvh] lg:max-h-[100dvh] flex flex-col bg-neutral-50 text-neutral-900 overflow-hidden">
       <header className="relative z-20 min-h-14 shrink-0 border-b border-neutral-200 bg-white px-3 py-2 flex items-center gap-2 flex-wrap">
         <Globe size={18} className="text-[#FF5B00]"/>
         <select value={route} onChange={(e) => {

@@ -718,3 +718,8 @@ test('the blocks popover closes when the window blurs', async () => {
 test.after(() => {
   root?.unmount();
 });
+
+test('on a phone the editor leaves room for the sticky app header so its last row is not below the fold', () => {
+  const panel = read('client/panels/site/SiteEditorPanel.jsx');
+  assert.match(panel, /className="h-\[calc\(100dvh-3\.5rem\)\] max-h-\[calc\(100dvh-3\.5rem\)\] lg:h-\[100dvh\] lg:max-h-\[100dvh\]/);
+});
