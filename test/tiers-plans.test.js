@@ -6,7 +6,7 @@ import { priceCart } from '../server/shop/pricing.js';
 import { productFragment } from '../server/shop/fragments.js';
 import { productPage } from '../server/shop/pages.js';
 import { findVariant, isBuyable, variantPricing } from '../server/shop/product.js';
-import { planIncludedItems, planOffer, renderPlanIncludedHtml } from '../server/view-models/plans.js';
+import { clampTrialDays, planIncludedItems, planOffer, renderPlanIncludedHtml } from '../server/view-models/plans.js';
 
 const NOW = Date.parse('2026-10-18T12:00:00Z');
 const FLAGS = [true, false, undefined, 'true', 1];
@@ -845,7 +845,7 @@ test('priceCart refuses a buy-mode plan product unless allowPlans is true, then 
     subscription: { interval: 'week', intervalCount: 4, trialDays: 3 },
     plan: { interval: 'year', ctaMode: 'buy', trialDays: 14, features: [{ text: 'Kalender', included: true }] },
   });
-  assert.equal(product.kind, 'service');
+  assert.equal(product.kind, 'subscription');
   assert.deepEqual(product.subscription, { interval: 'year', intervalCount: 1, trialDays: 14 });
   assert.equal(product.plan.trialDays, 14);
   for (const extra of [{}, { allowPlans: false }, { allowPlans: undefined }, { allowPlans: 'true' }, { allowPlans: 1 }]) {
@@ -1064,4 +1064,50 @@ test('a buy plan with no month or year interval is never buyable, even when allo
   assert.equal(isBuyable(offered, { allowPlans: true }), true);
   assert.equal(isBuyable(offered), false);
   assert.equal(isBuyable(offered, { allowPlans: 'true' }), false);
+});
+
+test('a service with a buy plan is shown as the subscription it is charged as', () => {
+  const plan = { interval: 'year', ctaMode: 'buy', trialDays: 14 };
+  const product = normalizeProduct({ id: 'svc', name: 'Nordlys Kontor', productType: 'tiers', price: 490, kind: 'service', plan });
+  assert.equal(product.kind, 'subscription');
+  const priced = priceOf(product, { productId: 'svc', quantity: 1 }, { allowPlans: true });
+  assert.equal(priced.ok, true);
+  const charged = { interval: 'year', intervalCount: 1, trialDays: 14 };
+  assert.deepEqual(priced.lines[0].recurring, charged);
+  assert.deepEqual(publicProduct(product).subscription, charged);
+  const page = productPage({ product, settings: settings(), siteName: 'Nordlys', cartCount: 0, providers: [{ id: 'card' }] });
+  const fragment = productFragment({ product, settings: settings(), shopMode: 'sell', providers: [{ id: 'card' }] });
+  for (const html of [page, fragment]) {
+    assert.match(html, /14 dager gratis prøveperiode/);
+    assert.match(html, /\/ år/);
+  }
+  // A product with no stored kind behaves the same way.
+  assert.equal(normalizeProduct({ id: 'n', name: 'N', productType: 'tiers', price: 1, plan }).kind, 'subscription');
+  // Without a buy plan, or with a contact plan, a service stays a service and shows no recurring price.
+  for (const loose of [
+    { id: 'a', name: 'A', productType: 'tiers', price: 1, kind: 'service' },
+    { id: 'b', name: 'B', productType: 'tiers', price: 1, kind: 'service', plan: { interval: 'year', ctaMode: 'contact' } },
+    { id: 'c', name: 'C', productType: 'tiers', price: 1, kind: 'service', plan: { interval: 'week', ctaMode: 'buy' } },
+  ]) {
+    const stored = normalizeProduct(loose);
+    assert.equal(stored.kind, 'service', loose.id);
+    assert.equal(publicProduct(stored).subscription, undefined, loose.id);
+  }
+  // Other kinds keep their own kind, so a buy plan on them is still refused.
+  for (const kind of ['physical', 'digital', 'giftcard', 'booking']) {
+    assert.equal(normalizeProduct({ id: kind, name: 'X', productType: 'tiers', price: 1, kind, plan }).kind, kind);
+  }
+});
+
+test('a trial given as a digit-only string too long to be finite is the maximum', () => {
+  assert.equal(clampTrialDays('9'.repeat(400)), 730);
+  assert.equal(clampTrialDays('731'), 730);
+  assert.equal(clampTrialDays('14'), 14);
+  assert.equal(clampTrialDays('0'), 0);
+  assert.equal(clampTrialDays('-5'), 0);
+  assert.equal(clampTrialDays('1e3'), 0);
+  assert.equal(clampTrialDays(Infinity), 0);
+  const product = normalizeProduct({ id: 'long', name: 'Nordlys Kontor', productType: 'tiers', price: 100, plan: { interval: 'month', ctaMode: 'buy', trialDays: '9'.repeat(400) } });
+  assert.equal(product.subscription.trialDays, 730);
+  assert.equal(planOffer(product, { subscriptions: true, checkout: true }).subscription.trialDays, 730);
 });

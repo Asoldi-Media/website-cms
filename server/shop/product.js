@@ -84,7 +84,10 @@ function plannedInterval(raw) {
 export function normalizeCommerceFields(raw, productType = '') {
   const kindDefault = productType === 'menu' || productType === 'tiers' ? 'service' : 'physical';
   const planned = plannedInterval(raw);
-  const kind = PRODUCT_KINDS.includes(raw?.kind) ? raw.kind : planned ? 'subscription' : kindDefault;
+  // One kind decides both what is charged and what is shown: a buy plan on a service (or on a product with no valid kind) is a subscription.
+  // A physical, digital, booking or gift card product keeps its own kind, so a buy plan is refused for it.
+  const storedKind = PRODUCT_KINDS.includes(raw?.kind) ? raw.kind : '';
+  const kind = planned && (storedKind === '' || storedKind === 'service') ? 'subscription' : storedKind || kindDefault;
   const options = normalizeOptions(raw?.options);
   const seen = new Set();
   const variants = options.length

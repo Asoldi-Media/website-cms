@@ -26,15 +26,14 @@ function safeHref(value) {
   return safeUrl(typeof value === 'string' ? value : '') || '';
 }
 
-/** Whole days of a free trial. A number or a digit-only string in 1..730 is kept; anything else is 0. */
+/** Whole days of a free trial. A number or a digit-only string in 1..730 is kept, and a digit-only string above 730 (including one too long to be finite) is 730; anything else is 0. */
 export function clampTrialDays(value) {
-  const number = typeof value === 'number'
-    ? value
-    : typeof value === 'string' && /^[0-9]+$/.test(value)
-      ? Number(value)
-      : NaN;
-  if (!Number.isFinite(number) || number <= 0) return 0;
-  return Math.min(Math.floor(number), 730);
+  if (typeof value === 'string' && /^[0-9]+$/.test(value)) {
+    const number = Number(value);
+    return Number.isFinite(number) ? Math.min(Math.floor(number), 730) : 730;
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(Math.floor(value), 730);
 }
 
 function trialDaysOf(plan) {
