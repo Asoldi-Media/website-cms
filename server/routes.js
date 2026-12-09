@@ -2812,7 +2812,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     const privacy = createPrivacyRegistry({ dataPath: resolvedDataPath, clock });
     privacyHeartbeat = () => privacy.retentionHeartbeat();
     registerBuiltInStores(privacy, { store, shop, events, emailEngine, analyticsEvents, clock });
-    mountApiV1(router, {
+    const apiV1 = mountApiV1(router, {
         dataPath: resolvedDataPath,
         clock,
         store,
@@ -2820,7 +2820,6 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         ownerAuth: allow(),
         featureOn: () => featureStore.isEffective(hubConfig.peek() || configFallback(), 'integrations.apiKeys') === true,
         privacy,
-        scheduler,
     });
     const supportAudit = (entry) => {
         try {
@@ -2946,6 +2945,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     // Timed work (scheduler.js): heartbeat, backup prune, event delivery and compaction, the block log, the seed's
     // settings, local posts, the post pull, and the change-request outbox.
     scheduler.register({ id: 'heartbeat', everyMs: HEARTBEAT_EVERY_MS }, () => sendHeartbeat(), { atBoot: true });
+    apiV1.registerJobs(scheduler);
     scheduler.register({ id: 'blog.queuePull', everyMs: SIX_HOURS_MS }, () => blogPull.run(), { atBoot: true, when: () => blogPull.serves() });
     scheduler.register({ id: 'changeRequests.outbox', everyMs: 60 * 1000 }, () => changeRequests.flush(), { when: () => changeRequests.pending() });
     scheduler.register({ id: 'backups.prune', everyMs: 24 * 60 * 60 * 1000 }, ({ now }) => {

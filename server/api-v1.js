@@ -252,13 +252,11 @@ function integer(value) {
 /**
  * Mount the v1 routes and the owner key routes on the CMS router (paths are below `/api/cms`).
  */
-export function mountApiV1(router, { dataPath, clock = () => Date.now(), store, shop, ownerAuth, featureOn = () => false, privacy = null, scheduler = null } = {}) {
+export function mountApiV1(router, { dataPath, clock = () => Date.now(), store, shop, ownerAuth, featureOn = () => false, privacy = null } = {}) {
     const keys = createApiKeys({ dataPath, clock });
     const authFailures = createAuthFailureLimiter({ clock });
     if (privacy)
         privacy.register(keys.personalStore());
-    if (scheduler)
-        scheduler.register({ id: 'apiAccess.compact', everyMs: 24 * 60 * 60 * 1000 }, ({ now }) => keys.compactAccess(now));
 
     function enabled() {
         try {
@@ -521,4 +519,11 @@ export function mountApiV1(router, { dataPath, clock = () => Date.now(), store, 
                 fail(res, 500, 'error', 'The key could not be revoked.');
         }
     });
+
+    return {
+        /** Timed work for the caller's scheduler: the daily trim of the access log. Register it after the jobs that must run first at boot. */
+        registerJobs(scheduler) {
+            scheduler.register({ id: 'apiAccess.compact', everyMs: 24 * 60 * 60 * 1000 }, ({ now }) => keys.compactAccess(now));
+        },
+    };
 }

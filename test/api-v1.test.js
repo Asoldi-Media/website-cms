@@ -337,3 +337,20 @@ test('an order with a truthy test value is left out of the order list', async ()
     assert.deepEqual(all.data.items.map((item) => item.id), ['ord_real']);
   });
 });
+
+test('the access log trim is registered by the caller, once, after the heartbeat that runs at boot', async () => {
+  const { mountApiV1 } = await import('../server/api-v1.js');
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const registered = [];
+  const mounted = mountApiV1({ get() {}, post() {}, put() {}, patch() {}, delete() {} }, { dataPath: mkdtempSync(path.join(tmpdir(), 'api-v1-jobs-')), ownerAuth: () => {} });
+  assert.deepEqual(registered, []);
+  mounted.registerJobs({ register: (spec, run) => registered.push({ spec, run }) });
+  assert.equal(registered.length, 1);
+  assert.equal(registered[0].spec.id, 'apiAccess.compact');
+  assert.equal(registered[0].spec.everyMs, 24 * 60 * 60 * 1000);
+  assert.equal(typeof registered[0].run, 'function');
+  const routes = readFileSync(new URL('../server/routes.js', import.meta.url), 'utf8');
+  assert.ok(routes.indexOf("id: 'heartbeat'") > 0);
+  assert.ok(routes.indexOf('apiV1.registerJobs(scheduler)') > routes.indexOf("id: 'heartbeat'"));
+});
