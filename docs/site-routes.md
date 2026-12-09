@@ -1,6 +1,6 @@
 # Site routes and the commerce runtime
 
-A version 2 `cms.site.json` can name the paths for products, the blog, the cart, checkout, the account, booking, the legal pages and the partner page. The table lives in `server/routes-map.js`. A version 1 seed has no route table. Those sites keep `/products`, `/blog` and `/api/cms/cart` exactly as before.
+A version 2 `cms.site.json` can name the paths for products, the blog, a blog category archive, the cart, checkout, the account, booking, the legal pages and the partner page. The table lives in `server/routes-map.js`. A version 1 seed has no route table. Those sites keep `/products`, `/blog` and `/api/cms/cart` exactly as before.
 
 ## Route table
 
@@ -11,6 +11,7 @@ A version 2 `cms.site.json` can name the paths for products, the blog, the cart,
 | productCategory | /produkter/kategori/:slug | /products/category/:slug | /produkter/kategori/:slug | /produkter/kategori/:slug | /produkte/kategorie/:slug |
 | blogIndex | /blogg | /blog | /blogg | /blog | /blog |
 | blogPost | /blogg/:slug | /blog/:slug | /blogg/:slug | /blog/:slug | /blog/:slug |
+| blogCategory | /blogg/kategori/:slug | /blog/category/:slug | /blogg/kategori/:slug | /blog/kategori/:slug | /blog/kategorie/:slug |
 | cart | /handlekurv | /cart | /varukorg | /kurv | /warenkorb |
 | checkout | /kasse | /checkout | /kassa | /kasse | /kasse |
 | orderConfirmation | /kasse/bekreftelse | /checkout/confirmation | /kassa/bekraftelse | /kasse/bekraeftelse | /kasse/bestaetigung |
@@ -45,10 +46,10 @@ After the copy, `resolveRoutes` applies the same page-collision rule as `compute
 
 1. Start from the language defaults.
 2. The first `product-index` page sets `productIndex`. If there is none, the first `menu` page does. The first `blog-index` page sets `blogIndex`.
-3. The first `product-page`, `blog-post` or `product-category` page sets `product`, `blogPost` or `productCategory` to the parent of that page's path plus `/:slug`. A detail page directly under `/` is not used (`root-detail`).
+3. The first `product-page`, `blog-post`, `product-category` or `blog-category` page sets `product`, `blogPost`, `productCategory` or `blogCategory` to the parent of that page's path plus `/:slug`. A detail page directly under `/` is not used (`root-detail`).
 4. For `cart`, `checkout`, `orderConfirmation`, `account` and `booking`: `bind` keeps `funnel[key].route` (or the first page of that kind when the funnel has no route). `synthesize` keeps the language default and, when a page of that kind has a different path, stores `aliases[page.route] = key`. `keep`, or no funnel entry, keeps the default.
 5. A path that fails the safe-path rule is not used (`reserved`). The default stays.
-6. One rule then settles page collisions, and `resolveRoutes` uses that same rule. For each route key, every page whose kind is not that key's kind and whose path the pattern matches is a `page` collision. When the language default is a different path and matches no such page, the key becomes that default. Otherwise the key is removed. If the default also matches pages of another kind, those are `page` collisions too. The page is left as it is. Kinds are: productIndex `product-index` and `menu`; product `product-page`; productCategory `product-category`; blogIndex `blog-index`; blogPost `blog-post`; cart `cart`; checkout `checkout`; orderConfirmation `order-confirmation`; account `account`; booking `booking`; legalTerms, legalPrivacy and legalCookies `legal`. `partners` has no template kind, so a client page on that path is a collision.
+6. One rule then settles page collisions, and `resolveRoutes` uses that same rule. For each route key, every page whose kind is not that key's kind and whose path the pattern matches is a `page` collision. When the language default is a different path and matches no such page, the key becomes that default. Otherwise the key is removed. If the default also matches pages of another kind, those are `page` collisions too. The page is left as it is. Kinds are: productIndex `product-index` and `menu`; product `product-page`; productCategory `product-category`; blogIndex `blog-index`; blogPost `blog-post`; blogCategory `blog-category`; cart `cart`; checkout `checkout`; orderConfirmation `order-confirmation`; account `account`; booking `booking`; legalTerms, legalPrivacy and legalCookies `legal`. `partners` has no template kind, so a client page on that path is a collision.
 7. An alias is dropped when its path, with one trailing slash removed, is the path of a page of a different kind. `/` stays `/`. Each such page is a `page` collision. A synthesized alias may be 300 characters.
 
 ## matchRoute and buildPath
@@ -69,7 +70,7 @@ A redirect whose path equals the request path is not sent.
 
 ## listContentRoutes
 
-`listContentRoutes(seed, store)` returns `{ key, path, id, updatedAt }` rows for a sitemap. One product index when the store has a product, then one product row per product (the slug is the product id, in `getAllProducts()` order). For a version 2 route table, one category row per category that has a product (the slug is the category id). One blog index when a post is public, then one row per public post (the slug is `post.slug`). Index rows use `id: ''`. `updatedAt` is the record's `updatedAt` or `''`. A missing store method counts as an empty list. A path that cannot be built is skipped. A version 1 seed uses `/products`, `/products/:slug`, `/blog` and `/blog/:slug`, and no category rows.
+`listContentRoutes(seed, store)` returns `{ key, path, id, updatedAt }` rows for a sitemap. One product index when the store has a product, then one product row per product (the slug is the product id, in `getAllProducts()` order). For a version 2 route table, one category row per category that has a product (the slug is the category id). One blog index when a post is public, then one row per public post (the slug is `post.slug`). For a version 2 route table, one blog category row per category slug on those posts (the slug is the stored category slug, `updatedAt` is the newest post in it). Index rows use `id: ''`. `updatedAt` is the record's `updatedAt` or `''`. A missing store method counts as an empty list. A path that cannot be built is skipped. A version 1 seed uses `/products`, `/products/:slug`, `/blog` and `/blog/:slug`, and no category rows.
 
 ## ROUTE_KEY_HANDLERS
 

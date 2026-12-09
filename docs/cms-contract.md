@@ -29,7 +29,7 @@ attributes changes. New names inside version 2 ride ordinary minor releases, so 
 `cmsCapabilities()` also returns `contractVersion`, `packageVersion` and `seedVersion` (2). Endpoint rows added after
 version 1 carry `since`.
 
-`ROUTE_KEYS` is the 2.3 list, then `legalTerms`, `legalPrivacy`, `legalCookies` and `partners` (all recorded for 2.4.0). The `search` route key is still not in the list. From 2.4.0 the public list also has `POST /api/cms/email/waitlist`, `GET /api/cms/collections`, `GET /api/cms/collections/:handle`, `GET /api/cms/discount/:code` (feature `shop.discounts`) and `GET /api/cms/feeds/google-products.xml` (feature `seo.productFeed`). The review slot names in `server/view-models/reviews.js` stay out of the live slot list until 2.5.0.
+`ROUTE_KEYS` is the 2.3 list, then `legalTerms`, `legalPrivacy`, `legalCookies` and `partners` (all recorded for 2.4.0), then `blogCategory` (recorded for 2.5.0 and live early, with the category archive). The `search` route key is still not in the list. From 2.4.0 the public list also has `POST /api/cms/email/waitlist`, `GET /api/cms/collections`, `GET /api/cms/collections/:handle`, `GET /api/cms/discount/:code` (feature `shop.discounts`) and `GET /api/cms/feeds/google-products.xml` (feature `seo.productFeed`). The review slot names in `server/view-models/reviews.js` stay out of the live slot list until 2.5.0.
 
 ## Append-only
 
@@ -56,7 +56,7 @@ version 1 carry `since`.
 - `since` is the release that ships the name. `requester` is the area that asked for it (for example `binding`,
   `storefront`, `platform`, `email`, `seo`, `site-intelligence`); `implementedBy` is the area whose runtime handles it.
   A failing check names both.
-- A row with `"liveEarly": true` belongs to a name that goes live on the next train before its release (the legal page route keys of 2.4): the registry test lets it be live early and still requires it live from its release.
+- A row with `"liveEarly": true` belongs to a name that goes live before its release (the legal page route keys of 2.4, and `blogCategory`, recorded for 2.5.0): the registry test lets it be live early and still requires it live from its release.
 - Rows for a later release are **reserved**: they document what is coming and must not be live yet. The `search`
   route key, for example, is reserved until its search page renderer ships. A reserved row may name a family
   (`reviews.*`); the release that ships it first adds a row for each name in it.

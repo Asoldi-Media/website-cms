@@ -1,0 +1,161 @@
+// Blog category archive: one route key, five language paths, and a page of that category's public posts.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { PAGE_KINDS, ROUTE_KEYS } from '../server/capabilities.js';
+import { DEFAULT_ROUTES, buildPath, computeSiteRoutes, matchRoute, resolveRoutes } from '../server/routes-map.js';
+import { withTrackerSite, trackerSeed } from './_tracker-site.js';
+
+const PRIOR_ROUTE_KEYS = Object.freeze([
+  'productIndex',
+  'product',
+  'productCategory',
+  'blogIndex',
+  'blogPost',
+  'cart',
+  'checkout',
+  'orderConfirmation',
+  'account',
+  'booking',
+  'notFound',
+  'legalTerms',
+  'legalPrivacy',
+  'legalCookies',
+  'partners',
+]);
+
+const CATEGORY_PATHS = Object.freeze({
+  nb: '/blogg/kategori/:slug',
+  en: '/blog/category/:slug',
+  sv: '/blogg/kategori/:slug',
+  da: '/blog/kategori/:slug',
+  de: '/blog/kategorie/:slug',
+});
+
+const posts = [
+  { title: 'Harbor notes', slug: 'harbor-notes', categories: ['workshop'], status: 'published', publishedAt: '2026-03-02T08:00:00.000Z' },
+  { title: 'Cedar bench', slug: 'cedar-bench', categories: ['Field Notes'], status: 'published', publishedAt: '2026-04-04T08:00:00.000Z' },
+  { title: 'Secret glaze', slug: 'secret-glaze', categories: ['workshop'], status: 'draft' },
+];
+
+function titles(html) {
+  return [...html.matchAll(/<h2><a [^>]*>([^<]+)<\/a><\/h2>/g)].map((match) => match[1]);
+}
+
+test('blogCategory is appended and the five language paths resolve', () => {
+  assert.deepEqual(ROUTE_KEYS.slice(0, PRIOR_ROUTE_KEYS.length), [...PRIOR_ROUTE_KEYS]);
+  assert.equal(ROUTE_KEYS[PRIOR_ROUTE_KEYS.length], 'blogCategory');
+  assert.equal(ROUTE_KEYS.length, PRIOR_ROUTE_KEYS.length + 1);
+  assert.equal(PAGE_KINDS.includes('blog-category'), true);
+  assert.equal(PAGE_KINDS.indexOf('blog-category'), PAGE_KINDS.lastIndexOf('blog-category'));
+  const active = { hasStrings: () => true };
+  for (const [lang, path] of Object.entries(CATEGORY_PATHS)) {
+    assert.equal(DEFAULT_ROUTES[lang].blogCategory, path, lang);
+    const resolved = resolveRoutes({ version: 2, site: { language: lang }, routes: {} }, active);
+    assert.equal(resolved.blogCategory, path, lang);
+    assert.equal(buildPath('blogCategory', { slug: 'workshop' }, resolved), path.replace(':slug', 'workshop'), lang);
+    assert.deepEqual(matchRoute(path.replace(':slug', 'workshop'), resolved), { key: 'blogCategory', params: { slug: 'workshop' } });
+  }
+  assert.deepEqual(matchRoute('/blogg/harbor-notes', DEFAULT_ROUTES.nb), { key: 'blogPost', params: { slug: 'harbor-notes' } });
+  assert.equal(buildPath('blogCategory', {}, DEFAULT_ROUTES.nb), null);
+  assert.equal(resolveRoutes({ version: 2, site: { language: 'sv' }, routes: {} }).blogCategory, CATEGORY_PATHS.en);
+  const fromPage = computeSiteRoutes({
+    language: 'nb',
+    pages: [{ route: '/journal/emne/notes', kind: 'blog-category' }],
+  });
+  assert.equal(fromPage.routes.blogCategory, '/journal/emne/:slug');
+  assert.equal(fromPage.collisions.some((row) => row.key === 'blogCategory'), false);
+  const blocked = computeSiteRoutes({
+    language: 'nb',
+    pages: [{ route: '/blogg/kategori/notes', kind: 'services' }],
+  });
+  assert.equal(blocked.routes.blogCategory, undefined);
+  assert.ok(blocked.collisions.some((row) => row.key === 'blogCategory' && row.reason === 'page'));
+});
+
+test('an archive lists only the public posts of that category', async () => {
+  await withTrackerSite(async ({ get }) => {
+    const workshop = await get('/blogg/kategori/workshop');
+    assert.equal(workshop.status, 200);
+    assert.match(workshop.text, /<h1>Kategori: Workshop<\/h1>/);
+    assert.match(workshop.text, /data-cms-page-kind="blog-category"/);
+    assert.match(workshop.text, /name="robots" content="index,follow"/);
+    assert.deepEqual(titles(workshop.text), ['Harbor notes']);
+    assert.equal(workshop.text.includes('Cedar bench'), false);
+    assert.equal(workshop.text.includes('Secret glaze'), false);
+    assert.equal(workshop.text.includes('cms-pager'), false);
+
+    const notes = await get('/blogg/kategori/field-notes');
+    assert.equal(notes.status, 200);
+    assert.match(notes.text, /<h1>Kategori: Field notes<\/h1>/);
+    assert.deepEqual(titles(notes.text), ['Cedar bench']);
+    assert.equal(notes.text.includes('Harbor notes'), false);
+
+    const missing = await get('/blogg/kategori/missing-bay');
+    assert.equal(missing.status, 404);
+    assert.match(missing.text, /Siden ble ikke funnet/);
+    assert.equal(missing.text.includes('Harbor notes'), false);
+
+    const index = await get('/blogg');
+    assert.equal(index.status, 200);
+    assert.equal(index.text.includes('/blogg/kategori/'), false);
+  }, { seed: trackerSeed(), posts });
+});
+
+test('category links point at the archive, and the archive uses the blog pager', async () => {
+  const paged = [
+    { title: 'Harbor notes', slug: 'harbor-notes', categories: ['workshop'], status: 'published', publishedAt: '2026-03-02T08:00:00.000Z' },
+    { title: 'Cedar bench', slug: 'cedar-bench', categories: ['workshop'], status: 'published', publishedAt: '2026-01-01T08:00:00.000Z' },
+    { title: 'Kelp harvest', slug: 'kelp-harvest', categories: ['field-notes'], status: 'published', publishedAt: '2026-05-05T08:00:00.000Z' },
+  ];
+  await withTrackerSite(async ({ get }) => {
+    const indexPages = [];
+    for (let n = 1; n <= 3; n += 1) {
+      const page = await get(n === 1 ? '/blogg' : `/blogg?page=${n}`);
+      assert.equal(page.status, 200, `index page ${n}`);
+      indexPages.push(page.text);
+    }
+    const index = indexPages.join('\n');
+    assert.match(index, /href="\/blogg\/kategori\/workshop"/);
+    assert.match(index, /href="\/blogg\/kategori\/field-notes"/);
+    const post = await get('/blogg/harbor-notes');
+    assert.equal(post.status, 200);
+    assert.match(post.text, /href="\/blogg\/kategori\/workshop"/);
+    const first = await get('/blogg/kategori/workshop');
+    assert.equal(first.status, 200);
+    assert.equal((first.text.match(/class="cms-post"/g) || []).length, 1);
+    assert.match(first.text, /rel="next" href="\/blogg\/kategori\/workshop\?page=2"/);
+    const second = await get('/blogg/kategori/workshop?page=2');
+    assert.equal(second.status, 200);
+    assert.match(second.text, /rel="prev" href="\/blogg\/kategori\/workshop"/);
+    assert.equal(second.text.includes('rel="next"'), false);
+    const seen = new Set([...titles(first.text), ...titles(second.text)]);
+    assert.deepEqual([...seen].sort(), ['Cedar bench', 'Harbor notes']);
+    assert.equal(first.text.includes('Kelp harvest') || second.text.includes('Kelp harvest'), false);
+    assert.equal((await get('/blogg/kategori/workshop?page=3')).status, 404);
+    assert.equal((await get('/blogg/kategori/workshop?page=0')).status, 404);
+    const other = await get('/blogg/kategori/field-notes');
+    assert.equal(other.status, 200);
+    assert.deepEqual(titles(other.text), ['Kelp harvest']);
+    assert.equal(other.text.includes('cms-pager'), false);
+  }, { seed: trackerSeed({ blog: { pageSize: 1, categoryLinks: true } }), posts: paged });
+});
+
+test('a bound blog-category template lists the same posts and the category name', async () => {
+  const tpl = '<!doctype html><html><head><title>Demo category</title></head><body><main><h1 data-cms-slot="page.title">Demo heading</h1><article data-cms-slot="listing.item"><h2 data-cms-slot="listing.item.name">Demo post</h2></article></main></body></html>';
+  await withTrackerSite(async ({ get }) => {
+    const res = await get('/blogg/kategori/workshop');
+    assert.equal(res.status, 200);
+    assert.match(res.text, /<h1[^>]*>Workshop<\/h1>/);
+    assert.match(res.text, /Harbor notes/);
+    assert.equal(res.text.includes('Cedar bench'), false);
+    assert.equal(res.text.includes('Secret glaze'), false);
+    assert.equal(res.text.includes('Demo post'), false);
+    assert.equal(res.text.includes('Demo heading'), false);
+  }, {
+    seed: trackerSeed({
+      pages: [{ route: '/blogg/kategori/example', kind: 'blog-category', title: 'Kategori', binding: { mode: 'template' } }],
+    }),
+    files: { 'blogg/kategori/example.html': tpl },
+    posts,
+  });
+});

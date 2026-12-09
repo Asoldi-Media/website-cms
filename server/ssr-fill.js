@@ -492,24 +492,38 @@ function postActions(post, ctx) {
   };
 }
 
+function blogCategoryHref(slug, ctx) {
+  const pattern = ctx?.routes?.blogCategory;
+  if (pattern) {
+    const built = fillRoute(pattern, { slug, id: slug }, '');
+    if (built) return built;
+  }
+  const base = ctx?.routes?.blogIndex || '/blog';
+  return `${base}?category=${encodeURIComponent(slug)}`;
+}
+
+function postCategoryHtml(post, ctx) {
+  const slugs = Array.isArray(post?.categories) ? post.categories.filter(Boolean) : [];
+  if (!slugs.length) return hideAction;
+  return { html: slugs.map((slug) => `<a href="${esc(blogCategoryHref(slug, ctx))}">${esc(categoryLabel(slug))}</a>`).join(', ') };
+}
+
 function postItemActions(post, ctx) {
   const href = postHref(ctx, post);
   const when = formatDate(post?.publishedAt, { locale: ctx.locale });
   const cover = coverUrl(post);
   const excerpt = postExcerpt(post);
   const author = compact(post?.authorName);
-  return {
-    map: {
-      'listing.item.name': { text: compact(post?.title) },
-      'listing.item.image': cover ? { src: cover, alt: compact(post?.title) } : hideAction,
-      'listing.item.href': { href },
-      'listing.item.excerpt': excerpt ? { text: excerpt } : hideAction,
-      'listing.item.date': when ? { text: when } : hideAction,
-      'listing.item.author': author ? { text: author } : hideAction,
-    },
-    href,
-    compareValid: false,
+  const map = {
+    'listing.item.name': { text: compact(post?.title) },
+    'listing.item.image': cover ? { src: cover, alt: compact(post?.title) } : hideAction,
+    'listing.item.href': { href },
+    'listing.item.excerpt': excerpt ? { text: excerpt } : hideAction,
+    'listing.item.date': when ? { text: when } : hideAction,
+    'listing.item.author': author ? { text: author } : hideAction,
   };
+  if (ctx?.blogCategoryLinks === true) map['listing.item.category'] = postCategoryHtml(post, ctx);
+  return { map, href, compareValid: false };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -872,7 +886,6 @@ function categoryLabel(slug) {
 
 /** One link per category slug used by the posts, in first-seen order. */
 function postFilterCategories(posts, ctx) {
-  const base = ctx?.routes?.blogIndex || '/blog';
   const seen = new Set();
   const out = [];
   for (const post of posts || []) {
@@ -881,7 +894,7 @@ function postFilterCategories(posts, ctx) {
       const slug = slugOf(raw);
       if (!slug || seen.has(slug)) continue;
       seen.add(slug);
-      out.push({ id: slug, name: categoryLabel(slug), href: `${base}?category=${encodeURIComponent(slug)}` });
+      out.push({ id: slug, name: categoryLabel(slug), href: blogCategoryHref(slug, ctx) });
     }
   }
   return out;
@@ -936,7 +949,7 @@ function planListings(sp, index, { products = [], posts = [], categories = [], c
  * ('catalog' or 'posts'). A `listing.group` element groups a product listing by category.
  * `sort=latest` orders posts newest first. `hide=empty` on a post listing root removes that root when nothing was
  * selected; it does not apply to a posts page that has no listing root. A `listing.filter` on a posts-only page
- * lists each category slug the posts use, once some post stores `categories` as an array and the seed sets `blog.categoryLinks` true (dark by default: the links need an archive route that serves `?category=`).
+ * lists each category slug the posts use, once some post stores `categories` as an array and the seed sets `blog.categoryLinks` true (dark by default). The link is the blog category route when the resolved routes include it, and `?category=` on the blog index otherwise.
  * @param {string|HtmlIndex} html
  * @param {{products?: object[], posts?: object[], categories?: object[], ctx: object, source?: 'catalog'|'posts'}} data
  * @returns {string|HtmlIndex}
@@ -1137,7 +1150,7 @@ export function fillPost(html, { post, posts = [], products = [], categories = [
  * whole page is the listing; pass `kind` as the page kind of the seed.
  */
 export function fillPage(html, { kind = '', products = [], posts = [], categories = [], ctx }) {
-  const source = kind === 'blog-index' ? 'posts' : kind === 'product-index' || kind === 'product-category' ? 'catalog' : '';
+  const source = kind === 'blog-index' || kind === 'blog-category' ? 'posts' : kind === 'product-index' || kind === 'product-category' ? 'catalog' : '';
   const page = runStages(compileHtml(html), [
     (sp, index) => planWhen(sp, index, ctx),
     (sp, index) => planPinned(sp, index, { products, categories, ctx }),

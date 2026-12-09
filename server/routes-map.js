@@ -23,6 +23,7 @@ const PATH_KEYS = Object.freeze([
     'legalPrivacy',
     'legalCookies',
     'partners',
+    'blogCategory',
 ]);
 
 const TABLE = Object.freeze({
@@ -40,6 +41,7 @@ const TABLE = Object.freeze({
     legalPrivacy: Object.freeze({ nb: '/personvern', en: '/privacy', sv: '/integritetspolicy', da: '/privatlivspolitik', de: '/datenschutz' }),
     legalCookies: Object.freeze({ nb: '/informasjonskapsler', en: '/cookies', sv: '/cookies', da: '/cookies', de: '/cookies' }),
     partners: Object.freeze({ nb: '/partnere', en: '/partners', sv: '/partner', da: '/partnere', de: '/partner' }),
+    blogCategory: Object.freeze({ nb: '/blogg/kategori/:slug', en: '/blog/category/:slug', sv: '/blogg/kategori/:slug', da: '/blog/kategori/:slug', de: '/blog/kategorie/:slug' }),
 });
 
 function column(language) {
@@ -75,6 +77,7 @@ const ROUTE_KINDS = Object.freeze({
     legalCookies: Object.freeze(['legal']),
     // Rendered by the CMS, not a template kind. A client page on this path is a collision.
     partners: Object.freeze([]),
+    blogCategory: Object.freeze(['blog-category']),
 });
 
 const FUNNEL_KEYS = Object.freeze(['cart', 'checkout', 'orderConfirmation', 'account', 'booking']);
@@ -82,6 +85,7 @@ const DETAIL_KINDS = Object.freeze([
     Object.freeze(['product', 'product-page']),
     Object.freeze(['blogPost', 'blog-post']),
     Object.freeze(['productCategory', 'product-category']),
+    Object.freeze(['blogCategory', 'blog-category']),
 ]);
 
 /**
@@ -560,7 +564,42 @@ export function listContentRoutes(seed, store) {
         pushBuilt(rows, 'blogIndex', {}, routes, '', '');
     for (const post of publicPosts)
         pushBuilt(rows, 'blogPost', { slug: post.slug }, routes, post.id || '', post.updatedAt);
+    if (resolved) {
+        for (const slug of blogCategorySlugs(publicPosts))
+            pushBuilt(rows, 'blogCategory', { slug }, routes, slug, newestStamp(publicPosts.filter((post) => Array.isArray(post.categories) && post.categories.includes(slug)).map((post) => post.updatedAt)));
+    }
     return rows;
+}
+
+/** Category slugs on public posts, in first-seen order. The slug is already the stored form. */
+function blogCategorySlugs(posts) {
+    const seen = new Set();
+    const slugs = [];
+    for (const post of posts) {
+        if (!Array.isArray(post?.categories))
+            continue;
+        for (const slug of post.categories) {
+            const id = String(slug || '');
+            if (!id || seen.has(id))
+                continue;
+            seen.add(id);
+            slugs.push(id);
+        }
+    }
+    return slugs;
+}
+
+function newestStamp(values) {
+    let best = '';
+    let bestTime = -Infinity;
+    for (const value of values) {
+        const time = Date.parse(value);
+        if (Number.isFinite(time) && time > bestTime) {
+            bestTime = time;
+            best = value;
+        }
+    }
+    return best;
 }
 
 // Page renderers for these keys are added by later releases.

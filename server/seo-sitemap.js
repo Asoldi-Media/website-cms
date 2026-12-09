@@ -18,8 +18,9 @@ const KIND_FOR_KEY = Object.freeze({
   productCategory: 'product-category',
   blogIndex: 'blog-index',
   blogPost: 'blog-post',
+  blogCategory: 'blog-category',
 });
-const POST_KEYS = new Set(['blogIndex', 'blogPost']);
+const POST_KEYS = new Set(['blogIndex', 'blogPost', 'blogCategory']);
 const PRODUCT_KEYS = new Set(['productIndex', 'product', 'productCategory']);
 
 function decodeEntities(text) {

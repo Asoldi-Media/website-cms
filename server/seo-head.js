@@ -12,7 +12,7 @@ import { fromMinor, grossFromNet, minorFactor, toMinor } from './shop/money.js';
 import { productVariants, variantPricing, variantStockQty } from './shop/product.js';
 import { normalizeShopSettings, taxRateFor } from './shop/settings.js';
 
-const KINDS = new Set(['blog-post', 'product-page', 'product-index', 'product-category', 'blog-index']);
+const KINDS = new Set(['blog-post', 'product-page', 'product-index', 'product-category', 'blog-index', 'blog-category']);
 const LOCALES = { nb: 'nb_NO', no: 'nb_NO', nn: 'nb_NO', en: 'en_US', sv: 'sv_SE', da: 'da_DK', de: 'de_DE' };
 const META_PREFIX = /^(?:og|twitter|article|product):[\w:.-]+$/;
 const TITLE_MAX = 60;
@@ -73,7 +73,7 @@ function listingName(kind, entity, seed) {
   const given = text(entity?.title) || text(entity?.name) || text(entity?.category?.name);
   if (given) return given;
   const name = labels(seed);
-  return kind === 'blog-index' ? name.blog : name.products;
+  return kind === 'blog-index' || kind === 'blog-category' ? name.blog : name.products;
 }
 
 function documentTitle(kind, entity, seed) {
@@ -156,6 +156,7 @@ function routePath(seed, key, params = {}) {
   if (key === 'blogIndex') return '/blog';
   if (key === 'product' && params.slug) return `/products/${encodeURIComponent(params.slug)}`;
   if (key === 'blogPost' && params.slug) return `/blog/${encodeURIComponent(params.slug)}`;
+  if (key === 'blogCategory' && params.slug) return `/blog/category/${encodeURIComponent(params.slug)}`;
   return '';
 }
 
@@ -166,6 +167,10 @@ function entityPath(kind, entity, seed, path) {
   if (kind === 'product-page') return routePath(seed, 'product', { slug: entity?.id || '' });
   if (kind === 'product-index') return routePath(seed, 'productIndex');
   if (kind === 'blog-index') return routePath(seed, 'blogIndex');
+  if (kind === 'blog-category') {
+    const slug = text(entity?.slug) || text(entity?.id) || categoryRef(entity).id;
+    return slug ? routePath(seed, 'blogCategory', { slug }) : '';
+  }
   if (kind === 'product-category') {
     const id = categoryRef(entity).id;
     return id ? routePath(seed, 'productCategory', { slug: id }) : '';
@@ -323,7 +328,7 @@ function productLd(entity, origin, canonical, description, shop) {
 }
 
 function listLd(kind, entity, seed, origin) {
-  const posts = kind === 'blog-index';
+  const posts = kind === 'blog-index' || kind === 'blog-category';
   const elements = [];
   for (const item of Array.isArray(entity?.items) ? entity.items : []) {
     if (!item || typeof item !== 'object') continue;

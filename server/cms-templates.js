@@ -70,6 +70,7 @@ const postInner = `
 
 const BY_KIND = {
     'blog-index': shell('blog-index', 'Blogg', indexInner('Blogg')),
+    'blog-category': shell('blog-category', 'Kategori', indexInner('Kategori').replace('<h1>Kategori</h1>', `<h1 ${SLOT}="page.title">Kategori</h1>`)),
     'blog-post': shell('blog-post', 'Innlegg', postInner),
     'product-index': shell('product-index', 'Produkter', indexInner('Produkter')),
     'product-page': shell('product-page', 'Produkt', productInner),
