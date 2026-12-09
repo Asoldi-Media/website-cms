@@ -451,17 +451,58 @@ test('the header sits above the drawer and the sheet, and above nothing that cov
   assert.ok(headerLayer > 0);
   assert.match(panel, /Popover label=\{t\('siteEditor.blocks.title'\)\}/);
 
-  for (const presentation of ['drawer', 'sheet']) {
-    renderInspector({ presentation, selected: TEXT });
-    assert.equal(await waitFor(() => document.querySelector('[role="dialog"]')), true, presentation);
-    const dialog = document.querySelector('[role="dialog"]');
-    const own = layer(dialog.getAttribute('class'));
-    assert.ok(own > 0, presentation);
-    assert.ok(own < headerLayer, `${presentation} layer ${own} must stay below the header layer ${headerLayer}`);
-    // Dialogs that cover the editor (media picker, modals) use layer 50 and stay above both.
-    assert.ok(own < 50, presentation);
-  }
+  renderInspector({ presentation: 'drawer', selected: TEXT });
+  assert.equal(await waitFor(() => document.querySelector('[role="dialog"]')), true);
+  const own = layer(document.querySelector('[role="dialog"]').getAttribute('class'));
+  assert.ok(own > 0);
+  assert.ok(own < headerLayer, `drawer layer ${own} must stay below the header layer ${headerLayer}`);
+  // Dialogs that cover the editor (media picker, modals) use layer 50 and stay above the drawer.
+  assert.ok(own < 50);
   assert.ok(headerLayer < 50);
+
+  // The sheet is no layer: a layer in the root stacking context could reach under the header.
+  renderInspector({ presentation: 'sheet', selected: TEXT });
+  assert.equal(await waitFor(() => document.querySelector('[role="dialog"]')), true);
+  assert.equal(layer(document.querySelector('[role="dialog"]').getAttribute('class')), null);
+});
+
+test('the sheet is the last row of the stage, not a fixed or portaled layer that can reach the header', async () => {
+  const panel = read('client/panels/site/SiteEditorPanel.jsx');
+  const inspector = read('client/panels/site/SiteEditorInspector.jsx');
+  // No portal: the sheet renders where the panel puts the inspector.
+  assert.equal(/createPortal|react-dom'/.test(inspector), false);
+  // The stage becomes a column on phones so the sheet takes a row below the preview.
+  assert.match(panel, /mode\.inspector === 'sheet' \? ' flex-col'/);
+  // The inspector stays in the stage, after the preview, never in the header.
+  const stageAt = panel.indexOf('<div className={`relative flex flex-1 min-h-0 overflow-hidden');
+  const inspectorAt = panel.indexOf('<SiteEditorInspector');
+  const headerEnd = panel.indexOf('</header>');
+  assert.ok(headerEnd > 0 && stageAt > headerEnd && inspectorAt > stageAt);
+
+  const selected = { ...TEXT, sectionKey: 'sec-a' };
+  mount(ui.h('div', { id: 'editor', className: 'flex flex-col' },
+    ui.h('header', { className: 'relative z-20' }, 'header'),
+    ui.h('div', { id: 'stage', className: 'relative flex flex-1 min-h-0 flex-col' },
+      ui.h('div', { id: 'preview', className: 'flex-1 min-h-0' }, 'preview'),
+      inspectorNode({ presentation: 'sheet', selected }),
+    ),
+  ));
+  assert.equal(await waitFor(() => document.querySelector('[role="dialog"]')), true);
+  const dialog = document.querySelector('[role="dialog"]');
+  const classes = dialog.getAttribute('class').split(/\s+/);
+  const stage = document.getElementById('stage');
+  // Inline in the stage: a child of it, after the preview, and not a child of the body.
+  assert.equal(dialog.parentNode, stage);
+  assert.equal(dialog.previousElementSibling, document.getElementById('preview'));
+  assert.notEqual(dialog.parentNode, document.body);
+  assert.equal(document.getElementById('editor').querySelector('header').contains(dialog), false);
+  // Takes its own row, bounded by the stage so the preview keeps room.
+  for (const name of ['fixed', 'absolute', 'sticky']) assert.equal(classes.includes(name), false, name);
+  assert.equal(classes.some((name) => /^(?:bottom|top|inset)-/.test(name) || /^z-/.test(name)), false);
+  assert.ok(classes.includes('shrink-0'));
+  assert.ok(classes.includes('max-h-[60%]'));
+  assert.equal(dialog.style.maxHeight, '');
+  assert.equal(dialog.style.position, '');
 });
 
 test('the reopen control appears only for a hidden drawer or sheet that keeps its selection', () => {
@@ -489,6 +530,60 @@ test('the same element follows a new value unless an edit is pending', async () 
   updateInspector({ presentation: 'drawer', selected: { ...fresh, value: 'Annen tekst fra siden' } });
   await later();
   assert.equal(document.querySelector('#inspector-text').value, 'Skrevet av brukeren');
+});
+
+test('a value that is not a string never throws while the same element resyncs', async () => {
+  const numeric = { key: 'n/1', kind: 'text', value: 42, chip: 'Tall', route: '/om' };
+  for (const presentation of ['side', 'drawer', 'sheet']) {
+    renderInspector({ presentation, selected: numeric });
+    assert.equal(await waitFor(() => document.querySelector('#inspector-text')?.value === '42'), true, presentation);
+    updateInspector({ presentation, selected: { ...numeric, value: 7, href: 5 } });
+    assert.equal(await waitFor(() => document.querySelector('#inspector-text')?.value === '7'), true, presentation);
+    updateInspector({ presentation, selected: { ...numeric, value: null } });
+    assert.equal(await waitFor(() => document.querySelector('#inspector-text')?.value === ''), true, presentation);
+    updateInspector({ presentation, selected: { ...numeric, value: { odd: true } } });
+    await later();
+    assert.ok(document.querySelector('#inspector-text'), presentation);
+  }
+  const locked = { key: 'p/1', kind: 'text', value: 120, chip: 'Pris', route: '/b', lock: { locked: true, reason: 'cms-slot', slot: 'price', productId: 'p-1', tab: 'ecommerce' } };
+  renderInspector({ presentation: 'drawer', selected: locked });
+  assert.equal(await waitFor(() => document.querySelector('#inspector-product-price')?.value === '120'), true);
+  updateInspector({ presentation: 'drawer', selected: { ...locked, value: 130 } });
+  assert.equal(await waitFor(() => document.querySelector('#inspector-product-price')?.value === '130'), true);
+});
+
+test('a price entry that is not saved yet survives a new value for the same element, and a save releases it', async () => {
+  const locked = { key: 'p/1', kind: 'text', value: '120 kr', chip: 'Pris', route: '/b', lock: { locked: true, reason: 'cms-slot', slot: 'price', productId: 'p-1', tab: 'ecommerce' } };
+  const saved = [];
+  const props = (value) => ({ presentation: 'drawer', selected: { ...locked, value }, onProductPriceSave(id, price) { saved.push([id, price]); } });
+  renderInspector(props('120 kr'));
+  assert.equal(await waitFor(() => document.querySelector('#inspector-product-price')?.value === '120'), true);
+  typeInto(document.querySelector('#inspector-product-price'), '99');
+  updateInspector(props('125 kr'));
+  await later();
+  assert.equal(document.querySelector('#inspector-product-price').value, '99');
+  const save = [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Lagre');
+  save.click();
+  assert.deepEqual(saved, [['p-1', '99']]);
+  updateInspector(props('130 kr'));
+  assert.equal(await waitFor(() => document.querySelector('#inspector-product-price')?.value === '130'), true);
+  // A different element always starts from its own value.
+  typeInto(document.querySelector('#inspector-product-price'), '77');
+  updateInspector({ ...props('140 kr'), selected: { ...locked, key: 'p/2', value: '140 kr' } });
+  assert.equal(await waitFor(() => document.querySelector('#inspector-product-price')?.value === '140'), true);
+});
+
+test('escape tells the panel it was a keyboard close, and the panel moves focus to the reopen button', async () => {
+  const how = [];
+  renderInspector({ presentation: 'sheet', selected: TEXT, onClose(arg) { how.push(arg); } });
+  assert.equal(await waitFor(() => document.querySelector('#inspector-text')), true);
+  keydown(document.querySelector('#inspector-text'), 'Escape');
+  assert.deepEqual(how, [{ keyboard: true }]);
+  const panel = read('client/panels/site/SiteEditorPanel.jsx');
+  assert.match(panel, /onInspectorClose\(how\)/);
+  assert.match(panel, /Boolean\(how\?\.keyboard\) && next\.panelHidden/);
+  assert.match(panel, /<Button ref=\{reopenRef\}[^>]*icon=\{PanelRightOpen\}/);
+  assert.match(panel, /reopenRef\.current\?\.focus\?\.\(\)/);
 });
 
 test('escape and the close button commit the pending text before the panel closes', async () => {
@@ -553,7 +648,7 @@ test('an uncommitted edit survives a presentation change', async () => {
   assert.equal(priceCalls.length, 0);
 });
 
-test('the first field takes autofocus, the chip is shown, and the sheet height uses dvh', async () => {
+test('the first field takes autofocus and the chip is shown', async () => {
   const picked = { ...TEXT, chip: 'Ingress' };
   assert.equal(inspectorAutofocusId(picked), 'inspector-text');
   assert.equal(inspectorAutofocusId({ kind: 'section', key: 's' }), 'inspector-section');
@@ -569,8 +664,7 @@ test('the first field takes autofocus, the chip is shown, and the sheet height u
     const labelled = document.getElementById(dialog.getAttribute('aria-labelledby'));
     assert.equal(labelled?.textContent, 'Redigering', presentation);
     if (presentation === 'sheet') {
-      assert.match(dialog.className, /max-h-\[70vh\]/);
-      assert.equal(dialog.style.maxHeight, '70dvh');
+      assert.match(dialog.className, /max-h-\[60%\]/);
       const close = dialog.querySelector('button[aria-label]');
       close.focus();
       const tab = keydown(close, 'Tab', { shiftKey: true });

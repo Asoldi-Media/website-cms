@@ -135,6 +135,14 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
     const [selected, setSelected] = useState(null);
     const [selectedSection, setSelectedSection] = useState('');
     const [panelHidden, setPanelHidden] = useState(false);
+    const reopenRef = useRef(null);
+    const focusReopenRef = useRef(false);
+    useEffect(() => {
+        if (!panelHidden || !focusReopenRef.current)
+            return;
+        focusReopenRef.current = false;
+        reopenRef.current?.focus?.();
+    }, [panelHidden]);
     const [mediaOpen, setMediaOpen] = useState(false);
     const [mediaTarget, setMediaTarget] = useState(null);
     const [unmarkedTip, setUnmarkedTip] = useState(false);
@@ -441,8 +449,10 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
         setPanelHidden(false);
         postToIframe({ type: 'asoldi-editor-clear-select' });
     }
-    function onInspectorClose() {
+    function onInspectorClose(how) {
         const next = applyInspectorClose({ presentation: mode.inspector, selected, selectedSection });
+        // A keyboard close would leave focus on the page body, so it moves to the reopen button.
+        focusReopenRef.current = Boolean(how?.keyboard) && next.panelHidden;
         setSelected(next.selected);
         setSelectedSection(next.selectedSection);
         setPanelHidden(next.panelHidden);
@@ -526,7 +536,7 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
             </div>
           </div>)}
         </Popover>
-        {inspectorCanReopen({ presentation: mode.inspector, selected, panelHidden }) ? (<Button variant="secondary" size="sm" icon={PanelRightOpen} onClick={() => setPanelHidden(false)}>{t('siteEditor.inspector.open')}</Button>) : null}
+        {inspectorCanReopen({ presentation: mode.inspector, selected, panelHidden }) ? (<Button ref={reopenRef} variant="secondary" size="sm" icon={PanelRightOpen} onClick={() => setPanelHidden(false)}>{t('siteEditor.inspector.open')}</Button>) : null}
         <button type="button" onClick={undo} className="p-2 rounded-md text-neutral-600 hover:bg-neutral-100" title="Angre">
           <Undo2 size={16}/>
         </button>
@@ -549,7 +559,7 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
       {markerMissing && (<div className="px-4 py-2 text-sm bg-amber-50 text-amber-900 border-b border-amber-200">
           {t('copy.markersMissing')}
         </div>)}
-      <div className="relative flex flex-1 min-h-0 overflow-hidden">
+      <div className={`relative flex flex-1 min-h-0 overflow-hidden${mode.inspector === 'sheet' ? ' flex-col' : ''}`}>
         <div ref={canvasRef} className="flex-1 min-w-0 min-h-0 bg-neutral-100 overflow-hidden">
           <div style={{ width: clipWidth, height: clipHeight, overflow: 'hidden' }}>
             <div style={frameCss}>

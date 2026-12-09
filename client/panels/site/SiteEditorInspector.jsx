@@ -1,6 +1,5 @@
 /** Side inspector for the selected visual-editor element. */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { Image as ImageIcon, X } from 'lucide-react';
 import { t } from '../../i18n/index.js';
 import { navigate, toHash } from '../../app/router.js';
@@ -29,6 +28,12 @@ const inputClass = 'w-full rounded-md border border-neutral-200 bg-white px-3 py
 function focusAttr(selected, id) {
   return inspectorAutofocusId(selected) === id ? { 'data-autofocus': 'true' } : null;
 }
+
+/** Field values arrive from the preview and may not be strings. */
+function asText(value) {
+  return String(value ?? '');
+}
+const PRICE_CHARS = /[^0-9.,-]/g;
 
 function selectionId(selected) {
   if (!selected) return '';
@@ -114,10 +119,12 @@ function PanelHeading({ titleId, title, chip }) {
 
 /**
  * Drawer or sheet. Neither is modal: no scrim, no focus trap.
- * Escape and the close button call onClose, which commits pending text first.
- * Both sit on layer 10, below the editor header (layer 20), so the blocks list that
- * opens from the header is never covered. Dialogs that must cover the editor use layer 50.
- * Sheet height uses dvh, with the 70vh class as the fallback when dvh is ignored.
+ * Escape and the close button call onClose with `{ keyboard }`; onClose commits pending text first.
+ * The drawer is an absolute layer (10) inside the stage, below the editor header (layer 20), so the
+ * blocks list that opens from the header is never covered. Dialogs that must cover the editor use layer 50.
+ * The sheet is not a layer at all: it is the last row of the stage, which the panel lays out as a
+ * column on phones. It takes at most 60% of the stage, so the preview keeps the rest and the sheet
+ * can never reach the header, however many rows the header wraps to.
  */
 function InspectorFrame({ presentation, title, chip, onClose, children }) {
   const chrome = inspectorChrome(presentation);
@@ -134,7 +141,7 @@ function InspectorFrame({ presentation, title, chip, onClose, children }) {
     const onKey = (event) => {
       if (event.key !== 'Escape') return;
       event.stopPropagation();
-      closeRef.current?.();
+      closeRef.current?.({ keyboard: true });
     };
     const node = ref.current;
     node?.addEventListener('keydown', onKey);
@@ -144,7 +151,7 @@ function InspectorFrame({ presentation, title, chip, onClose, children }) {
     };
   }, [chrome.trapFocus]);
   const sheet = presentation === 'sheet';
-  const panel = (
+  return (
     <div
       ref={ref}
       role={chrome.role}
@@ -152,20 +159,16 @@ function InspectorFrame({ presentation, title, chip, onClose, children }) {
       aria-labelledby={titleId}
       tabIndex={-1}
       className={sheet
-        ? 'fixed inset-x-0 bottom-0 z-10 flex max-h-[70vh] flex-col overflow-hidden border-t border-neutral-200 bg-white text-neutral-900 shadow-cms-raised'
+        ? 'flex max-h-[60%] min-h-0 shrink-0 flex-col overflow-hidden border-t border-neutral-200 bg-white text-neutral-900 shadow-cms-raised'
         : 'absolute inset-y-0 right-0 z-10 flex w-80 max-w-[calc(100%-3rem)] min-h-0 flex-col border-l border-neutral-200 bg-white text-neutral-900 shadow-cms-raised'}
-      style={sheet ? { maxHeight: '70dvh' } : undefined}
     >
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-neutral-200 px-4 py-3">
         <PanelHeading titleId={titleId} title={title} chip={chip}/>
-        <IconButton label={t('siteEditor.close')} icon={X} size="sm" onClick={onClose}/>
+        <IconButton label={t('siteEditor.close')} icon={X} size="sm" onClick={(event) => onClose({ keyboard: event?.detail === 0 })}/>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
     </div>
   );
-  if (!sheet) return panel;
-  const target = typeof document !== 'undefined' ? document.body : null;
-  return target ? createPortal(panel, target) : panel;
 }
 
 /**
@@ -176,35 +179,35 @@ function InspectorFrame({ presentation, title, chip, onClose, children }) {
 export function SiteEditorInspector({ selected, onClose, onTextChange, onHrefChange, onPickMedia, onSectionAction, onOpenTab, onProductPriceSave, presentation = 'side', panelHidden = false }) {
   const id = selectionId(selected);
   const [seenId, setSeenId] = useState(id);
-  const [text, setText] = useState(() => selected?.value || '');
-  const [href, setHref] = useState(() => selected?.href || '');
-  const [price, setPrice] = useState(() => String(selected?.value || '').replace(/[^0-9.,-]/g, ''));
-  const [seenValue, setSeenValue] = useState(() => selected?.value || '');
-  const [seenHref, setSeenHref] = useState(() => selected?.href || '');
+  const [text, setText] = useState(() => asText(selected?.value));
+  const [href, setHref] = useState(() => asText(selected?.href));
+  const [price, setPrice] = useState(() => asText(selected?.value).replace(PRICE_CHARS, ''));
+  const [seenValue, setSeenValue] = useState(() => asText(selected?.value));
+  const [seenHref, setSeenHref] = useState(() => asText(selected?.href));
   const textRef = useRef(text);
   const hrefRef = useRef(href);
   const pendingText = useRef(false);
   const pendingHref = useRef(false);
+  const pendingPrice = useRef(false);
   if (seenId !== id) {
     pendingText.current = false;
     pendingHref.current = false;
+    pendingPrice.current = false;
     setSeenId(id);
-    setText(selected?.value || '');
-    setHref(selected?.href || '');
-    setPrice(String(selected?.value || '').replace(/[^0-9.,-]/g, ''));
-    setSeenValue(selected?.value || '');
-    setSeenHref(selected?.href || '');
+    setText(asText(selected?.value));
+    setHref(asText(selected?.href));
+    setPrice(asText(selected?.value).replace(PRICE_CHARS, ''));
+    setSeenValue(asText(selected?.value));
+    setSeenHref(asText(selected?.href));
   } else if (selected) {
     // Same element, new value (for example after the preview reloaded): follow it
     // unless an edit that is not committed yet would be overwritten.
-    const nextValue = selected.value || '';
-    const nextHref = selected.href || '';
+    const nextValue = asText(selected.value);
+    const nextHref = asText(selected.href);
     if (nextValue !== seenValue) {
       setSeenValue(nextValue);
-      if (!pendingText.current) {
-        setText(nextValue);
-        setPrice(nextValue.replace(/[^0-9.,-]/g, ''));
-      }
+      if (!pendingText.current) setText(nextValue);
+      if (!pendingPrice.current) setPrice(nextValue.replace(PRICE_CHARS, ''));
     }
     if (nextHref !== seenHref) {
       setSeenHref(nextHref);
@@ -253,9 +256,9 @@ export function SiteEditorInspector({ selected, onClose, onTextChange, onHrefCha
     write(priceNode.current, price);
   });
 
-  const requestClose = () => {
+  const requestClose = (how) => {
     commitPending();
-    onClose?.();
+    onClose?.(how);
   };
   const editText = (value) => {
     textRef.current = value;
@@ -270,7 +273,16 @@ export function SiteEditorInspector({ selected, onClose, onTextChange, onHrefCha
     onHrefChange?.(value, { commit: false });
   };
 
-  const fields = selected ? (<InspectorFields selected={selected} text={text} href={href} price={price} textNode={textNode} hrefNode={hrefNode} priceNode={priceNode} onText={editText} onTextBlur={commitText} onHref={editHref} onHrefBlur={commitHref} onPrice={setPrice} onPickMedia={onPickMedia} onSectionAction={onSectionAction} onOpenTab={onOpenTab} onProductPriceSave={onProductPriceSave}/>) : null;
+  const editPrice = (value) => {
+    pendingPrice.current = true;
+    setPrice(value);
+  };
+  const savePrice = (productId, value) => {
+    pendingPrice.current = false;
+    onProductPriceSave?.(productId, value);
+  };
+
+  const fields = selected ? (<InspectorFields selected={selected} text={text} href={href} price={price} textNode={textNode} hrefNode={hrefNode} priceNode={priceNode} onText={editText} onTextBlur={commitText} onHref={editHref} onHrefBlur={commitHref} onPrice={editPrice} onPickMedia={onPickMedia} onSectionAction={onSectionAction} onOpenTab={onOpenTab} onProductPriceSave={savePrice}/>) : null;
   const title = t('siteEditor.inspector.title');
   const chip = selected?.chip || 'Element';
   if (presentation === 'drawer' || presentation === 'sheet') {
@@ -295,7 +307,7 @@ export function SiteEditorInspector({ selected, onClose, onTextChange, onHrefCha
         <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Redigering</p>
         <p className="text-sm font-medium text-neutral-900 truncate">{chip}</p>
       </div>
-      <button type="button" onClick={requestClose} className="p-1.5 rounded-md text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900" aria-label="Lukk panel">
+      <button type="button" onClick={() => requestClose()} className="p-1.5 rounded-md text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900" aria-label="Lukk panel">
         <X size={16}/>
       </button>
     </div>
