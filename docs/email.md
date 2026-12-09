@@ -304,9 +304,22 @@ how recent the last order is, tags, and list membership. A campaign may name one
 The segment only narrows the audience. Recipients stay the eligible contacts on the chosen lists,
 and the filters then keep the ones that match. There is no consent filter: eligibility is always
 required and is not a switch. The file stores the filters only, never an address, a contact name or
-a contact id. A preview is the count and at most five masked addresses. A segment id that is not
-stored, or a segment id when no segment store is configured, leaves the audience empty and the send
-is refused.
+a contact id. A preview is the count and at most five masked addresses.
+
+There is no HTTP route for segments. Callers use the segment store in the server module. A site
+holds at most 50 segments, and a name is at most 80 characters. A filter accepts an order count
+from 0 to 1,000, a last-order window from 1 to 3,650 days, at most 20 tags of 40 characters, and
+at most 50 list ids of 80 characters. Unknown filter keys are dropped when a known key remains. A
+filter set whose keys are all unknown is refused, and the error lists the dropped keys. The only
+empty filter is `{}`: it adds no extra constraint.
+
+A campaign that names no segment sends to the eligible contacts on the chosen lists. A segment
+saved with no filters (`{}`) still drops a lead that has no customer row. A segment id that is not
+stored, or a segment id when no segment store is configured, sends to nobody: the preview reports
+count 0 and `reason: segment_unavailable`, and the send is refused with 409 `segment_unavailable`.
+A stored segment whose filters are missing, not an object, only unknown keys, or not valid is
+unreadable. It matches nobody. The list skips that row and reports `damaged: true`. A later create,
+update or remove is refused and the file is left unchanged.
 
 ## Cart recovery
 

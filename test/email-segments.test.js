@@ -296,7 +296,7 @@ test('a segment can only narrow the list audience', () => {
   const segment = { filters: { orders: { min: 1 } } };
   const people = selectAudience({ leads, customers, listIds: ['list-news'] });
   const matched = applySegment({ people, customers, leads, segment, now: NOW });
-  const preview = previewSegment({ leads, customers, listIds: ['list-news'], segment, now: NOW });
+  const preview = previewSegment({ leads, customers, listIds: ['list-news'], segment, now: NOW, suppressed: () => false });
   assert.deepEqual(emailsOf(people), ['buyer@example.invalid', 'quiet@example.invalid']);
   assert.deepEqual(emailsOf(matched), ['buyer@example.invalid']);
   assert.equal(preview.count, 1);
@@ -312,7 +312,7 @@ test('a segment can only narrow the list audience', () => {
     manyCustomers.push(contact(email, 'eligible', { orderCount: 1 }));
     manyLeads.push(lead(email, 'list-news'));
   }
-  const wide = previewSegment({ leads: manyLeads, customers: manyCustomers, listIds: ['list-news'], segment: { filters: {} }, now: NOW });
+  const wide = previewSegment({ leads: manyLeads, customers: manyCustomers, listIds: ['list-news'], segment: { filters: {} }, now: NOW, suppressed: () => false });
   assert.equal(wide.count, 6);
   assert.equal(wide.samples.length, 5);
   assert.equal(wide.samples[0], maskEmail('m0@example.invalid'));
@@ -484,14 +484,22 @@ test('a campaign with a segmentId previews and sends to the narrowed audience, a
     assert.equal(copied.body.campaign.segmentId, segment.segment.id);
     assert.equal((await campaigns.preview(copied.body.campaign.id)).body.count, 1);
 
+    const none = segments.create({ name: 'Ingen', filters: { orders: { min: 1000 } } });
+    const noneCampaign = await campaigns.create({ name: 'Tom', subject: 'Tom', listIds: ['list-news'], segmentId: none.segment.id });
+    const nonePreview = await campaigns.preview(noneCampaign.body.campaign.id);
+    assert.equal(nonePreview.body.count, 0);
+    assert.equal(nonePreview.body.reason, undefined);
+    assert.equal((await campaigns.send(noneCampaign.body.campaign.id)).body.code, 'empty_audience');
+
     const missing = await campaigns.create({ name: 'Borte', subject: 'Borte', listIds: ['list-news'], segmentId: 'seg_missing' });
     assert.equal(missing.status, 201, JSON.stringify(missing.body));
     const missingPreview = await campaigns.preview(missing.body.campaign.id);
     assert.equal(missingPreview.body.count, 0);
+    assert.equal(missingPreview.body.reason, 'segment_unavailable');
     assert.deepEqual(missingPreview.body.samples, []);
     const refused = await campaigns.send(missing.body.campaign.id);
     assert.equal(refused.status, 409);
-    assert.equal(refused.body.code, 'empty_audience');
+    assert.equal(refused.body.code, 'segment_unavailable');
     assert.equal(readIntents(dir).items.filter((row) => row.campaignId === missing.body.campaign.id).length, 0);
 
     const bare = createEmailCampaigns({
@@ -510,7 +518,12 @@ test('a campaign with a segmentId previews and sends to the narrowed audience, a
       store: { getAllLeads: () => leads },
     });
     const unnamed = await bare.create({ name: 'Uten lager', subject: 'Uten', listIds: ['list-news'], segmentId: 'seg_anything' });
-    assert.equal((await bare.preview(unnamed.body.campaign.id)).body.count, 0);
+    const unnamedPreview = await bare.preview(unnamed.body.campaign.id);
+    assert.equal(unnamedPreview.body.count, 0);
+    assert.equal(unnamedPreview.body.reason, 'segment_unavailable');
+    const unnamedSend = await bare.send(unnamed.body.campaign.id);
+    assert.equal(unnamedSend.status, 409);
+    assert.equal(unnamedSend.body.code, 'segment_unavailable');
     const plain = await bare.create({ name: 'Vanlig', subject: 'Vanlig', listIds: ['list-news'] });
     assert.equal(plain.body.campaign.segmentId, '');
     assert.equal((await bare.preview(plain.body.campaign.id)).body.count, 2);
@@ -583,5 +596,131 @@ test('a campaign without a segment is unchanged', async () => {
     };
     assert.equal(JSON.stringify(got.body.campaign), JSON.stringify(expected));
     assert.equal((await campaigns.preview(old.id)).body.count, people.length);
+  });
+});
+
+test('a stored segment with unreadable filters matches nobody and a write is refused', async () => {
+  await withDir(async (dir) => {
+    const customers = [contact('buyer@example.invalid', 'eligible', { orderCount: 2, tags: ['vip'] })];
+    const leads = [lead('buyer@example.invalid', 'list-news')];
+    const store = createSegmentStore({ dataPath: dir, clock: () => NOW });
+    const { campaigns } = campaignEngine(dir, { customers, leads, segments: store });
+    const made = await campaigns.create({ name: 'Nyhet', subject: 'Nytt fra butikken', listIds: ['list-news'], segmentId: 'seg_bad' });
+    const open = await campaigns.create({ name: 'Alle', subject: 'Alle', listIds: ['list-news'] });
+    assert.equal((await campaigns.preview(open.body.campaign.id)).body.count, 1);
+    const file = emailSegmentsPath(dir);
+    mkdirSync(path.dirname(file), { recursive: true });
+    const shapes = {
+      missing: { id: 'seg_bad', name: 'Bad' },
+      string: { id: 'seg_bad', name: 'Bad', filters: 'x' },
+      null: { id: 'seg_bad', name: 'Bad', filters: null },
+      array: { id: 'seg_bad', name: 'Bad', filters: [] },
+      unknown: { id: 'seg_bad', name: 'Bad', filters: { region: 'oslo' } },
+      'bad value': { id: 'seg_bad', name: 'Bad', filters: { orders: { min: -1 } } },
+    };
+    for (const [label, row] of Object.entries(shapes)) {
+      const text = JSON.stringify({ version: 1, items: [row] });
+      writeFileSync(file, text);
+      assert.equal(store.get('seg_bad'), null, label);
+      assert.equal(store.get('seg_other').ok, false, label);
+      const listed = store.list();
+      assert.deepEqual(listed.items, [], label);
+      assert.equal(listed.damaged, true, label);
+      const preview = await campaigns.preview(made.body.campaign.id);
+      assert.equal(preview.body.count, 0, label);
+      assert.equal(preview.body.reason, undefined, label);
+      assert.deepEqual(preview.body.samples, [], label);
+      const sent = await campaigns.send(made.body.campaign.id);
+      assert.equal(sent.status, 409, label);
+      assert.equal(sent.body.code, 'empty_audience', label);
+      assert.equal(store.create({ name: 'Ny', filters: { orders: { min: 1 } } }).code, 'unreadable', label);
+      assert.equal(store.update('seg_bad', { name: 'Endret' }).code, 'unreadable', label);
+      assert.equal(store.update('seg_bad', { filters: { orders: { min: 1 } } }).code, 'unreadable', label);
+      assert.equal(store.remove('seg_bad').code, 'unreadable', label);
+      assert.equal(readFileSync(file, 'utf8'), text, label);
+    }
+
+    const mixed = JSON.stringify({
+      version: 1,
+      items: [
+        { id: 'seg_good', name: 'God', filters: { orders: { min: 1 } }, createdAt: AT, updatedAt: AT },
+        { id: 'seg_bad', name: 'Bad', filters: { status: 'suppressed' }, createdAt: AT, updatedAt: AT },
+      ],
+    });
+    writeFileSync(file, mixed);
+    const listed = store.list();
+    assert.equal(listed.damaged, true);
+    assert.equal(listed.items.length, 1);
+    assert.equal(listed.items[0].id, 'seg_good');
+    assert.deepEqual(listed.items[0].filters, { orders: { min: 1 } });
+    assert.equal(store.get('seg_bad'), null);
+    assert.equal(store.get('seg_good').ok, true);
+    const narrowed = await campaigns.create({ name: 'God', subject: 'God', listIds: ['list-news'], segmentId: 'seg_good' });
+    assert.equal((await campaigns.preview(narrowed.body.campaign.id)).body.count, 1);
+    assert.equal(store.remove('seg_good').code, 'unreadable');
+    assert.equal(store.create({ name: 'Ny', filters: { orders: { min: 1 } } }).code, 'unreadable');
+    assert.equal(readFileSync(file, 'utf8'), mixed);
+  });
+});
+
+test('a filter set of only unknown keys is refused and names the dropped keys', async () => {
+  const only = normalizeFilters({ status: 'suppressed' });
+  assert.equal(only.ok, false);
+  assert.equal(only.code, 'unknown_keys');
+  assert.equal(only.field, 'filters');
+  assert.deepEqual(only.dropped, ['status']);
+  const typo = normalizeFilters({ order: { min: 1 }, region: 'oslo' });
+  assert.equal(typo.ok, false);
+  assert.deepEqual(typo.dropped, ['order', 'region']);
+  const mixed = normalizeFilters({ orders: { min: 1 }, status: 'suppressed' });
+  assert.equal(mixed.ok, true);
+  assert.deepEqual(mixed.filters, { orders: { min: 1 } });
+  assert.deepEqual(normalizeFilters({}).filters, {});
+
+  await withDir((dir) => {
+    const store = createSegmentStore({ dataPath: dir, clock: () => NOW });
+    const refused = store.create({ name: 'Skjult', filters: { status: 'suppressed' } });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.code, 'unknown_keys');
+    assert.deepEqual(refused.dropped, ['status']);
+    assert.equal(existsSync(emailSegmentsPath(dir)), false);
+    const made = store.create({ name: 'Kjopere', filters: { orders: { min: 1 } } });
+    assert.equal(made.ok, true, JSON.stringify(made));
+    const before = readFileSync(emailSegmentsPath(dir), 'utf8');
+    const updated = store.update(made.segment.id, { filters: { status: 'suppressed', region: 'oslo' } });
+    assert.equal(updated.ok, false);
+    assert.equal(updated.code, 'unknown_keys');
+    assert.deepEqual(updated.dropped, ['status', 'region']);
+    assert.equal(readFileSync(emailSegmentsPath(dir), 'utf8'), before);
+    const kept = store.update(made.segment.id, { filters: { orders: { min: 2 }, status: 'suppressed' } });
+    assert.equal(kept.ok, true, JSON.stringify(kept));
+    assert.deepEqual(kept.segment.filters, { orders: { min: 2 } });
+  });
+});
+
+test('previewSegment is empty when suppressed is missing', () => {
+  const customers = [contact('buyer@example.invalid', 'eligible', { orderCount: 1 })];
+  const leads = [lead('buyer@example.invalid', 'list-news')];
+  const blocked = previewSegment({ leads, customers, listIds: ['list-news'], segment: { filters: {} }, now: NOW });
+  assert.deepEqual(blocked, { count: 0, samples: [] });
+  const open = previewSegment({ leads, customers, listIds: ['list-news'], segment: { filters: {} }, now: NOW, suppressed: () => false });
+  assert.equal(open.count, 1);
+});
+
+test('a segment name strips bidi overrides and line separators', async () => {
+  await withDir((dir) => {
+    const store = createSegmentStore({ dataPath: dir, clock: () => NOW });
+    const made = store.create({ name: 'Kjop\u202Eere\u202D', filters: { orders: { min: 1 } } });
+    assert.equal(made.ok, true, JSON.stringify(made));
+    assert.equal(made.segment.name, 'Kjopere');
+    const lines = store.create({ name: 'A\u2028B\u2029C', filters: { orders: { min: 1 } } });
+    assert.equal(lines.segment.name, 'ABC');
+    const zero = store.create({ name: 'Vi\u200Bp', filters: { orders: { min: 1 } } });
+    assert.equal(zero.segment.name, 'Vip');
+    assert.equal(store.create({ name: '\u202E\u2028\u200B', filters: { orders: { min: 1 } } }).code, 'missing_name');
+    const text = readFileSync(emailSegmentsPath(dir), 'utf8');
+    assert.equal(text.includes('\u202E'), false);
+    assert.equal(text.includes('\u2028'), false);
+    assert.equal(text.includes('\u200B'), false);
   });
 });

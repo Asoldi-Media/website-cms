@@ -3,9 +3,10 @@
  *
  * A campaign is a draft in {dataPath}/cms/email/campaigns.json. Its audience is the addresses on
  * the chosen lists that are eligible contacts, each address once. An optional segmentId names a
- * saved segment that only narrows that set. A segment id that is not stored matches nobody, and
- * so does any segmentId when no segment store was given. Nothing else can be added: the body
- * cannot name recipients. Preview returns the count and at most five masked addresses.
+ * saved segment that only narrows that set. When that id is not stored, or no segment store was
+ * given, preview and send answer segment_unavailable and the audience is empty. A stored segment
+ * that cannot be read also matches nobody. Nothing else can be added: the body cannot name
+ * recipients. Preview returns the count and at most five masked addresses.
  *
  * A campaign row, as the routes return it:
  *   { id, name, subject, preheader, html, listIds, segmentId, status, scheduledAt, sentAt, cancelledAt,
@@ -207,7 +208,11 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
         return { allowed: block?.allowed === true, reason: clean(block?.reason, 40) };
     }
 
-    /** The list audience, then the saved segment when segmentId is set. A missing segment matches nobody. */
+    /**
+     * The list audience, then the saved segment when segmentId is set.
+     * { people, reason? }. reason segment_unavailable: no store, or the id is not stored.
+     * A row that cannot be read (get returns null) is an empty audience with no reason.
+     */
     function audienceFor(listIds, segmentId) {
         const leads = store?.getAllLeads?.() || [];
         const rows = customers?.all?.() || [];
@@ -219,11 +224,15 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
         });
         const id = clean(segmentId, 80);
         if (!id)
-            return people;
-        const found = typeof segments?.get === 'function' ? segments.get(id) : null;
+            return { people };
+        if (typeof segments?.get !== 'function')
+            return { people: [], reason: 'segment_unavailable' };
+        const found = segments.get(id);
+        if (found === null)
+            return { people: [] };
         if (!found?.ok || !found.segment)
-            return [];
-        return applySegment({ people, customers: rows, leads, segment: found.segment, now: clock() });
+            return { people: [], reason: 'segment_unavailable' };
+        return { people: applySegment({ people, customers: rows, leads, segment: found.segment, now: clock() }) };
     }
 
     function origin() {
@@ -673,10 +682,11 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
         const row = read().items.find((item) => item?.id === clean(id, 80));
         if (!row)
             return fail(404, 'not_found');
-        const people = audienceFor(row.listIds, row.segmentId);
+        const audience = audienceFor(row.listIds, row.segmentId);
         return ok({
-            count: people.length,
-            samples: people.slice(0, PREVIEW_SAMPLES).map((person) => maskEmail(person.email)).filter(Boolean),
+            count: audience.people.length,
+            samples: audience.people.slice(0, PREVIEW_SAMPLES).map((person) => maskEmail(person.email)).filter(Boolean),
+            ...(audience.reason ? { reason: audience.reason } : {}),
         });
     }
 
@@ -707,10 +717,12 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
         if (!Array.isArray(existing.listIds) || !existing.listIds.length)
             return fail(400, 'missing_lists');
         const early = audienceFor(existing.listIds, existing.segmentId);
-        if (!early.length)
+        if (early.reason)
+            return fail(409, early.reason);
+        if (!early.people.length)
             return fail(409, 'empty_audience');
-        if (early.length > MAX_RECIPIENTS)
-            return fail(409, 'too_many', { count: early.length, limit: MAX_RECIPIENTS });
+        if (early.people.length > MAX_RECIPIENTS)
+            return fail(409, 'too_many', { count: early.people.length, limit: MAX_RECIPIENTS });
         if (read().items.filter((item) => RUNNING.has(item.status)).length >= MAX_RUNNING)
             return fail(409, 'campaign_running');
         const built = await buildMail(existing, { name: '', email: '' }, { now, kind: 'campaign' });
@@ -731,7 +743,10 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
                 return blockedNow;
             if (data.items.filter((item) => RUNNING.has(item.status)).length >= MAX_RUNNING)
                 return fail(409, 'campaign_running');
-            const people = audienceFor(row.listIds, row.segmentId);
+            const audience = audienceFor(row.listIds, row.segmentId);
+            if (audience.reason)
+                return fail(409, audience.reason);
+            const people = audience.people;
             if (!people.length)
                 return fail(409, 'empty_audience');
             if (people.length > MAX_RECIPIENTS)

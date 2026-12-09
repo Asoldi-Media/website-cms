@@ -9,7 +9,9 @@
  *
  * Every write is a read-modify-write under segments.json.lock. A missing file is an empty list.
  * A file that is there and cannot be read is an empty list on read and an error on write, so a
- * damaged file is never replaced with an empty one.
+ * damaged file is never replaced with an empty one. A row whose filters are missing, not an
+ * object, or refused by normalizeFilters is unreadable: get returns null and list sets damaged.
+ * A write is then refused and the file is left unchanged. Only a stored {} means no extra filter.
  */
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
@@ -32,6 +34,7 @@ const DAY_MAX = 3650;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PREVIEW_CAP = 5;
 const LOCK_WAIT_MS = 200;
+const FILTER_KEYS = new Set(['orders', 'lastOrder', 'tags', 'listIds']);
 /** Lower-cased tag text that is never a match, so a prototype name cannot hit a contact. */
 const NEVER_TAG = new Set(['__proto__', 'constructor', 'tostring']);
 
@@ -40,7 +43,7 @@ function clean(value, max = 80) {
 }
 
 function cleanName(value) {
-    return String(value ?? '').replace(/\p{Cc}/gu, '').trim();
+    return String(value ?? '').replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, '').trim();
 }
 
 function plain(value) {
@@ -157,8 +160,10 @@ function readListIds(value) {
 }
 
 /**
- * Unknown keys are dropped. A value that is present and not valid refuses the whole body
- * ({ ok:false, code:'bad_value', field }); it is never clamped or omitted.
+ * Unknown keys are dropped when a known key remains. A body whose keys are all unknown is refused
+ * ({ ok:false, code:'unknown_keys', field:'filters', dropped }) so it cannot be stored as {}.
+ * A value that is present and not valid refuses the whole body
+ * ({ ok:false, code:'bad_value', field }); it is never clamped or omitted. {} is kept: no extra filter.
  */
 export function normalizeFilters(raw) {
     if (!plain(raw))
@@ -191,6 +196,9 @@ export function normalizeFilters(raw) {
             return listIds;
         filters.listIds = listIds.value;
     }
+    const dropped = Object.keys(raw).filter((key) => !FILTER_KEYS.has(key));
+    if (dropped.length && !Object.keys(raw).some((key) => FILTER_KEYS.has(key)))
+        return { ok: false, code: 'unknown_keys', field: 'filters', dropped };
     return { ok: true, filters };
 }
 
@@ -326,8 +334,12 @@ export function applySegment({ people, customers, leads, segment, now } = {}) {
     return out;
 }
 
-/** Count and at most five masked addresses: the list audience, then the segment. */
+/** Count and at most five masked addresses: the list audience, then the segment.
+ *  Without a suppressed function the preview is empty, so a missing opt-out check cannot let anyone through.
+ */
 export function previewSegment({ leads, customers, listIds, segment, now, suppressed } = {}) {
+    if (typeof suppressed !== 'function')
+        return { count: 0, samples: [] };
     const people = selectAudience({ leads, customers, listIds, suppressed });
     const matched = applySegment({ people, customers, leads, segment, now });
     const samples = [];
@@ -351,7 +363,10 @@ function toStored(row) {
     const name = cleanName(row?.name);
     if (!id || !name)
         return null;
-    const normalized = normalizeFilters(plain(row?.filters) ? row.filters : {});
+    // A missing or non-object value is not the empty marker. Only a stored {} is.
+    if (!plain(row.filters))
+        return null;
+    const normalized = normalizeFilters(row.filters);
     if (!normalized.ok)
         return null;
     return {
@@ -361,6 +376,18 @@ function toStored(row) {
         createdAt: clean(row.createdAt, 40),
         updatedAt: clean(row.updatedAt, 40),
     };
+}
+
+/** Normalized rows, or null when any row cannot be stored. Callers must not drop that row. */
+function storedItems(items) {
+    const out = [];
+    for (const row of Array.isArray(items) ? items : []) {
+        const stored = toStored(row);
+        if (!stored)
+            return null;
+        out.push(stored);
+    }
+    return out;
 }
 
 /**
@@ -395,12 +422,9 @@ export function createSegmentStore({ dataPath, clock = () => Date.now() } = {}) 
     }
 
     function write(data) {
-        const items = [];
-        for (const row of Array.isArray(data?.items) ? data.items : []) {
-            const stored = toStored(row);
-            if (stored)
-                items.push(stored);
-        }
+        const items = storedItems(data?.items);
+        if (items === null)
+            throw Object.assign(new Error('The segment file could not be read.'), { code: 'segments_unreadable' });
         writeJsonAtomic(file, { version: 1, items });
     }
 
@@ -415,7 +439,10 @@ export function createSegmentStore({ dataPath, clock = () => Date.now() } = {}) 
         if (!held)
             return { ok: false, code: 'busy' };
         try {
-            return fn(readOrThrow());
+            const data = readOrThrow();
+            if (storedItems(data.items) === null)
+                return { ok: false, code: 'unreadable' };
+            return fn(data);
         }
         catch (error) {
             if (error?.code === 'segments_unreadable')
@@ -507,17 +534,21 @@ export function createSegmentStore({ dataPath, clock = () => Date.now() } = {}) 
         if (!row)
             return { ok: false, code: 'not_found' };
         const segment = toStored(row);
-        return segment ? { ok: true, segment } : { ok: false, code: 'bad_segment' };
+        return segment ? { ok: true, segment } : null;
     }
 
     function list() {
         const items = [];
+        let damaged = false;
         for (const row of read().items) {
             const segment = toStored(row);
-            if (segment)
-                items.push(segment);
+            if (!segment) {
+                damaged = true;
+                continue;
+            }
+            items.push(segment);
         }
-        return { ok: true, items };
+        return damaged ? { ok: true, items, damaged: true } : { ok: true, items };
     }
 
     return { create, update, remove, get, list };
