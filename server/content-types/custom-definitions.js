@@ -21,6 +21,19 @@
  * stored fields named, a field removal or a type change is refused, and so is a select that
  * drops an option. A stored field given as a plain key string carries no type: its type is
  * unknown, so a submitted field with that key is refused too.
+ *
+ * `existingKeys`, when omitted or null, means no stored types. When it is present and is not
+ * an array of non-empty strings, the definition is refused. A number, a string, an object or
+ * an array that holds something else is not treated as an empty list.
+ *
+ * A new field marked required is refused while entries may exist. So is a stored field that
+ * was optional, or whose required flag is absent, when it is now required. A plain key has
+ * no flag: that flag is unknown, and a required submission is refused. A new optional field
+ * is still accepted. A count of zero skips this.
+ *
+ * Stored select options are cleaned the same way as submitted options (markup dropped, inner
+ * spaces collapsed) before they are compared, so an option kept in that cleaned form is not
+ * treated as removed.
  */
 import { FIELD_TYPES, validateFieldDefinition } from '../field-types.js';
 import { htmlToText } from '../sanitize.js';
@@ -68,6 +81,24 @@ function asKeys(value) {
     for (const item of value) {
         if (typeof item === 'string' && item)
             keys.add(item);
+    }
+    return keys;
+}
+
+/**
+ * Stored type keys. Omitted and null mean none. A present value that is not an array of
+ * non-empty strings is null: it is unreadable, and it is not an empty list.
+ */
+function readStoredTypeKeys(value) {
+    if (value === undefined || value === null)
+        return new Set();
+    if (!Array.isArray(value))
+        return null;
+    const keys = new Set();
+    for (const item of value) {
+        if (typeof item !== 'string' || !item)
+            return null;
+        keys.add(item);
     }
     return keys;
 }
@@ -147,6 +178,11 @@ function isOptionalAddition(field, known) {
     return true;
 }
 
+/** One option, already trimmed, cleaned the same way a submitted option is. */
+function cleanOptionText(trimmed) {
+    return trimmed.length > OPTION_MAX ? trimmed : plainText(trimmed);
+}
+
 function prepareOptions(options) {
     if (!Array.isArray(options))
         return { options, duplicate: false, tooLong: false };
@@ -162,7 +198,7 @@ function prepareOptions(options) {
         const trimmed = item.trim();
         if (trimmed.length > OPTION_MAX)
             tooLong = true;
-        const text = trimmed.length > OPTION_MAX ? trimmed : plainText(trimmed);
+        const text = cleanOptionText(trimmed);
         if (text) {
             if (seen.has(text))
                 duplicate = true;
@@ -273,6 +309,11 @@ function storedKey(stored) {
     return '';
 }
 
+/** True only when the stored field object itself says required. A plain key has no flag. */
+function storedMarkedRequired(stored) {
+    return isPlain(stored) && own(stored, 'required') && stored.required === true;
+}
+
 /**
  * What `existingEntries` says. `given` is false when the parameter is missing.
  * `zero` is true only for a count of exactly 0. `fields` holds the stored fields that name
@@ -297,6 +338,7 @@ function readGuard(value) {
 }
 
 const NEED_FIELDS = 'Stored fields are required while entries may exist';
+const NEED_REQUIRED = 'Cannot add a required field while entries exist';
 
 function applyEntryGuard(fields, existingEntries, isStored, errors) {
     const guard = readGuard(existingEntries);
@@ -312,15 +354,20 @@ function applyEntryGuard(fields, existingEntries, isStored, errors) {
     const byKey = new Map();
     for (let index = 0; index < fields.length; index += 1)
         byKey.set(fields[index].key, { field: fields[index], index });
+    const storedKeys = new Set();
     for (const stored of guard.fields) {
         const key = storedKey(stored);
         if (!key)
             continue;
+        storedKeys.add(key);
         const found = byKey.get(key);
         if (!found) {
             errors.push({ path: 'fields', reason: `Cannot remove field ${key} while entries exist` });
             continue;
         }
+        // Missing, false, or a plain key (no flag) cannot become required.
+        if (found.field.required === true && !storedMarkedRequired(stored))
+            errors.push({ path: `fields[${found.index}].required`, reason: NEED_REQUIRED });
         // A stored field without a type (a plain key string) leaves its type unknown, so a
         // field kept under that key could have been retyped and is refused.
         if (!isPlain(stored) || typeof stored.type !== 'string' || !stored.type) {
@@ -338,9 +385,13 @@ function applyEntryGuard(fields, existingEntries, isStored, errors) {
             continue;
         }
         const next = new Set(Array.isArray(found.field.options) ? found.field.options : []);
-        const narrowed = stored.options.some((option) => typeof option === 'string' && !next.has(option.trim()));
+        const narrowed = stored.options.some((option) => typeof option === 'string' && !next.has(cleanOptionText(option.trim())));
         if (narrowed)
             errors.push({ path: `fields[${found.index}].options`, reason: 'Cannot narrow select options while entries exist' });
+    }
+    for (const { field, index } of byKey.values()) {
+        if (!storedKeys.has(field.key) && field.required === true)
+            errors.push({ path: `fields[${index}].required`, reason: NEED_REQUIRED });
     }
 }
 
@@ -348,7 +399,10 @@ function checkDefinition(raw, options) {
     if (!isPlain(raw))
         return { ok: false, errors: [{ path: '', reason: 'Must be an object' }], definition: null, note: null };
     const opts = isPlain(options) ? options : {};
-    const existing = asKeys(opts.existingKeys);
+    const storedTypes = readStoredTypeKeys(opts.existingKeys);
+    if (storedTypes === null)
+        return { ok: false, errors: [{ path: 'key', reason: 'Stored types are required' }], definition: null, note: null };
+    const existing = storedTypes;
     const builtIn = new Set([...asKeys(opts.builtInKeys), ...Object.keys(BUILT_IN_DEFINITIONS)]);
     const custom = customExisting(existing, builtIn);
     const errors = [];
@@ -412,10 +466,13 @@ function checkDefinition(raw, options) {
  * Whether a submitted content type is acceptable.
  * `existingKeys` counts toward the 20 custom types already stored for the site.
  * Built-in keys are always included, and a stored built-in key does not use a custom slot.
+ * Omitted or null means no stored types. A present value that is not an array of non-empty
+ * strings is refused.
  * `existingEntries` is a count, the stored fields, or `{ count, keys|fields }`.
  * Unless the count is provably zero, the stored fields must be named (a missing parameter
- * is accepted only for a key that is not stored yet), and then a field cannot be removed
- * or retyped.
+ * is accepted only for a key that is not stored yet), and then a field cannot be removed,
+ * retyped, or made required (including a new required field). Stored select options are
+ * compared after the same cleaning as submitted options.
  * Never throws.
  * @param {unknown} raw
  * @param {{ existingKeys?: string[], builtInKeys?: string[], existingEntries?: number | object[] | string[] | { count?: number, keys?: string[], fields?: object[] } }} [options]

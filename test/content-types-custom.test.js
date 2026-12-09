@@ -644,7 +644,120 @@ test('duplicate options, prototype, flags and a non-array existingKeys list', ()
 
   for (const existingKeys of [20, 'camps', { length: 20 }, { 0: 'k1' }]) {
     const result = validateDefinition(definition({ key: 'camps' }), { existingKeys });
-    assert.equal(result.ok, true);
-    assert.equal(result.definition.key, 'camps');
+    assert.equal(result.ok, false);
+    assert.deepEqual(result, {
+      ok: false,
+      errors: [{ path: 'key', reason: 'Stored types are required' }],
+      definition: null,
+      note: null,
+    });
   }
+});
+
+test('a present but unreadable existingKeys list is refused, an absent one is not', () => {
+  const unreadable = [20, 'camps', { length: 20 }, { 0: 'k1' }, ['k1', 2], [''], ['camps', ''], [null], [undefined]];
+  for (const existingKeys of unreadable) {
+    const result = validateDefinition(definition(), { existingKeys });
+    assert.deepEqual(result, {
+      ok: false,
+      errors: [{ path: 'key', reason: 'Stored types are required' }],
+      definition: null,
+      note: null,
+    }, JSON.stringify(existingKeys));
+  }
+  assert.equal(validateDefinition(definition()).ok, true);
+  assert.equal(validateDefinition(definition(), { existingKeys: undefined }).ok, true);
+  assert.equal(validateDefinition(definition(), { existingKeys: null }).ok, true);
+  assert.equal(validateDefinition(definition(), { existingKeys: [] }).ok, true);
+  assert.equal(validateDefinition(definition(), { existingKeys: ['tents'] }).ok, true);
+});
+
+test('a new required field is refused over existing entries, an optional one is accepted, and a count of zero accepts both', () => {
+  const stored = [{ key: 'title', type: 'text' }];
+  const entries = { existingKeys: ['camps'], existingEntries: { count: 2, fields: stored } };
+  const required = validateDefinition(definition({
+    fields: [
+      { key: 'title', type: 'text', label: 'Title' },
+      { key: 'note', type: 'text', label: 'Note', required: true },
+    ],
+  }), entries);
+  assert.equal(required.ok, false);
+  assert.deepEqual(required.errors, [{ path: 'fields[1].required', reason: 'Cannot add a required field while entries exist' }]);
+
+  const optional = validateDefinition(definition({
+    fields: [
+      { key: 'title', type: 'text', label: 'Title' },
+      { key: 'note', type: 'text', label: 'Note' },
+    ],
+  }), entries);
+  assert.equal(optional.ok, true);
+  assert.equal(optional.definition.fields[1].required, false);
+
+  const atZero = validateDefinition(definition({
+    fields: [
+      { key: 'title', type: 'text', label: 'Title' },
+      { key: 'note', type: 'text', label: 'Note', required: true },
+      { key: 'extra', type: 'text', label: 'Extra' },
+    ],
+  }), { existingKeys: ['camps'], existingEntries: { count: 0, fields: stored } });
+  assert.equal(atZero.ok, true);
+  assert.equal(atZero.definition.fields[1].required, true);
+  assert.equal(atZero.definition.fields[2].required, false);
+});
+
+test('an optional stored field cannot become required while entries exist', () => {
+  const requiredNow = [{ key: 'title', type: 'text', label: 'Title', required: true }];
+  const reason = 'Cannot add a required field while entries exist';
+  for (const fields of [
+    [{ key: 'title', type: 'text', required: false }],
+    [{ key: 'title', type: 'text' }],
+  ]) {
+    const result = validateDefinition(definition({ fields: requiredNow }), {
+      existingKeys: ['camps'],
+      existingEntries: { count: 1, fields },
+    });
+    assert.equal(result.ok, false, JSON.stringify(fields));
+    assert.deepEqual(result.errors, [{ path: 'fields[0].required', reason }]);
+  }
+  const plain = validateDefinition(definition({ fields: requiredNow }), {
+    existingKeys: ['camps'],
+    existingEntries: ['title'],
+  });
+  assert.equal(plain.ok, false);
+  assert.equal(plain.errors.some((error) => error.path === 'fields[0].required' && error.reason === reason), true);
+  assert.equal(plain.errors.some((error) => error.path === 'fields[0].type' && error.reason === 'Stored field type is required while entries exist'), true);
+
+  const already = validateDefinition(definition({ fields: requiredNow }), {
+    existingKeys: ['camps'],
+    existingEntries: { count: 1, fields: [{ key: 'title', type: 'text', required: true }] },
+  });
+  assert.equal(already.ok, true);
+
+  const atZero = validateDefinition(definition({ fields: requiredNow }), {
+    existingKeys: ['camps'],
+    existingEntries: { count: 0, fields: [{ key: 'title', type: 'text', required: false }] },
+  });
+  assert.equal(atZero.ok, true);
+  assert.equal(atZero.definition.fields[0].required, true);
+});
+
+test('a stored option kept in its cleaned form is not seen as removed', () => {
+  const options = ['  North   shore  ', ' <b>East</b>   bay '];
+  const result = validateDefinition(definition({
+    fields: [
+      { key: 'title', type: 'text', label: 'Title' },
+      { key: 'shore', type: 'select', label: 'Shore', options },
+    ],
+  }), {
+    existingKeys: ['camps'],
+    existingEntries: {
+      count: 2,
+      fields: [
+        { key: 'title', type: 'text' },
+        { key: 'shore', type: 'select', options },
+      ],
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.definition.fields[1].options, ['North shore', 'East bay']);
 });
