@@ -4,7 +4,7 @@ import { Monitor, Smartphone, Tablet, Undo2, Redo2, Globe } from 'lucide-react';
 import { t } from '../../i18n/index.js';
 import { Button, Popover } from '../../ui/index.js';
 import { MediaPicker } from '../shared/MediaPanel.jsx';
-import { deviceFrame, deviceLabelKey, frameStyle, layoutMode } from './editor-layout.js';
+import { applyInspectorClose, applyPreviewSelect, deviceFrame, deviceLabelKey, frameStyle, layoutMode, nextPaletteOpen } from './editor-layout.js';
 import { SiteEditorInspector } from './SiteEditorInspector.jsx';
 const API = '/api/cms';
 const DEVICES = [
@@ -134,6 +134,7 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
     const [hasMarkers, setHasMarkers] = useState(true);
     const [selected, setSelected] = useState(null);
     const [selectedSection, setSelectedSection] = useState('');
+    const [panelHidden, setPanelHidden] = useState(false);
     const [mediaOpen, setMediaOpen] = useState(false);
     const [mediaTarget, setMediaTarget] = useState(null);
     const [unmarkedTip, setUnmarkedTip] = useState(false);
@@ -236,12 +237,16 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
                 setMediaOpen(true);
             }
             if (data.type === 'asoldi-editor-select') {
-                setSelected(data.selection || null);
-                setSelectedSection(data.selection?.sectionKey || '');
+                const next = applyPreviewSelect(data.selection || null);
+                setSelected(next.selected);
+                setSelectedSection(next.selectedSection);
+                setPanelHidden(next.panelHidden);
                 setUnmarkedTip(false);
             }
-            if (data.type === 'asoldi-editor-select-section')
+            if (data.type === 'asoldi-editor-select-section') {
                 setSelectedSection(data.key || '');
+                if (data.key) setPanelHidden(false);
+            }
             if (data.type === 'asoldi-editor-unmarked') {
                 setUnmarkedTip(true);
                 setTimeout(() => setUnmarkedTip(false), 2200);
@@ -433,7 +438,15 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
     function clearSelection() {
         setSelected(null);
         setSelectedSection('');
+        setPanelHidden(false);
         postToIframe({ type: 'asoldi-editor-clear-select' });
+    }
+    function onInspectorClose() {
+        const next = applyInspectorClose({ presentation: mode.inspector, selected, selectedSection });
+        setSelected(next.selected);
+        setSelectedSection(next.selectedSection);
+        setPanelHidden(next.panelHidden);
+        if (!next.selected) postToIframe({ type: 'asoldi-editor-clear-select' });
     }
     function handleSectionAction(action) {
         const sectionKey = selected?.sectionKey || selectedSection;
@@ -480,6 +493,7 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
             setRoute(e.target.value);
             setSelected(null);
             setSelectedSection('');
+            setPanelHidden(false);
             setIframeNonce((n) => n + 1);
         }} className="bg-white border border-neutral-200 rounded-md px-2 py-1.5 text-sm max-w-[180px] text-neutral-900">
           {(pages.length ? pages : [{ route: '/', title: 'Hjem' }]).map((p) => (<option key={p.route} value={p.route}>
@@ -496,7 +510,7 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
               </button>);
         })}
         </div>
-        <Popover label={t('siteEditor.blocks.title')} trigger={(props) => (<Button {...props} variant="secondary" size="sm">{t('siteEditor.blocks.open')}</Button>)}>
+        <Popover label={t('siteEditor.blocks.title')} reduce={nextPaletteOpen} closeOnWindowBlur trigger={(props) => (<Button {...props} variant="secondary" size="sm">{t('siteEditor.blocks.open')}</Button>)}>
           {(close) => (<div>
             <p className="text-xs uppercase tracking-wide text-neutral-500 mb-2">{t('siteEditor.blocks.title')}</p>
             <p className="text-[11px] text-neutral-500 mb-3">Klikk en seksjon på siden, deretter en blokk.</p>
@@ -534,7 +548,7 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
       {markerMissing && (<div className="px-4 py-2 text-sm bg-amber-50 text-amber-900 border-b border-amber-200">
           {t('copy.markersMissing')}
         </div>)}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
+      <div className="relative flex flex-1 min-h-0 overflow-hidden">
         <div ref={canvasRef} className="flex-1 min-w-0 min-h-0 bg-neutral-100 overflow-hidden">
           <div style={{ width: clipWidth, height: clipHeight, overflow: 'hidden' }}>
             <div style={frameCss}>
@@ -542,7 +556,7 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
             </div>
           </div>
         </div>
-        <SiteEditorInspector presentation={mode.inspector} selected={selected} onClose={clearSelection} onTextChange={(value, { commit }) => {
+        <SiteEditorInspector presentation={mode.inspector} panelHidden={panelHidden} selected={selected} onClose={onInspectorClose} onTextChange={(value, { commit }) => {
             if (!selected?.key)
                 return;
             applyLocalPatch({ type: 'text', route: selected.route || page.route, key: selected.key, value }, { history: !!commit });

@@ -90,3 +90,108 @@ export function deviceLabelKey(device) {
   if (device === 'tablet' || device === 'phone') return `siteEditor.device.${device}`;
   return 'siteEditor.device.desktop';
 }
+
+/**
+ * Inspector chrome. The drawer is a non-modal right panel: no scrim and no focus trap,
+ * so the header (the blocks control) and the preview keep receiving clicks.
+ * The sheet stays a bottom dialog. It has no scrim, so the header stays clickable.
+ * @param {string} presentation
+ */
+export function inspectorChrome(presentation) {
+  if (presentation === 'drawer') {
+    return {
+      role: 'dialog',
+      modal: false,
+      scrim: false,
+      trapFocus: false,
+      blocksReachable: true,
+      previewClickable: true,
+    };
+  }
+  if (presentation === 'sheet') {
+    return {
+      role: 'dialog',
+      modal: true,
+      scrim: false,
+      trapFocus: true,
+      blocksReachable: true,
+      previewClickable: true,
+    };
+  }
+  return {
+    role: 'complementary',
+    modal: false,
+    scrim: false,
+    trapFocus: false,
+    blocksReachable: true,
+    previewClickable: true,
+  };
+}
+
+/**
+ * Side always shows the column. Drawer and sheet render only with a selection,
+ * and stay hidden after the drawer is dismissed until the preview is clicked again.
+ * @param {{ presentation?: string, selected?: object | null, panelHidden?: boolean }} state
+ */
+export function inspectorShown({ presentation, selected, panelHidden }) {
+  if (presentation === 'side') return true;
+  if (!selected || panelHidden) return false;
+  return presentation === 'drawer' || presentation === 'sheet';
+}
+
+/**
+ * Closing the drawer only hides the panel. The selected section stays so a block
+ * can still be inserted. Side and sheet clear the selection.
+ * @param {{ presentation?: string, selected?: object | null, selectedSection?: string }} state
+ */
+export function applyInspectorClose({ presentation, selected, selectedSection }) {
+  if (presentation === 'drawer') {
+    return {
+      selected: selected ?? null,
+      selectedSection: selectedSection || '',
+      panelHidden: true,
+    };
+  }
+  return { selected: null, selectedSection: '', panelHidden: false };
+}
+
+/** A click in the preview selects that element and shows the panel again. */
+export function applyPreviewSelect(selection) {
+  const selected = selection || null;
+  return {
+    selected,
+    selectedSection: selected?.sectionKey || '',
+    panelHidden: false,
+  };
+}
+
+/**
+ * Id of the control that should take focus when the panel opens.
+ * Never the close button.
+ * @param {object | null | undefined} selected
+ */
+export function inspectorAutofocusId(selected) {
+  if (!selected) return '';
+  const lock = selected.lock;
+  if (lock?.locked) {
+    if (lock.reason === 'cms-slot' && /price/i.test(String(lock.slot || '')) && lock.productId) return 'inspector-product-price';
+    return 'inspector-open-tab';
+  }
+  const kind = selected.kind;
+  if (kind === 'text' || kind === 'price' || kind === 'link') return 'inspector-text';
+  if (kind === 'media' || selected.mediaKey) return 'inspector-media';
+  if (kind === 'section' || selected.mediaIsSection) return 'inspector-section';
+  return 'inspector-ask';
+}
+
+/**
+ * Blocks popover. A click into the preview iframe blurs the window and does not
+ * count as an outside press, so `window-blur` closes the list.
+ * @param {boolean} open
+ * @param {string} action `toggle`, `window-blur`, `escape`, `outside` or `close`
+ */
+export function nextPaletteOpen(open, action) {
+  if (action === 'toggle') return !open;
+  if (action === 'window-blur' || action === 'escape' || action === 'outside' || action === 'close') return false;
+  return Boolean(open);
+}

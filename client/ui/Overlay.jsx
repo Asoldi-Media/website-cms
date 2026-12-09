@@ -2,7 +2,7 @@
  * Overlays: Modal, Drawer, ConfirmDialog (+ useConfirm, which replaces window.confirm), Popover,
  * Menu and Tooltip. Modal and Drawer trap focus, close on Escape and give focus back.
  */
-import { cloneElement, useCallback, useId, useRef, useState } from 'react';
+import { cloneElement, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { t } from '../i18n/index.js';
@@ -168,24 +168,41 @@ export function useConfirm() {
  * @param {(props: object) => import('react').ReactNode} props.trigger renders the trigger button
  * @param {'start'|'end'} [props.align] default start
  * @param {(close: () => void) => import('react').ReactNode} props.children content (gets close)
+ * @param {(open: boolean, action: string) => boolean} [props.reduce] next open state for toggle, escape, outside, close and window-blur
+ * @param {boolean} [props.closeOnWindowBlur] a click into an iframe blurs the window; that click is not an outside press
  */
-export function Popover({ label, trigger, align = 'start', children, className }) {
+export function Popover({ label, trigger, align = 'start', children, className, reduce, closeOnWindowBlur = false }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const wrap = useRef(null);
   const triggerRef = useRef(null);
-  const close = useCallback(() => {
-    setOpen(false);
-    triggerRef.current?.focus?.();
+  const reduceRef = useRef(reduce);
+  reduceRef.current = reduce;
+  const dispatch = useCallback((action) => {
+    setOpen((current) => {
+      const decide = reduceRef.current;
+      if (typeof decide === 'function') return Boolean(decide(current, action));
+      return action === 'toggle' ? !current : false;
+    });
   }, []);
-  useEscape(close, open);
-  useOutsidePress([wrap], () => setOpen(false), open);
+  const close = useCallback((action = 'close') => {
+    dispatch(action);
+    triggerRef.current?.focus?.();
+  }, [dispatch]);
+  useEscape(() => close('escape'), open);
+  useOutsidePress([wrap], () => dispatch('outside'), open);
+  useEffect(() => {
+    if (!open || !closeOnWindowBlur) return undefined;
+    const onBlur = () => dispatch('window-blur');
+    globalThis.window?.addEventListener('blur', onBlur);
+    return () => globalThis.window?.removeEventListener('blur', onBlur);
+  }, [open, closeOnWindowBlur, dispatch]);
   return (
     <div ref={wrap} className={cx('relative inline-block', className)}>
-      {trigger({ ref: triggerRef, 'aria-haspopup': 'dialog', 'aria-expanded': open, 'aria-controls': open ? id : undefined, onClick: () => setOpen((v) => !v) })}
+      {trigger({ ref: triggerRef, 'aria-haspopup': 'dialog', 'aria-expanded': open, 'aria-controls': open ? id : undefined, onClick: () => dispatch('toggle') })}
       {open ? (
         <div id={id} role="dialog" aria-label={label} className={cx('absolute z-40 mt-1 min-w-[14rem] rounded-cms border border-subtle bg-surface p-3 text-fg shadow-cms-raised', align === 'end' ? 'right-0' : 'left-0')}>
-          {typeof children === 'function' ? children(close) : children}
+          {typeof children === 'function' ? children(() => close('close')) : children}
         </div>
       ) : null}
     </div>

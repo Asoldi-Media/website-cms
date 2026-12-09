@@ -9,10 +9,16 @@ import { importJsx } from './_jsx.js';
 import {
   BREAKPOINTS,
   DEVICE_WIDTHS,
+  applyInspectorClose,
+  applyPreviewSelect,
   deviceFrame,
   deviceLabelKey,
   frameStyle,
+  inspectorAutofocusId,
+  inspectorChrome,
+  inspectorShown,
   layoutMode,
+  nextPaletteOpen,
 } from '../client/panels/site/editor-layout.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -206,6 +212,7 @@ if (!globalThis.navigator) globalThis.navigator = { userAgent: 'test' };
 
 const ui = await importJsx(`
   export { SiteEditorInspector } from './client/panels/site/SiteEditorInspector.jsx';
+  export { Popover } from './client/ui/Overlay.jsx';
   export { setLang } from './client/i18n/index.js';
   export { createElement as h } from 'react';
   export { createRoot } from 'react-dom/client';
@@ -256,9 +263,8 @@ function mount(node) {
 }
 
 let closes = 0;
-function renderInspector(props) {
-  closes = 0;
-  mount(ui.h(ui.SiteEditorInspector, {
+function inspectorNode(props) {
+  return ui.h(ui.SiteEditorInspector, {
     onTextChange() {},
     onHrefChange() {},
     onPickMedia() {},
@@ -267,7 +273,40 @@ function renderInspector(props) {
     onProductPriceSave() {},
     onClose() { closes += 1; },
     ...props,
-  }));
+  });
+}
+function renderInspector(props) {
+  closes = 0;
+  mount(inspectorNode(props));
+}
+function updateInspector(props) {
+  root.render(inspectorNode(props));
+}
+
+function typeInto(el, value) {
+  const view = el.ownerDocument.defaultView;
+  const proto = el.tagName === 'TEXTAREA' ? view.HTMLTextAreaElement.prototype : view.HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+  const propsKey = Object.keys(el).find((name) => name.startsWith('__reactProps'));
+  const onChange = propsKey && el[propsKey].onChange;
+  if (onChange) onChange({ target: el, currentTarget: el });
+  else el.dispatchEvent(new view.Event('input', { bubbles: true }));
+}
+
+function keydown(el, key, extra = {}) {
+  const view = el.ownerDocument.defaultView;
+  const event = new view.Event('keydown', { bubbles: true, cancelable: true });
+  Object.defineProperties(event, {
+    key: { value: key },
+    shiftKey: { value: Boolean(extra.shiftKey) },
+  });
+  el.dispatchEvent(event);
+  return event;
+}
+
+function coversViewport(el) {
+  const className = el.getAttribute('class') || '';
+  return className.split(/\s+/).includes('fixed') && className.split(/\s+/).includes('inset-0');
 }
 
 function closeControl(presentation) {
@@ -316,6 +355,208 @@ test('the inspector renders today\'s markup in side mode, the same fields in dra
       if (presentation === 'sheet') assert.equal(dialog.getAttribute('aria-modal'), 'true');
     }
   }
+});
+
+test('the drawer stays off the header and the preview, and closing it keeps the section', async () => {
+  const drawer = inspectorChrome('drawer');
+  const sheet = inspectorChrome('sheet');
+  assert.equal(drawer.scrim, false);
+  assert.equal(drawer.modal, false);
+  assert.equal(drawer.trapFocus, false);
+  assert.equal(drawer.blocksReachable, true);
+  assert.equal(drawer.previewClickable, true);
+  assert.equal(sheet.scrim, false);
+  assert.equal(sheet.blocksReachable, true);
+  assert.equal(sheet.previewClickable, true);
+  assert.equal(sheet.modal, true);
+  assert.equal(inspectorChrome('side').blocksReachable, true);
+
+  const panel = read('client/panels/site/SiteEditorPanel.jsx');
+  assert.match(panel, /relative flex flex-1 min-h-0 overflow-hidden/);
+  assert.match(panel, /applyInspectorClose/);
+  assert.match(panel, /applyPreviewSelect/);
+  const inspector = read('client/panels/site/SiteEditorInspector.jsx');
+  assert.equal(inspector.includes('<Drawer'), false);
+  assert.equal(inspector.includes('fixed inset-0'), false);
+
+  const selected = { ...TEXT, sectionKey: 'sec-a', chip: 'Ingress' };
+  let state = { presentation: 'drawer', selected, selectedSection: 'sec-a', panelHidden: false };
+  mount(ui.h('div', null,
+    ui.h('header', { className: 'relative z-20' }, ui.h('button', { type: 'button', id: 'blocks' }, 'Blokker')),
+    ui.h('div', { id: 'stage', className: 'relative flex flex-1 min-h-0' },
+      ui.h('div', { id: 'preview' }, 'preview'),
+      inspectorNode({
+        presentation: 'drawer',
+        selected,
+        panelHidden: false,
+        onClose() {
+          state = { ...state, ...applyInspectorClose(state) };
+        },
+      }),
+    ),
+  ));
+  assert.equal(await waitFor(() => document.querySelector('[role="dialog"]')), true);
+  const dialog = document.querySelector('[role="dialog"]');
+  const blocks = document.getElementById('blocks');
+  const preview = document.getElementById('preview');
+  assert.equal(dialog.getAttribute('aria-modal'), null);
+  assert.equal(dialog.getAttribute('role'), 'dialog');
+  assert.ok(document.getElementById(dialog.getAttribute('aria-labelledby'))?.textContent);
+  assert.equal([...document.querySelectorAll('*')].some(coversViewport), false);
+  assert.equal(dialog.className.includes('fixed'), false);
+  assert.equal(dialog.className.includes('absolute'), true);
+  assert.equal(dialog.contains(blocks), false);
+  assert.equal(dialog.contains(preview), false);
+  assert.equal(document.getElementById('stage').contains(dialog), true);
+  const tab = keydown(dialog, 'Tab', { shiftKey: true });
+  assert.equal(tab.defaultPrevented, false);
+
+  closeControl('drawer').click();
+  assert.equal(state.selectedSection, 'sec-a');
+  assert.equal(state.panelHidden, true);
+  assert.equal(state.selected.sectionKey, 'sec-a');
+  assert.equal(inspectorShown({ presentation: 'drawer', selected: state.selected, panelHidden: true }), false);
+  updateInspector({ presentation: 'drawer', selected: state.selected, panelHidden: true });
+  await later();
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+
+  const reopened = applyPreviewSelect(state.selected);
+  assert.equal(reopened.panelHidden, false);
+  assert.equal(reopened.selectedSection, 'sec-a');
+  assert.equal(inspectorShown({ presentation: 'drawer', ...reopened }), true);
+
+  assert.equal(applyInspectorClose({ presentation: 'sheet', selected, selectedSection: 'sec-a' }).selectedSection, '');
+  assert.equal(applyInspectorClose({ presentation: 'side', selected, selectedSection: 'sec-a' }).selected, null);
+});
+
+test('escape and the close button commit the pending text before the panel closes', async () => {
+  const typed = 'Ny setning som ikke er lagret';
+  for (const presentation of ['drawer', 'sheet']) {
+    for (const via of ['button', 'escape']) {
+      const calls = [];
+      renderInspector({
+        presentation,
+        selected: TEXT,
+        onTextChange(value, meta) { calls.push(['text', Boolean(meta?.commit), value]); },
+        onClose() { calls.push(['close']); },
+      });
+      assert.equal(await waitFor(() => document.querySelector('#inspector-text')), true, `${presentation} ${via}`);
+      typeInto(document.querySelector('#inspector-text'), typed);
+      if (via === 'button') closeControl(presentation).click();
+      else keydown(document.querySelector('#inspector-text'), 'Escape');
+      const textAt = calls.findIndex((row) => row[0] === 'text' && row[1] === true && row[2] === typed);
+      const closeAt = calls.findIndex((row) => row[0] === 'close');
+      assert.ok(textAt >= 0, `${presentation} ${via} commit ${JSON.stringify(calls)}`);
+      assert.ok(closeAt > textAt, `${presentation} ${via} order ${JSON.stringify(calls)}`);
+    }
+  }
+});
+
+test('an uncommitted edit survives a presentation change', async () => {
+  const typed = 'Utkast som ikke er bekreftet';
+  const hrefTyped = '/ny-side';
+  const calls = [];
+  const handlers = {
+    onTextChange(value, meta) { calls.push(['text', Boolean(meta?.commit), value]); },
+    onHrefChange(value, meta) { calls.push(['href', Boolean(meta?.commit), value]); },
+  };
+  renderInspector({ presentation: 'side', selected: LINK, ...handlers });
+  assert.equal(await waitFor(() => document.querySelector('#inspector-text')?.value === LINK.value), true);
+  typeInto(document.querySelector('#inspector-text'), typed);
+  typeInto(document.querySelector('#inspector-href'), hrefTyped);
+  updateInspector({ presentation: 'drawer', selected: LINK, ...handlers });
+  assert.equal(await waitFor(() => document.querySelector('[role="dialog"] #inspector-text')?.value === typed), true);
+  assert.equal(document.querySelector('#inspector-href').value, hrefTyped);
+  assert.equal(calls.some((row) => row[0] === 'text' && row[1] === true && row[2] === typed), true);
+  assert.equal(calls.some((row) => row[0] === 'href' && row[1] === true && row[2] === hrefTyped), true);
+
+  const priceCalls = [];
+  const locked = {
+    key: 'price/1',
+    kind: 'text',
+    value: '120',
+    chip: 'Pris',
+    route: '/butikk',
+    lock: { locked: true, reason: 'cms-slot', slot: 'price', productId: 'p-1', tab: 'ecommerce' },
+  };
+  renderInspector({
+    presentation: 'side',
+    selected: locked,
+    onProductPriceSave() { priceCalls.push('save'); },
+  });
+  assert.equal(await waitFor(() => document.querySelector('#inspector-product-price')?.value === '120'), true);
+  typeInto(document.querySelector('#inspector-product-price'), '64');
+  updateInspector({ presentation: 'sheet', selected: locked });
+  assert.equal(await waitFor(() => document.querySelector('[role="dialog"] #inspector-product-price')?.value === '64'), true);
+  assert.equal(priceCalls.length, 0);
+});
+
+test('the first field takes autofocus, the chip is shown, and the sheet height uses dvh', async () => {
+  const picked = { ...TEXT, chip: 'Ingress' };
+  assert.equal(inspectorAutofocusId(picked), 'inspector-text');
+  assert.equal(inspectorAutofocusId({ kind: 'section', key: 's' }), 'inspector-section');
+  assert.equal(inspectorAutofocusId({ kind: 'media', key: 'm' }), 'inspector-media');
+  assert.equal(inspectorAutofocusId(null), '');
+
+  for (const presentation of ['drawer', 'sheet']) {
+    renderInspector({ presentation, selected: picked });
+    assert.equal(await waitFor(() => document.querySelector('#inspector-text')?.getAttribute('data-autofocus') === 'true'), true, presentation);
+    const dialog = document.querySelector('[role="dialog"]');
+    assert.ok(dialog.textContent.includes('Ingress'), presentation);
+    assert.equal(dialog.querySelector('button[aria-label]')?.hasAttribute('data-autofocus'), false, presentation);
+    const labelled = document.getElementById(dialog.getAttribute('aria-labelledby'));
+    assert.equal(labelled?.textContent, 'Redigering', presentation);
+    if (presentation === 'sheet') {
+      assert.match(dialog.className, /max-h-\[70vh\]/);
+      assert.equal(dialog.style.maxHeight, '70dvh');
+      const close = dialog.querySelector('button[aria-label]');
+      close.focus();
+      const tab = keydown(close, 'Tab', { shiftKey: true });
+      assert.equal(tab.defaultPrevented, true);
+    }
+  }
+});
+
+test('the blocks popover closes when the window blurs', async () => {
+  assert.equal(nextPaletteOpen(false, 'toggle'), true);
+  assert.equal(nextPaletteOpen(true, 'toggle'), false);
+  assert.equal(nextPaletteOpen(true, 'window-blur'), false);
+  assert.equal(nextPaletteOpen(true, 'escape'), false);
+  assert.equal(nextPaletteOpen(true, 'outside'), false);
+  assert.equal(nextPaletteOpen(true, 'close'), false);
+  assert.equal(nextPaletteOpen(true, 'other'), true);
+  const panel = read('client/panels/site/SiteEditorPanel.jsx');
+  assert.match(panel, /reduce=\{nextPaletteOpen\}/);
+  assert.match(panel, /closeOnWindowBlur/);
+
+  function harness(extra = {}) {
+    return ui.h(ui.Popover, {
+      label: 'Sett inn blokk',
+      reduce: nextPaletteOpen,
+      closeOnWindowBlur: true,
+      trigger: (props) => ui.h('button', { ...props, type: 'button' }, 'Blokker'),
+      ...extra,
+    }, (close) => ui.h('button', { type: 'button', onClick: () => close() }, 'Overskrift'));
+  }
+  mount(harness());
+  const button = () => [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Blokker');
+  assert.equal(await waitFor(() => button()), true);
+  button().click();
+  assert.equal(await waitFor(() => document.querySelector('[role="dialog"]')), true);
+  button().click();
+  assert.equal(await waitFor(() => !document.querySelector('[role="dialog"]')), true);
+
+  button().click();
+  assert.equal(await waitFor(() => document.querySelector('[role="dialog"]')), true);
+  dom.window.dispatchEvent(new dom.window.Event('blur'));
+  assert.equal(await waitFor(() => !document.querySelector('[role="dialog"]')), true);
+
+  button().click();
+  assert.equal(await waitFor(() => document.querySelector('[role="dialog"]')), true);
+  const escape = new dom.window.Event('keydown', { bubbles: true, cancelable: true });
+  Object.defineProperty(escape, 'key', { value: 'Escape' });
+  document.dispatchEvent(escape);
+  assert.equal(await waitFor(() => !document.querySelector('[role="dialog"]')), true);
 });
 
 test.after(() => {
