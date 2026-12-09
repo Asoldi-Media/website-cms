@@ -1,14 +1,16 @@
 /** Visual editor. Patches are drafted here and published onto the public HTML. */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Monitor, Smartphone, Tablet, Undo2, Redo2, Globe } from 'lucide-react';
 import { t } from '../../i18n/index.js';
+import { Button, Popover } from '../../ui/index.js';
 import { MediaPicker } from '../shared/MediaPanel.jsx';
+import { deviceFrame, deviceLabelKey, frameStyle, layoutMode } from './editor-layout.js';
 import { SiteEditorInspector } from './SiteEditorInspector.jsx';
 const API = '/api/cms';
 const DEVICES = [
-    { id: 'desktop', label: 'PC', width: null, icon: Monitor },
-    { id: 'tablet', label: 'Nettbrett', width: 768, icon: Tablet },
-    { id: 'phone', label: 'Telefon', width: 390, icon: Smartphone },
+    { id: 'desktop', icon: Monitor },
+    { id: 'tablet', icon: Tablet },
+    { id: 'phone', icon: Smartphone },
 ];
 function mintKey(prefix = 'block') {
     return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -62,6 +64,11 @@ const BLOCKS = [
         html: (key) => `<section data-asoldi-section="cta" data-asoldi-key="${key}" data-asoldi-inserted="1" style="padding:2.5rem 1.25rem;text-align:center"><h2 data-asoldi-text="${key}/heading/1">Klar for neste steg?</h2><p data-asoldi-text="${key}/body/1">Kort oppfordring.</p><a data-asoldi-text="${key}/cta/1" href="/kontakt" style="display:inline-block;margin-top:0.75rem;padding:0.75rem 1.25rem;background:#FF5B00;color:#fff;text-decoration:none;border-radius:8px">Kontakt oss</a></section>`,
     },
 ];
+function boxPx(value) {
+    if (!Number.isFinite(value) || value < 0)
+        return 0;
+    return Math.round(value * 100) / 100;
+}
 function routeHref(route) {
     const path = !route || route === '/' ? '/' : route;
     return `${path}${path.includes('?') ? '&' : '?'}asoldi-edit=1`;
@@ -115,6 +122,7 @@ function upsertPatch(list, patch) {
 /** Visual editor admin tab. */
 export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = 'normal', openRoute = '' }) {
     const iframeRef = useRef(null);
+    const canvasRef = useRef(null);
     const [pages, setPages] = useState([]);
     const [route, setRoute] = useState('/');
     const [device, setDevice] = useState('desktop');
@@ -131,6 +139,8 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
     const [unmarkedTip, setUnmarkedTip] = useState(false);
     const [saving, setSaving] = useState(false);
     const [iframeNonce, setIframeNonce] = useState(0);
+    const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
+    const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1280));
     const hydratedRef = useRef(false);
     const draftRef = useRef([]);
     const page = useMemo(() => pages.find((p) => p.route === route) || { route, kind: 'other', isTemplate: false, slots: { hasMarkers: false } }, [pages, route]);
@@ -140,7 +150,12 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
         : 0;
     draftRef.current = draft;
     const canPublish = (actor?.rank || 'admin') !== 'writer';
-    const width = DEVICES.find((d) => d.id === device)?.width;
+    const frame = deviceFrame(device, canvasSize.width, canvasSize.height);
+    const frameCss = frameStyle(frame);
+    const shownScale = frameCss.transform ? frame.scale : 1;
+    const clipWidth = boxPx(frameCss.width * shownScale + frameCss.marginLeft);
+    const clipHeight = boxPx(frameCss.height * shownScale);
+    const mode = layoutMode(viewportWidth);
     const pushHistory = useCallback((next) => {
         setHistory((prev) => {
             const clipped = prev.slice(0, historyIndex + 1);
@@ -290,6 +305,45 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
             keepalive: true,
         }).catch(() => { });
     }, [authHeaders]);
+    useEffect(() => {
+        const onResize = () => {
+            const width = window.innerWidth;
+            if (!Number.isFinite(width))
+                return;
+            setViewportWidth((prev) => (prev === width ? prev : width));
+        };
+        onResize();
+        window.addEventListener('resize', onResize);
+        return () => window.removeEventListener('resize', onResize);
+    }, []);
+    useLayoutEffect(() => {
+        const el = canvasRef.current;
+        // No ResizeObserver in this browser: the window is the only size available.
+        if (!el || typeof ResizeObserver !== 'function') {
+            const applyWindow = () => {
+                const width = window.innerWidth;
+                const height = window.innerHeight;
+                const next = {
+                    width: Number.isFinite(width) ? width : 0,
+                    height: Number.isFinite(height) ? height : 0,
+                };
+                setCanvasSize((prev) => (prev.width === next.width && prev.height === next.height ? prev : next));
+            };
+            applyWindow();
+            window.addEventListener('resize', applyWindow);
+            return () => window.removeEventListener('resize', applyWindow);
+        }
+        const apply = () => {
+            const rect = el.getBoundingClientRect();
+            const width = Number.isFinite(rect.width) ? rect.width : 0;
+            const height = Number.isFinite(rect.height) ? rect.height : 0;
+            setCanvasSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+        };
+        apply();
+        const observer = new ResizeObserver(apply);
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, []);
     async function saveDraft() {
         setSaving(true);
         setStatus('');
@@ -420,7 +474,7 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
     }
     const markerMissing = pages.length > 0 && page.slots && page.slots.hasMarkers === false && !hasMarkers;
     return (<div className="h-[100dvh] max-h-[100dvh] flex flex-col bg-neutral-50 text-neutral-900 overflow-hidden">
-      <header className="min-h-14 shrink-0 border-b border-neutral-200 bg-white px-3 py-2 flex items-center gap-2 flex-wrap">
+      <header className="relative z-20 min-h-14 shrink-0 border-b border-neutral-200 bg-white px-3 py-2 flex items-center gap-2 flex-wrap">
         <Globe size={18} className="text-[#FF5B00]"/>
         <select value={route} onChange={(e) => {
             setRoute(e.target.value);
@@ -435,12 +489,29 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
         <div className="flex items-center gap-1 ml-1">
           {DEVICES.map((d) => {
             const Icon = d.icon;
-            return (<button key={d.id} type="button" onClick={() => setDevice(d.id)} className={`px-2 py-1.5 rounded-md text-xs flex items-center gap-1 ${device === d.id ? 'bg-[#FF5B00] text-white' : 'text-neutral-600 hover:bg-neutral-100'}`} title={d.label}>
+            const label = t(deviceLabelKey(d.id));
+            return (<button key={d.id} type="button" onClick={() => setDevice(d.id)} aria-pressed={device === d.id} aria-label={label} className={`cms-focus px-2 py-1.5 rounded-md text-xs flex items-center gap-1 ${device === d.id ? 'bg-[#FF5B00] text-white' : 'text-neutral-600 hover:bg-neutral-100'}`} title={label}>
                 <Icon size={16}/>
-                <span className="hidden sm:inline">{d.label}</span>
+                <span className="hidden sm:inline">{label}</span>
               </button>);
         })}
         </div>
+        <Popover label={t('siteEditor.blocks.title')} trigger={(props) => (<Button {...props} variant="secondary" size="sm">{t('siteEditor.blocks.open')}</Button>)}>
+          {(close) => (<div>
+            <p className="text-xs uppercase tracking-wide text-neutral-500 mb-2">{t('siteEditor.blocks.title')}</p>
+            <p className="text-[11px] text-neutral-500 mb-3">Klikk en seksjon på siden, deretter en blokk.</p>
+            <div className="space-y-1.5">
+              {BLOCKS.map((block) => (<button key={block.id} type="button" autoFocus={block.id === BLOCKS[0].id} onClick={() => {
+                const placed = Boolean(selectedSection);
+                insertBlock(block);
+                if (placed)
+                    close();
+            }} className="cms-focus w-full text-left px-3 py-2 rounded-md border border-neutral-200 bg-white hover:bg-neutral-50 text-sm">
+                {block.label}
+              </button>))}
+            </div>
+          </div>)}
+        </Popover>
         <button type="button" onClick={undo} className="p-2 rounded-md text-neutral-600 hover:bg-neutral-100" title="Angre">
           <Undo2 size={16}/>
         </button>
@@ -463,22 +534,15 @@ export function SiteEditorPanel({ authHeaders, actor, onOpenTab, catalogType = '
       {markerMissing && (<div className="px-4 py-2 text-sm bg-amber-50 text-amber-900 border-b border-amber-200">
           {t('copy.markersMissing')}
         </div>)}
-      <div className="flex flex-1 min-h-0">
-        <aside className="w-52 shrink-0 border-r border-neutral-200 bg-white p-3 overflow-y-auto">
-          <p className="text-xs uppercase tracking-wide text-neutral-500 mb-2">Blokker</p>
-          <p className="text-[11px] text-neutral-500 mb-3">Klikk en seksjon på siden, deretter en blokk.</p>
-          <div className="space-y-1.5">
-            {BLOCKS.map((block) => (<button key={block.id} type="button" onClick={() => insertBlock(block)} className="w-full text-left px-3 py-2 rounded-md border border-neutral-200 bg-white hover:bg-neutral-50 text-sm">
-                {block.label}
-              </button>))}
-          </div>
-        </aside>
-        <div className="flex-1 bg-neutral-100 flex justify-center overflow-auto p-3">
-          <div className="bg-white h-full border border-neutral-200 overflow-hidden" style={{ width: width ? `${width}px` : '100%', maxWidth: '100%' }}>
-            <iframe key={`${route}-${iframeNonce}`} ref={iframeRef} title="Nettstedredigering" src={routeHref(route)} className="w-full h-full border-0 bg-white" onLoad={sendInit}/>
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+        <div ref={canvasRef} className="flex-1 min-w-0 min-h-0 bg-neutral-100 overflow-hidden">
+          <div style={{ width: clipWidth, height: clipHeight, overflow: 'hidden' }}>
+            <div style={frameCss}>
+              <iframe key={`${route}-${iframeNonce}`} ref={iframeRef} title="Nettstedredigering" src={routeHref(route)} className="block h-full w-full border-0 bg-white" onLoad={sendInit}/>
+            </div>
           </div>
         </div>
-        <SiteEditorInspector selected={selected} onClose={clearSelection} onTextChange={(value, { commit }) => {
+        <SiteEditorInspector presentation={mode.inspector} selected={selected} onClose={clearSelection} onTextChange={(value, { commit }) => {
             if (!selected?.key)
                 return;
             applyLocalPatch({ type: 'text', route: selected.route || page.route, key: selected.key, value }, { history: !!commit });
