@@ -4,7 +4,7 @@ import { descriptionText, isDescriptionMarkup } from './description.js';
 import { publicValues } from './field-types.js';
 import { parseMajor } from './shop/money.js';
 import { normalizeCommerceFields, productVariants, publicCommerce, variantPricing } from './shop/product.js';
-import { planIncludedItems } from './view-models/plans.js';
+import { clampTrialDays, planIncludedItems } from './view-models/plans.js';
 export const CATALOG_TYPES = ['menu', 'tiers', 'normal'];
 export const DEFAULT_FEATURES = {
     users: true,
@@ -686,16 +686,6 @@ function isPlainRecord(value) {
     return proto === Object.prototype || proto === null;
 }
 
-/** Whole days of a free trial. Anything that is not a number in 1..730 is 0. */
-function clampTrialDays(value) {
-    if (typeof value === 'boolean' || value == null || value === '')
-        return 0;
-    const number = Math.floor(Number(value));
-    if (!Number.isFinite(number) || number <= 0)
-        return 0;
-    return Math.min(number, 730);
-}
-
 function normalizePlan(value) {
     if (!isPlainRecord(value))
         return null;
@@ -714,14 +704,14 @@ function normalizePlan(value) {
     const intervalValue = Object.hasOwn(value, 'interval') ? value.interval : '';
     const interval = intervalValue === 'month' || intervalValue === 'year' ? intervalValue : '';
     const trialDays = clampTrialDays(Object.hasOwn(value, 'trialDays') ? value.trialDays : 0);
-    const ctaText = inputText(Object.hasOwn(value, 'ctaUrl') ? value.ctaUrl : '').trim().slice(0, 300);
+    const ctaText = inputText(Object.hasOwn(value, 'ctaUrl') ? value.ctaUrl : '').trim();
     const plan = {
         interval,
         highlight: Object.hasOwn(value, 'highlight') && Boolean(value.highlight),
         badge: plain(Object.hasOwn(value, 'badge') ? value.badge : '', PRODUCT_LIMITS.badge),
         features,
         ctaMode: Object.hasOwn(value, 'ctaMode') && value.ctaMode === 'buy' && interval ? 'buy' : 'contact',
-        ctaUrl: safeUrl(ctaText) || '',
+        ctaUrl: ctaText.length > 300 ? '' : (safeUrl(ctaText) || ''),
     };
     if (trialDays > 0)
         plan.trialDays = trialDays;

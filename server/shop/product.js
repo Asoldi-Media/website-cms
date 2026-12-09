@@ -4,6 +4,7 @@
  */
 import { parseMajor } from './money.js';
 import { descriptionText } from '../description.js';
+import { clampTrialDays, planOffer } from '../view-models/plans.js';
 
 export const PRODUCT_KINDS = ['physical', 'digital', 'service', 'booking', 'subscription', 'giftcard'];
 const DAY = 24 * 60 * 60 * 1000;
@@ -129,11 +130,17 @@ export function normalizeCommerceFields(raw, productType = '') {
       staffIds: (Array.isArray(booking.staffIds) ? booking.staffIds : []).map((s) => clean(s, 60)).filter(Boolean).slice(0, 50),
       requiresConfirmation: Boolean(booking.requiresConfirmation),
     },
-    subscription: {
-      interval: ['day', 'week', 'month', 'year'].includes(subscription.interval) ? subscription.interval : planned || 'month',
-      intervalCount: intOrBlank(subscription.intervalCount, { min: 1, max: 12 }) || 1,
-      trialDays: intOrBlank(subscription.trialDays, { min: 0, max: 730 }) || 0,
-    },
+    subscription: planned
+      ? {
+          interval: planned,
+          intervalCount: 1,
+          trialDays: Object.hasOwn(raw.plan, 'trialDays') ? clampTrialDays(raw.plan.trialDays) : 0,
+        }
+      : {
+          interval: ['day', 'week', 'month', 'year'].includes(subscription.interval) ? subscription.interval : 'month',
+          intervalCount: intOrBlank(subscription.intervalCount, { min: 1, max: 12 }) || 1,
+          trialDays: intOrBlank(subscription.trialDays, { min: 0, max: 730 }) || 0,
+        },
     giftcard: {
       amounts: (Array.isArray(giftcard.amounts) ? giftcard.amounts : String(giftcard.amounts || '').split(','))
         .map((a) => parseMajor(a))
@@ -224,10 +231,11 @@ export function variantStockQty(product, variant) {
   return variant.stockQty;
 }
 
-/** Can this product be put in the cart at all (ignores live holds)? `allowPreorder` false treats preorder like coming soon. A buy-mode plan is buyable only when `allowPlans` is exactly true. */
+/** Can this product be put in the cart at all (ignores live holds)? `allowPreorder` false treats preorder like coming soon. A plan product is buyable only when it is offered (`allowPlans` exactly true). */
 export function isBuyable(product, { allowPreorder = true, allowPlans = false } = {}) {
   if (!product) return false;
-  if (product.plan && typeof product.plan === 'object' && Object.hasOwn(product.plan, 'ctaMode') && product.plan.ctaMode === 'buy' && allowPlans !== true) return false;
+  const offer = planOffer(product, { subscriptions: allowPlans === true, checkout: true });
+  if (offer && !offer.buyable) return false;
   if (product.status && product.status !== 'active') return false;
   if (product.availability === 'coming_soon') return false;
   if (product.availability === 'preorder' && allowPreorder === false) return false;

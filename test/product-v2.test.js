@@ -85,7 +85,7 @@ test('normalizeProduct defaults, limits and both mirrors', () => {
   assert.equal(mirrored.modifierGroups[0].max, 2);
   assert.deepEqual(mirrored.modifierGroups[0].options, [{ id: 'h', name: 'Hvit', price: 10 }]);
   assert.equal(mirrored.plan.interval, '');
-  assert.equal(mirrored.plan.ctaMode, 'buy');
+  assert.equal(mirrored.plan.ctaMode, 'contact');
   assert.equal(mirrored.plan.ctaUrl, '');
   assert.deepEqual(mirrored.plan.features, [{ text: 'Fem', included: true }]);
 

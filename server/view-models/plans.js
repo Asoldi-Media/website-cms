@@ -26,10 +26,19 @@ function safeHref(value) {
   return safeUrl(typeof value === 'string' ? value : '') || '';
 }
 
+/** Whole days of a free trial. A number or a digit-only string in 1..730 is kept; anything else is 0. */
+export function clampTrialDays(value) {
+  const number = typeof value === 'number'
+    ? value
+    : typeof value === 'string' && /^[0-9]+$/.test(value)
+      ? Number(value)
+      : NaN;
+  if (!Number.isFinite(number) || number <= 0) return 0;
+  return Math.min(Math.floor(number), 730);
+}
+
 function trialDaysOf(plan) {
-  const trial = Math.floor(Number(own(plan, 'trialDays')));
-  if (!Number.isFinite(trial) || trial <= 0) return 0;
-  return Math.min(trial, 730);
+  return clampTrialDays(own(plan, 'trialDays'));
 }
 
 /** `{ text, included, marker }` in stored order, or `[]` when the product has no plan. */

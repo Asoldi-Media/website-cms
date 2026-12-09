@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { normalizeProduct, publicProduct } from '../server/catalog.js';
 import { normalizeShopSettings } from '../server/shop/settings.js';
 import { priceCart } from '../server/shop/pricing.js';
+import { productFragment } from '../server/shop/fragments.js';
+import { productPage } from '../server/shop/pages.js';
 import { findVariant, isBuyable, variantPricing } from '../server/shop/product.js';
 import { planIncludedItems, planOffer, renderPlanIncludedHtml } from '../server/view-models/plans.js';
 
@@ -614,9 +616,18 @@ test('a plan with buy mode and no valid interval is stored as contact', () => {
   assert.equal(month.plan.ctaMode, 'buy');
   assert.equal(month.plan.interval, 'month');
   assert.equal(month.kind, 'subscription');
-  const kept = normalizeProduct({ id: 'c', name: 'Nordlys Kontor', productType: 'tiers', price: 490, kind: 'physical', plan: { ctaMode: 'contact', interval: 'month' } });
+  const kept = normalizeProduct({
+    id: 'c',
+    name: 'Nordlys Kontor',
+    productType: 'tiers',
+    price: 490,
+    kind: 'physical',
+    subscription: { interval: 'week', intervalCount: 2, trialDays: 5 },
+    plan: { ctaMode: 'contact', interval: 'year' },
+  });
   assert.equal(kept.kind, 'physical');
   assert.equal(kept.plan.ctaMode, 'contact');
+  assert.deepEqual(kept.subscription, { interval: 'week', intervalCount: 2, trialDays: 5 });
 });
 
 test('trialDays is clamped to 0..730 and absent when 0, and an old stored plan normalises byte-identically', () => {
@@ -650,6 +661,9 @@ test('trialDays is clamped to 0..730 and absent when 0, and an old stored plan n
   expectDays(true, null);
   expectDays(false, null);
   expectDays(Infinity, null);
+  expectDays([5], null);
+  expectDays('1e3', null);
+  expectDays('21.5', null);
   const noTrial = normalizeProduct({ id: 'n', name: 'Nordlys Kontor', productType: 'tiers', price: 100, plan: { ctaMode: 'buy', interval: 'year' } });
   assert.deepEqual(planOffer(noTrial, { subscriptions: true, checkout: true }).subscription, { interval: 'year', intervalCount: 1, trialDays: 0 });
 });
@@ -703,9 +717,9 @@ test('a javascript: or data: ctaUrl is dropped', () => {
   assert.equal(dropped('https://example.invalid/avtale'), 'https://example.invalid/avtale');
   assert.equal(dropped('/kontakt'), '/kontakt');
   const long = 'https://example.invalid/' + 'a'.repeat(400);
-  const stored = dropped(long);
-  assert.equal(stored.length, 300);
-  assert.equal(stored, long.slice(0, 300));
+  assert.equal(dropped(long), '');
+  assert.equal(dropped(long.slice(0, 301)), '');
+  assert.equal(dropped('  ' + long.slice(0, 300) + '  '), long.slice(0, 300));
   assert.equal(dropped(long.slice(0, 300)), long.slice(0, 300));
 });
 
@@ -832,8 +846,7 @@ test('priceCart refuses a buy-mode plan product unless allowPlans is true, then 
     plan: { interval: 'year', ctaMode: 'buy', trialDays: 14, features: [{ text: 'Kalender', included: true }] },
   });
   assert.equal(product.kind, 'service');
-  assert.equal(product.subscription.interval, 'week');
-  assert.equal(product.subscription.trialDays, 3);
+  assert.deepEqual(product.subscription, { interval: 'year', intervalCount: 1, trialDays: 14 });
   assert.equal(product.plan.trialDays, 14);
   for (const extra of [{}, { allowPlans: false }, { allowPlans: undefined }, { allowPlans: 'true' }, { allowPlans: 1 }]) {
     const refused = priceOf(product, { productId: 'saas', quantity: 1 }, extra);
@@ -874,6 +887,10 @@ test('money never changes for products without a plan', () => {
     assert.equal(Object.hasOwn(pub, 'includedItems'), false, key);
     assert.equal(JSON.stringify(pub).includes('includedItems'), false, key);
     assert.equal(pub.plan, null, key);
+  }
+  assert.deepEqual(publicProduct(products.subscription).subscription, { interval: 'month', intervalCount: 1, trialDays: 0 });
+  for (const key of ['physical', 'digital', 'giftcard', 'variant', 'sale']) {
+    assert.equal(publicProduct(products[key]).subscription, undefined, key);
   }
 });
 
@@ -926,4 +943,125 @@ test('the public payload carries plan and includedItems only for plan products',
   assert.equal(chair.plan, null);
   assert.equal(Object.hasOwn(chair, 'includedItems'), false);
   assert.equal(JSON.stringify(chair).includes('includedItems'), false);
+});
+
+test('a plan with 14 trial days and a year interval shows both on the public subscription and in the charge', () => {
+  const product = normalizeProduct({
+    id: 'saas',
+    name: 'Nordlys Kontor',
+    productType: 'tiers',
+    price: 490,
+    subscription: { interval: 'week', intervalCount: 4, trialDays: 3 },
+    plan: { interval: 'year', ctaMode: 'buy', trialDays: 14 },
+  });
+  assert.equal(product.kind, 'subscription');
+  const shown = { interval: 'year', intervalCount: 1, trialDays: 14 };
+  const pub = publicProduct(product);
+  assert.deepEqual(pub.subscription, shown);
+  const priced = priceOf(product, { productId: 'saas', quantity: 1 }, { allowPlans: true });
+  assert.equal(priced.ok, true);
+  assert.deepEqual(priced.lines[0].recurring, pub.subscription);
+  assert.equal(priced.trialDays, pub.subscription.trialDays);
+  assert.equal(priced.lines[0].recurring.interval, 'year');
+  const page = productPage({ product, settings: settings(), siteName: 'Nordlys', cartCount: 0, providers: [{ id: 'card' }] });
+  const fragment = productFragment({ product, settings: settings(), shopMode: 'sell', providers: [{ id: 'card' }] });
+  for (const html of [page, fragment]) {
+    assert.match(html, /14 dager gratis prøveperiode/);
+    assert.match(html, /\/ år/);
+    assert.equal(html.includes('/ uke'), false);
+    assert.equal(html.includes('3 dager'), false);
+  }
+});
+
+test('a buy plan is priced only for a subscription or a service, and the quantity stays 1', () => {
+  const plan = { interval: 'month', ctaMode: 'buy', trialDays: 7 };
+  const stored = (kind) => normalizeProduct({
+    id: kind,
+    name: 'Nordlys Kontor',
+    productType: 'tiers',
+    price: 100,
+    kind,
+    digitalFiles: kind === 'digital' ? [{ id: 'file', name: 'handbok.pdf', file: 'handbok.pdf' }] : undefined,
+    giftcard: kind === 'giftcard' ? { amounts: [500] } : undefined,
+    plan,
+  });
+  for (const kind of ['physical', 'digital', 'giftcard', 'booking']) {
+    const product = stored(kind);
+    const item = { productId: product.id, quantity: 3 };
+    if (kind === 'giftcard') item.giftcard = { amount: 500, recipientName: 'Kari Nord', recipientEmail: 'kari@example.invalid' };
+    if (kind === 'booking') item.booking = { start: '2026-10-20T10:00:00.000Z', staffId: '' };
+    const priced = priceOf(product, item, { allowPlans: true });
+    assert.equal(priced.ok, false, kind);
+    assert.equal(priced.lines.length, 0, kind);
+    assert.equal(priced.errors[0].message, 'Nordlys Kontor kan ikke kjøpes nå.', kind);
+    assert.equal(priced.mode, 'payment', kind);
+    assert.equal(priced.requiresStripe, false, kind);
+  }
+  for (const kind of ['subscription', 'service']) {
+    const product = stored(kind);
+    const priced = priceOf(product, { productId: product.id, quantity: 4 }, { allowPlans: true });
+    assert.equal(priced.ok, true, kind);
+    assert.equal(priced.lines[0].kind, 'subscription', kind);
+    assert.equal(priced.lines[0].quantity, 1, kind);
+    assert.equal(priced.lines[0].giftcard, null, kind);
+    assert.equal(priced.lines[0].booking, null, kind);
+    assert.equal(priced.lines[0].digital, false, kind);
+    assert.equal(priced.lines[0].requiresShipping, false, kind);
+    assert.deepEqual(priced.lines[0].recurring, { interval: 'month', intervalCount: 1, trialDays: 7 }, kind);
+  }
+  const service = stored('service');
+  const merged = priceCart({
+    items: [
+      { productId: service.id, quantity: 2 },
+      { productId: service.id, quantity: 3 },
+    ],
+    settings: settings(),
+    getProduct: () => service,
+    now: NOW,
+    methodId: 'pickup',
+    allowPlans: true,
+  });
+  assert.equal(merged.ok, true);
+  assert.equal(merged.lines.length, 1);
+  assert.equal(merged.lines[0].quantity, 1);
+  const blankKind = {
+    id: 'blank',
+    name: 'Nordlys Kontor',
+    price: 100,
+    kind: '',
+    plan: { interval: 'month', ctaMode: 'buy', trialDays: 7 },
+  };
+  const open = priceOf(blankKind, { productId: 'blank', quantity: 5 }, { allowPlans: true });
+  assert.equal(open.ok, true);
+  assert.equal(open.lines[0].kind, 'subscription');
+  assert.equal(open.lines[0].quantity, 1);
+  assert.deepEqual(open.lines[0].recurring, { interval: 'month', intervalCount: 1, trialDays: 7 });
+});
+
+test('a buy plan with no month or year interval is never buyable, even when allowPlans is true', () => {
+  for (const interval of [undefined, '', 'week', 'day']) {
+    const loose = {
+      id: 'loose',
+      name: 'Nordlys Kontor',
+      price: 490,
+      kind: 'service',
+      plan: { ctaMode: 'buy', ...(interval === undefined ? {} : { interval }) },
+    };
+    assert.equal(isBuyable(loose, { allowPlans: true }), false, String(interval));
+    assert.equal(isBuyable(loose), false, String(interval));
+    const priced = priceOf(loose, { productId: 'loose', quantity: 1 }, { allowPlans: true });
+    assert.equal(priced.ok, false, String(interval));
+    assert.equal(priced.lines.length, 0, String(interval));
+    assert.equal(priced.errors[0].message, 'Nordlys Kontor kan ikke kjøpes nå.', String(interval));
+  }
+  const offered = {
+    id: 'offered',
+    name: 'Nordlys Kontor',
+    price: 200,
+    kind: 'service',
+    plan: { ctaMode: 'buy', interval: 'month', trialDays: 14 },
+  };
+  assert.equal(isBuyable(offered, { allowPlans: true }), true);
+  assert.equal(isBuyable(offered), false);
+  assert.equal(isBuyable(offered, { allowPlans: 'true' }), false);
 });
