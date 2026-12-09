@@ -6,6 +6,7 @@
 import { allocate, grossFromNet, parseMajor, taxFromGross, toMinor } from './money.js';
 import { taxRateFor, zoneForCountry, shippableCountries } from './settings.js';
 import { findVariant, requiresShipping, variantLabel, variantPricing, variantStockQty, isBuyable } from './product.js';
+import { planOffer } from '../view-models/plans.js';
 import { canCombine, codeBlocker, discountClass, inWindow, lineInScope, normalizeCode } from './discounts.js';
 
 function clean(value, max = 200) {
@@ -26,7 +27,7 @@ export function lineKey(item) {
 function buildLine(item, ctx) {
   const product = ctx.getProduct(item.productId);
   if (!product) return { error: 'Produktet finnes ikke lenger.' };
-  if (!isBuyable(product, { allowPreorder: ctx.allowPreorder })) return { error: `${product.name} kan ikke kjøpes nå.` };
+  if (!isBuyable(product, { allowPreorder: ctx.allowPreorder, allowPlans: ctx.allowPlans === true })) return { error: `${product.name} kan ikke kjøpes nå.` };
   const variant = findVariant(product, item.variantId);
   if (!variant) return { error: `Velg en variant av ${product.name}.` };
   const max = Math.min(ctx.settings.checkout.maxQuantity, product.maxPerOrder || Infinity);
@@ -87,6 +88,19 @@ function buildLine(item, ctx) {
   const unitMinor = toMinor(unitMajor, ctx.currency);
   const unitGrossMinor = ctx.settings.tax.pricesIncludeTax ? unitMinor : grossFromNet(unitMinor, rate);
   const label = variant.id === 'default' ? '' : variantLabel(variant);
+  let kind = product.kind;
+  let recurring = product.kind === 'subscription' ? { ...product.subscription } : null;
+  if (product.plan) {
+    const offer = planOffer(product, { subscriptions: ctx.allowPlans === true, checkout: true });
+    if (offer && offer.buyable) {
+      kind = 'subscription';
+      recurring = {
+        interval: offer.subscription.interval,
+        intervalCount: offer.subscription.intervalCount,
+        trialDays: offer.subscription.trialDays,
+      };
+    }
+  }
   return {
     line: {
       key: lineKey(item),
@@ -97,7 +111,7 @@ function buildLine(item, ctx) {
       variantLabel: label,
       extras: extras.map((o) => o.name),
       sku: variant.sku || product.sku || '',
-      kind: product.kind,
+      kind,
       taxClass,
       rate,
       quantity,
@@ -110,7 +124,7 @@ function buildLine(item, ctx) {
       weightGrams: Number(variant.weightGrams || product.weightGrams || 0) * quantity,
       booking,
       giftcard,
-      recurring: product.kind === 'subscription' ? { ...product.subscription } : null,
+      recurring,
       digital: product.kind === 'digital' && product.digitalFiles.length > 0,
       ...(product.availability === 'preorder' ? { preorder: true } : {}),
     },
@@ -278,6 +292,7 @@ export function priceCart(input) {
     available: input.available,
     checkBooking: input.checkBooking,
     allowPreorder: input.allowPreorder !== false,
+    allowPlans: input.allowPlans === true,
   };
   const errors = [];
   const lines = [];

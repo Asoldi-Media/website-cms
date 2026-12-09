@@ -70,10 +70,19 @@ function normalizePriceLog(raw) {
     .slice(-120);
 }
 
+function plannedInterval(raw) {
+  const plan = raw?.plan;
+  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return '';
+  const proto = Object.getPrototypeOf(plan);
+  if (proto !== Object.prototype && proto !== null) return '';
+  if (!Object.hasOwn(plan, 'ctaMode') || plan.ctaMode !== 'buy' || !Object.hasOwn(plan, 'interval')) return '';
+  return plan.interval === 'month' || plan.interval === 'year' ? plan.interval : '';
+}
+
 /** Fields merged into normalizeProduct(). */
 export function normalizeCommerceFields(raw, productType = '') {
   const kindDefault = productType === 'menu' || productType === 'tiers' ? 'service' : 'physical';
-  const planned = raw?.plan?.ctaMode === 'buy' && (raw.plan.interval === 'month' || raw.plan.interval === 'year') ? raw.plan.interval : '';
+  const planned = plannedInterval(raw);
   const kind = PRODUCT_KINDS.includes(raw?.kind) ? raw.kind : planned ? 'subscription' : kindDefault;
   const options = normalizeOptions(raw?.options);
   const seen = new Set();
@@ -215,9 +224,10 @@ export function variantStockQty(product, variant) {
   return variant.stockQty;
 }
 
-/** Can this product be put in the cart at all (ignores live holds)? `allowPreorder` false treats preorder like coming soon. */
-export function isBuyable(product, { allowPreorder = true } = {}) {
+/** Can this product be put in the cart at all (ignores live holds)? `allowPreorder` false treats preorder like coming soon. A buy-mode plan is buyable only when `allowPlans` is exactly true. */
+export function isBuyable(product, { allowPreorder = true, allowPlans = false } = {}) {
   if (!product) return false;
+  if (product.plan && typeof product.plan === 'object' && Object.hasOwn(product.plan, 'ctaMode') && product.plan.ctaMode === 'buy' && allowPlans !== true) return false;
   if (product.status && product.status !== 'active') return false;
   if (product.availability === 'coming_soon') return false;
   if (product.availability === 'preorder' && allowPreorder === false) return false;

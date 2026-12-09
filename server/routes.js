@@ -1044,7 +1044,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         const publicIds = new Set(products.map((product) => product.id));
         const categories = store.getAllCategories();
         const fields = store.getCustomFieldSchema();
-        const card = (product) => ({ ...publicProduct(product, { publicIds, fields }), buyable: checkout && isBuyable(product) });
+        const card = (product) => ({ ...publicProduct(product, { publicIds, fields }), buyable: checkout && isBuyable(product, { allowPlans: shop.plansAllowed() }) });
         const body = {
             catalogType,
             name: config.name,
@@ -1842,7 +1842,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         const publicIds = new Set(active.map((row) => row.id));
         res.json({
             ...publicProduct(product, { publicIds, fields: store.getCustomFieldSchema() }),
-            buyable: checkout && isBuyable(product),
+            buyable: checkout && isBuyable(product, { allowPlans: shop.plansAllowed() }),
             rating: summary.rating,
             ...(summary.aggregateRating ? { aggregateRating: summary.aggregateRating } : {}),
             reviews: summary.publicReviews,

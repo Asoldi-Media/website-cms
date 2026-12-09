@@ -4,6 +4,7 @@ import { descriptionText, isDescriptionMarkup } from './description.js';
 import { publicValues } from './field-types.js';
 import { parseMajor } from './shop/money.js';
 import { normalizeCommerceFields, productVariants, publicCommerce, variantPricing } from './shop/product.js';
+import { planIncludedItems } from './view-models/plans.js';
 export const CATALOG_TYPES = ['menu', 'tiers', 'normal'];
 export const DEFAULT_FEATURES = {
     users: true,
@@ -678,27 +679,53 @@ function normalizeSeo(value) {
     };
 }
 
-function normalizePlan(value) {
+function isPlainRecord(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value))
+        return false;
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+}
+
+/** Whole days of a free trial. Anything that is not a number in 1..730 is 0. */
+function clampTrialDays(value) {
+    if (typeof value === 'boolean' || value == null || value === '')
+        return 0;
+    const number = Math.floor(Number(value));
+    if (!Number.isFinite(number) || number <= 0)
+        return 0;
+    return Math.min(number, 730);
+}
+
+function normalizePlan(value) {
+    if (!isPlainRecord(value))
         return null;
     const features = [];
-    for (const row of Array.isArray(value.features) ? value.features : []) {
+    const rows = Object.hasOwn(value, 'features') && Array.isArray(value.features) ? value.features : [];
+    for (const row of rows) {
         if (features.length >= PRODUCT_LIMITS.features)
             break;
-        const text = plain(row?.text, PRODUCT_LIMITS.featureText);
+        if (!isPlainRecord(row) || !Object.hasOwn(row, 'text'))
+            continue;
+        const text = plain(row.text, PRODUCT_LIMITS.featureText);
         if (!text)
             continue;
-        features.push({ text, included: Boolean(row?.included) });
+        features.push({ text, included: Object.hasOwn(row, 'included') && Boolean(row.included) });
     }
-    const interval = value.interval === 'month' || value.interval === 'year' ? value.interval : '';
-    return {
+    const intervalValue = Object.hasOwn(value, 'interval') ? value.interval : '';
+    const interval = intervalValue === 'month' || intervalValue === 'year' ? intervalValue : '';
+    const trialDays = clampTrialDays(Object.hasOwn(value, 'trialDays') ? value.trialDays : 0);
+    const ctaText = inputText(Object.hasOwn(value, 'ctaUrl') ? value.ctaUrl : '').trim().slice(0, 300);
+    const plan = {
         interval,
-        highlight: Boolean(value.highlight),
-        badge: plain(value.badge, PRODUCT_LIMITS.badge),
+        highlight: Object.hasOwn(value, 'highlight') && Boolean(value.highlight),
+        badge: plain(Object.hasOwn(value, 'badge') ? value.badge : '', PRODUCT_LIMITS.badge),
         features,
-        ctaMode: value.ctaMode === 'buy' ? 'buy' : 'contact',
-        ctaUrl: safeUrl(inputText(value.ctaUrl)) || '',
+        ctaMode: Object.hasOwn(value, 'ctaMode') && value.ctaMode === 'buy' && interval ? 'buy' : 'contact',
+        ctaUrl: safeUrl(ctaText) || '',
     };
+    if (trialDays > 0)
+        plan.trialDays = trialDays;
+    return plan;
 }
 
 function boundInt(value) {
@@ -903,6 +930,8 @@ export function publicProduct(product, { publicIds, fields } = {}) {
         soldOut: product.soldOut,
         sortOrder: product.sortOrder,
     };
+    if (product.plan)
+        out.includedItems = planIncludedItems(product);
     if (Array.isArray(fields))
         out.custom = publicValues(fields, product.custom);
     return out;
