@@ -296,6 +296,8 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
     }
     // Paged blog index and category archive: only when the seed names a page size, so a seed without it renders as before.
     let pager = '';
+    let pageNumber = 1;
+    const listedCount = items.length;
     if (kind === 'blog-index' || kind === 'blog-category') {
       const size = Math.floor(Number(seed?.blog?.pageSize));
       if (size >= 1 && size <= 100) {
@@ -303,6 +305,7 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
         const raw = String(req.query?.page ?? '1');
         const page = /^[0-9]+$/.test(raw) ? Number(raw) : 0;
         if (page < 1 || page > pages) return renderNotFound(req, res, seed, cms);
+        pageNumber = page;
         items = items.slice((page - 1) * size, page * size);
         pager = pagerHtml({ page, pages, basePath: req.path.replace(/(.)\/+$/, '$1'), strings: copy });
       }
@@ -317,7 +320,7 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
     if (isSiteEditorRequest(req) && file) {
       return respond(req, res, seed, preparePublicHtml(readFileSync(file, 'utf8'), { editor: true, analytics: false, seed }), { validators: false });
     }
-    const head = contentHead(req, seed, data, kind, kindEntity(kind, entity, items, category, data));
+    const head = contentHead(req, seed, data, kind, kindEntity(kind, entity, items, category, data, { page: pageNumber, postCount: listedCount }));
     if (file) {
       const raw = readFileSync(file, 'utf8');
       const ctx = await fillContext(req, seed, cms, routes, { product, categoryId: category?.id || '', pageTitle: category?.name || '' });
@@ -375,14 +378,25 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
     return kind === 'blog-index' ? copy.content.postsTitle : copy.content.productsTitle;
   }
 
-  function kindEntity(kind, entity, items, category, data) {
+  function kindEntity(kind, entity, items, category, data, extra = {}) {
     if (kind === 'product-page') {
       const named = data.categories.find((row) => String(row.id) === String(entity.categoryId || ''));
       return named ? { ...entity, categoryName: named.name } : entity;
     }
     if (kind === 'blog-post') return entity;
     if (kind === 'product-category') return { ...entity, items, category: { id: category.id, name: category.name } };
-    if (kind === 'blog-category') return { id: category.id, slug: category.id, name: category.name, items, category: { id: category.id, name: category.name } };
+    if (kind === 'blog-category') {
+      return {
+        id: category.id,
+        slug: category.id,
+        name: category.name,
+        items,
+        postCount: extra.postCount,
+        page: extra.page || 1,
+        category: { id: category.id, name: category.name },
+      };
+    }
+    if (kind === 'blog-index') return { items, page: extra.page || 1 };
     return { items };
   }
 

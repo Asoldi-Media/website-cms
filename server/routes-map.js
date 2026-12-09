@@ -532,11 +532,14 @@ function listOf(store, method) {
     return Array.isArray(rows) ? rows : [];
 }
 
-function pushBuilt(rows, key, params, routes, id, updatedAt) {
+function pushBuilt(rows, key, params, routes, id, updatedAt, extra) {
     const path = buildPath(key, params, routes);
     if (!path)
         return;
-    rows.push({ key, path, id, updatedAt: updatedAt || '' });
+    const row = { key, path, id, updatedAt: updatedAt || '' };
+    if (extra)
+        Object.assign(row, extra);
+    rows.push(row);
 }
 
 /** Product, category and post paths for a sitemap. Version 1 seeds keep `/products` and `/blog`. */
@@ -565,28 +568,44 @@ export function listContentRoutes(seed, store) {
     for (const post of publicPosts)
         pushBuilt(rows, 'blogPost', { slug: post.slug }, routes, post.id || '', post.updatedAt);
     if (resolved) {
-        for (const slug of blogCategorySlugs(publicPosts))
-            pushBuilt(rows, 'blogCategory', { slug }, routes, slug, newestStamp(publicPosts.filter((post) => Array.isArray(post.categories) && post.categories.includes(slug)).map((post) => post.updatedAt)));
+        for (const row of blogCategoryRows(publicPosts))
+            pushBuilt(rows, 'blogCategory', { slug: row.slug }, routes, row.slug, row.updatedAt, { count: row.count });
     }
     return rows;
 }
 
-/** Category slugs on public posts, in first-seen order. The slug is already the stored form. */
-function blogCategorySlugs(posts) {
-    const seen = new Set();
-    const slugs = [];
+/** One row per category slug on a public post, in first-seen order. `count` is how many public posts name it. */
+function blogCategoryRows(posts) {
+    const order = [];
+    const groups = new Map();
     for (const post of posts) {
         if (!Array.isArray(post?.categories))
             continue;
         for (const slug of post.categories) {
             const id = String(slug || '');
-            if (!id || seen.has(id))
+            if (!id)
                 continue;
-            seen.add(id);
-            slugs.push(id);
+            let group = groups.get(id);
+            if (!group) {
+                group = [];
+                groups.set(id, group);
+                order.push(id);
+            }
+            if (!group.includes(post))
+                group.push(post);
         }
     }
-    return slugs;
+    return order.map((id) => {
+        const group = groups.get(id);
+        return { slug: id, count: group.length, updatedAt: newestStamp(group.map(postStamp)) };
+    });
+}
+
+/** The date a post is known by: publishedAt, or updatedAt when that is missing. */
+function postStamp(post) {
+    if (Number.isFinite(Date.parse(post?.publishedAt)))
+        return post.publishedAt;
+    return Number.isFinite(Date.parse(post?.updatedAt)) ? post.updatedAt : '';
 }
 
 function newestStamp(values) {

@@ -140,6 +140,70 @@ test('category links point at the archive, and the archive uses the blog pager',
   }, { seed: trackerSeed({ blog: { pageSize: 1, categoryLinks: true } }), posts: paged });
 });
 
+test('the archive head names the category, canonicalizes to its own url, and noindexes a thin list', async () => {
+  const origin = 'https://example.invalid';
+  const host = { headers: { host: 'example.invalid' } };
+  const seoPosts = [
+    { title: 'Harbor notes', slug: 'harbor-notes', categories: ['workshop'], status: 'published', publishedAt: '2026-03-02T08:00:00.000Z' },
+    { title: 'Cedar bench', slug: 'cedar-bench', categories: ['workshop', 'field-notes'], status: 'published', publishedAt: '2026-04-04T08:00:00.000Z' },
+  ];
+  await withTrackerSite(async ({ get }) => {
+    const canonical = (html) => (/<link[^>]+rel="canonical"[^>]+href="([^"]*)"/i.exec(html) || [])[1] || '';
+    const robots = (html) => (/<meta[^>]+name="robots"[^>]+content="([^"]*)"/i.exec(html) || [])[1] || '';
+    const ld = (html) => {
+      const match = /<script type="application\/ld\+json" data-cms-seo>([\s\S]*?)<\/script>/.exec(html);
+      assert.ok(match);
+      const data = JSON.parse(match[1]);
+      return Array.isArray(data) ? data : [data];
+    };
+    const first = await get('/blogg/kategori/workshop', host);
+    assert.equal(first.status, 200);
+    assert.match(first.text, /<title>Workshop \| Northwind Pantry<\/title>/);
+    assert.match(first.text, /name="description" content="Workshop \| Northwind Pantry"/);
+    assert.equal(canonical(first.text), `${origin}/blogg/kategori/workshop`);
+    assert.equal((first.text.match(/rel="canonical"/g) || []).length, 1);
+    assert.equal(robots(first.text), 'index,follow');
+    const pageLd = ld(first.text);
+    const collection = pageLd.find((row) => row['@type'] === 'CollectionPage');
+    assert.equal(collection.url, `${origin}/blogg/kategori/workshop`);
+    assert.equal(collection.mainEntity['@type'], 'ItemList');
+    assert.equal(collection.mainEntity.itemListElement.length, 1);
+    assert.equal(collection.mainEntity.itemListElement[0].position, 1);
+    assert.equal(collection.mainEntity.itemListElement[0].name, titles(first.text)[0]);
+    const crumbs = pageLd.find((row) => row['@type'] === 'BreadcrumbList');
+    assert.deepEqual(crumbs.itemListElement.map((row) => row.name), ['Hjem', 'Blogg', 'Workshop']);
+    assert.equal(crumbs.itemListElement[1].item, `${origin}/blogg`);
+    const index = await get('/blogg', host);
+    assert.equal(canonical(index.text), `${origin}/blogg`);
+    assert.notEqual(canonical(first.text), canonical(index.text));
+    const second = await get('/blogg/kategori/workshop?page=2', host);
+    assert.equal(second.status, 200);
+    assert.equal(canonical(second.text), `${origin}/blogg/kategori/workshop?page=2`);
+    assert.notEqual(canonical(second.text), canonical(index.text));
+    assert.equal(robots(second.text), 'index,follow');
+    assert.equal(ld(second.text).find((row) => row['@type'] === 'CollectionPage').mainEntity.itemListElement.length, 1);
+    const thin = await get('/blogg/kategori/field-notes', host);
+    assert.equal(thin.status, 200);
+    assert.equal(robots(thin.text), 'noindex,follow');
+    assert.equal(canonical(thin.text), `${origin}/blogg/kategori/field-notes`);
+    assert.notEqual(canonical(thin.text), canonical(index.text));
+    const missing = await get('/blogg/kategori/missing-bay', host);
+    assert.equal(missing.status, 404);
+  }, {
+    seed: trackerSeed({
+      blog: { pageSize: 1 },
+      seo: {
+        version: 1,
+        canonicalOrigin: origin,
+        brand: 'Northwind Pantry',
+        language: 'nb',
+        content: { blogCategory: { titleTemplate: '{name} | {brand}' } },
+      },
+    }),
+    posts: seoPosts,
+  });
+});
+
 test('a bound blog-category template lists the same posts and the category name', async () => {
   const tpl = '<!doctype html><html><head><title>Demo category</title></head><body><main><h1 data-cms-slot="page.title">Demo heading</h1><article data-cms-slot="listing.item"><h2 data-cms-slot="listing.item.name">Demo post</h2></article></main></body></html>';
   await withTrackerSite(async ({ get }) => {

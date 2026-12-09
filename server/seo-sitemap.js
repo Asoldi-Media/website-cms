@@ -233,6 +233,8 @@ function contentEntries(seed, store) {
   const kept = [];
   for (const row of listContentRoutes(seed, store)) {
     if (!includeKey(seed, row.key) || !isBound(seed, row.key)) continue;
+    // A category with fewer than two public posts is noindex, so it stays out of the sitemap.
+    if (row.key === 'blogCategory' && !(Number(row.count) >= 2)) continue;
     const path = cleanPath(row.path);
     if (!path || dropped(rules.get(decodePath(path)))) continue;
     kept.push({ key: row.key, path, updatedAt: row.updatedAt });
