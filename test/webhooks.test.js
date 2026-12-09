@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -27,7 +27,9 @@ import {
   webhookMaintenanceDue,
   webhooksPath,
 } from '../server/integrations/webhooks.js';
+import { tempPathFor } from '../server/atomic-write.js';
 import { createPrivacyRegistry } from '../server/privacy/registry.js';
+import { cmsSecretsDir } from '../server/secret.js';
 import { createScheduler, schedulerLockPath } from '../server/scheduler.js';
 import { hashToken } from '../server/shop/index.js';
 import { api, withShop } from './_shop-harness.js';
@@ -582,7 +584,11 @@ test('the due check does not re-read a replaced log, and a repeat does not send 
     assert.equal(seen.length, 1);
     clock.t += WEBHOOK_RETRY_DELAYS_MS[0];
     assert.equal(webhookMaintenanceDue(root), true);
+    const dueFile = path.join(cmsSecretsDir(root), 'webhook-due.json');
+    const dueText = readFileSync(dueFile, 'utf8');
     writeFileSync(deliveryLogPath(root), '');
+    // A due file newer than the log stays the cache, so a replaced log is not read again.
+    writeFileSync(dueFile, dueText);
     assert.equal(webhookMaintenanceDue(root), true);
     const cursors = JSON.parse(readFileSync(eventCursorsPath(root), 'utf8'));
     cursors.subscribers.webhooks.cursor = null;
@@ -650,6 +656,196 @@ test('an event from while webhooks were off is not sent when they are turned on'
     bus.emit('order.paid', { orderId: 'ord_new', number: '1003' });
     await bus.dispatch();
     assert.deepEqual(seen, ['ord_new']);
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function dueFile(root) {
+  return path.join(cmsSecretsDir(root), 'webhook-due.json');
+}
+
+test('a due file missing an open row is rebuilt, and configure retries that row', async () => {
+  const root = tempData();
+  const clock = clockAt();
+  let calls = 0;
+  const request = async () => {
+    calls += 1;
+    return { status: 500, body: 'no' };
+  };
+  const scheduler = createScheduler({ dataPath: root, clock: () => clock.t, log: quiet });
+  try {
+    const bus = start(root, { clock, scheduler, request });
+    await createWebhook(root, { url: 'https://hooks.example.invalid/hook', events: ['order.paid'] });
+    bus.emit('order.paid', { orderId: 'ord_1', number: '1001' });
+    await bus.dispatch();
+    assert.equal(calls, 1);
+    const file = dueFile(root);
+    const due = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(due.open.length, 1);
+    writeFileSync(file, JSON.stringify({ ...due, open: [] }));
+    const older = new Date(statSync(deliveryLogPath(root)).mtimeMs - 10_000);
+    utimesSync(file, older, older);
+    clock.t += WEBHOOK_RETRY_DELAYS_MS[0];
+    await scheduler.tick();
+    assert.equal(calls, 2, 'a due file older than the log is rebuilt and the row is retried');
+    const again = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({ ...again, open: [] }));
+    configureWebhooks({
+      dataPath: root,
+      featureOn: () => true,
+      clock: () => clock.t,
+      resolve: async () => PUBLIC,
+      request,
+    });
+    clock.t += WEBHOOK_RETRY_DELAYS_MS[1];
+    await scheduler.tick();
+    assert.equal(calls, 3, 'configure rebuilds a due file that dropped an open row');
+  }
+  finally {
+    scheduler.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('booting with webhooks already off records the window so a later turn-on skips what arrived', async () => {
+  const root = tempData();
+  const clock = clockAt();
+  const seen = [];
+  let on = true;
+  const switchFile = path.join(root, 'cms', 'private', 'state', 'webhook-switch.json');
+  try {
+    const first = start(root, {
+      clock,
+      featureOn: () => on,
+      request: async (options) => {
+        seen.push(JSON.parse(options.body).data.orderId);
+        return { status: 200, body: 'ok' };
+      },
+    });
+    await createWebhook(root, { url: 'https://hooks.example.invalid/hook', events: ['order.paid'] });
+    first.emit('order.paid', { orderId: 'ord_before', number: '1001' });
+    await first.dispatch();
+    assert.deepEqual(seen, ['ord_before']);
+    on = false;
+    const bus = createEventBus({ dataPath: root, clock: () => clock.t, log: quiet, autoDispatch: false });
+    const opened = JSON.parse(readFileSync(switchFile, 'utf8'));
+    assert.equal(typeof opened.offAt, 'string');
+    assert.equal(opened.onAt, undefined);
+    bus.emit('order.paid', { orderId: 'ord_off', number: '1002' });
+    await bus.dispatch();
+    assert.deepEqual(seen, ['ord_before']);
+    on = true;
+    clock.t += 1000;
+    bus.emit('features.changed', { rev: 3, set: { 'integrations.webhooks': true }, by: 'owner' });
+    await bus.dispatch();
+    assert.deepEqual(seen, ['ord_before']);
+    clock.t += 1000;
+    bus.emit('order.paid', { orderId: 'ord_after', number: '1003' });
+    await bus.dispatch();
+    assert.deepEqual(seen, ['ord_before', 'ord_after']);
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a turn-on that cannot record the window keeps delivering and the next sync records it', async () => {
+  const root = tempData();
+  const clock = clockAt();
+  const seen = [];
+  let on = true;
+  const warnings = [];
+  const switchFile = path.join(root, 'cms', 'private', 'state', 'webhook-switch.json');
+  try {
+    const bus = start(root, {
+      clock,
+      featureOn: () => on,
+      log: { warn: (message) => warnings.push(String(message)), log() {}, error() {} },
+      request: async (options) => {
+        seen.push(JSON.parse(options.body).data.orderId);
+        return { status: 200, body: 'ok' };
+      },
+    });
+    await createWebhook(root, { url: 'https://hooks.example.invalid/hook', events: ['order.paid'] });
+    const before = bus.emit('order.paid', { orderId: 'ord_before', number: '1001' });
+    await bus.dispatch();
+    on = false;
+    bus.emit('features.changed', { rev: 2, set: { 'integrations.webhooks': false }, by: 'owner' });
+    bus.emit('order.paid', { orderId: 'ord_off', number: '1002' });
+    const peeked = tempPathFor(switchFile);
+    mkdirSync(peeked.replace(/-(\d+)$/, (_, n) => `-${Number(n) + 1}`));
+    on = true;
+    clock.t += 1000;
+    bus.emit('features.changed', { rev: 3, set: { 'integrations.webhooks': true }, by: 'owner' });
+    assert.equal(JSON.parse(readFileSync(switchFile, 'utf8')).onAt, undefined);
+    assert.equal(bus.readCursors().subscribers.webhooks.cursor, before.id);
+    assert.match(warnings.join('\n'), /webhook window could not be saved/);
+    clock.t += 1000;
+    bus.emit('order.paid', { orderId: 'ord_keep', number: '1003' });
+    await bus.dispatch();
+    assert.deepEqual(seen, ['ord_before', 'ord_keep']);
+    clock.t += 1000;
+    bus.emit('features.changed', { rev: 4, set: { 'integrations.webhooks': true }, by: 'owner' });
+    const closed = JSON.parse(readFileSync(switchFile, 'utf8'));
+    assert.equal(typeof closed.onAt, 'string');
+    assert.equal(Date.parse(closed.onAt), Date.parse('2026-06-01T00:00:01.000Z'));
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an address inside a longer string is exported and blanked', async () => {
+  const root = tempData();
+  const clock = clockAt();
+  const local = 'ada';
+  const otherLocal = 'bea';
+  const host = 'shop.example';
+  const email = `${local}@${host}`;
+  const other = `${otherLocal}@${host}`;
+  try {
+    const bus = start(root, {
+      clock,
+      request: async () => ({ status: 200, body: 'ok' }),
+    });
+    await createWebhook(root, { url: 'https://hooks.example.invalid/hook', events: ['customer.created'] });
+    bus.emit('customer.created', { customerId: 'cus_2', email: `Ada <${email}>`, note: other });
+    await bus.dispatch();
+    const privacy = createPrivacyRegistry({ dataPath: root, clock: () => clock.t, log: quiet });
+    const exported = await privacy.exportFor(email);
+    const snapshot = JSON.stringify(exported.stores['webhook-deliveries']);
+    assert.equal(snapshot.includes(email), true);
+    assert.equal(snapshot.includes(other), true);
+    const erased = await privacy.erase(email);
+    assert.equal(erased.results['webhook-deliveries'].changed, 1);
+    const text = logText(root);
+    assert.equal(text.includes(email), false);
+    assert.equal(text.includes(other), true);
+    assert.equal(text.includes('cus_2'), true);
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an unreadable secrets file does not cause the old copy to be removed', () => {
+  const root = tempData();
+  const legacyDir = path.join(root, 'cms', 'private');
+  const legacy = path.join(legacyDir, 'webhooks.json');
+  try {
+    mkdirSync(legacyDir, { recursive: true });
+    const secret = 'cd'.repeat(32);
+    const body = JSON.stringify({
+      v: 1,
+      webhooks: [{ id: 'wh_kept', url: 'https://hooks.example.invalid/hook', events: ['order.paid'], enabled: false, createdAt: '2026-06-01T00:00:00.000Z', secret }],
+    });
+    writeFileSync(legacy, body);
+    mkdirSync(webhooksPath(root), { recursive: true });
+    configureWebhooks({ dataPath: root, featureOn: () => false });
+    assert.equal(existsSync(legacy), true);
+    assert.equal(readFileSync(legacy, 'utf8'), body);
   }
   finally {
     rmSync(root, { recursive: true, force: true });

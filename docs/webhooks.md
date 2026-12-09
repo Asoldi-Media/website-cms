@@ -57,7 +57,7 @@ A test send uses `webhook.test`. That type is not a bus event and cannot be chos
 
 `v1` is the hex HMAC-SHA256 of the string `<t>.<raw body>`, using the webhook secret as the key. `t` is the unix time in seconds. Compute the HMAC over the raw body bytes, not over a re-parsed object.
 
-A delivery is sent at least once. The same event can be sent again after a failure, and a retry uses a new attempt of the same delivery. Ignore a repeat: `X-Cms-Delivery` is the delivery id, and the body `id` is the event id. Treat either as already handled when it has been seen.
+A delivery is sent at least once. The same event can be sent again after a failure, and a retry uses a new attempt of the same delivery. Receivers dedupe on the body `id`. A retry keeps the same `X-Cms-Delivery`. A repeat claimed by another process, or a manual redeliver, has a new `X-Cms-Delivery` and the same body `id`. Send again repeats that event on purpose. The already-sent check is per process, so another process can send the same event too.
 
 ```js
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -86,7 +86,7 @@ Sending a delivery again from the settings page starts a new series of attempts 
 
 ## Addresses
 
-Only https addresses are accepted. The host is resolved once, to every address it has. If any address is loopback, private, link-local (including 169.254.169.254), carrier-grade NAT, multicast, unspecified, a documentation or benchmarking range, or an IPv6 form of those (including IPv4-mapped IPv6, Teredo and the local NAT64 prefix), the address is rejected. The connection tries the resolved addresses in order and uses the first that accepts it. The original host name is kept for the Host header and for TLS. A host that is already an IP address is not also sent as the TLS server name. The body read from a response stops at 64 KB. The call waits at most 10 seconds from the start, including the time spent reading the body. A timeout after the first response byte counts as a response: the status is kept and the body may be short. A timeout before any byte is a failed attempt.
+Only https addresses are accepted. The host is resolved once, to every address it has. If any address is loopback, private, link-local (including 169.254.169.254), carrier-grade NAT, multicast, unspecified, a documentation or benchmarking range, or an IPv6 form of those (including IPv4-mapped IPv6, Teredo and the local NAT64 prefix), the address is rejected. The connection tries the resolved addresses in order and uses the first that accepts it. The original host name is kept for the Host header and for TLS. A host that is already an IP address is not also sent as the TLS server name. The body read from a response stops at 64 KB. The call waits at most 10 seconds from the start, including name lookup and the time spent reading the body. A timeout after the first body byte counts as a response: the status is kept and the body may be short. A timeout before any body byte, including one that only got as far as the status line, is a failed attempt.
 
 ## Secret
 

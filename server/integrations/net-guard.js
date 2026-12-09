@@ -3,9 +3,9 @@
  * refuses the call. The connection is pinned to the first vetted address that accepts it.
  * The original Host header stays. TLS SNI stays for a name and is omitted for an IP literal.
  * Redirects are not followed. The response body is read up to 64 KB. One deadline covers the
- * whole call, including the body, and is not reset when a byte arrives. A timeout after the
- * first response byte is still a response. http, and loopback, are refused unless
- * `allowInsecureForTests` is set.
+ * whole call, including name lookup and the body, and is not reset when a byte arrives.
+ * A timeout after the first body byte is still a response. http, and loopback, are refused
+ * unless `allowInsecureForTests` is set.
  */
 import http from 'node:http';
 import https from 'node:https';
@@ -166,6 +166,55 @@ function hostOf(url) {
     return host.toLowerCase();
 }
 
+/** True when the call will look the host up. An address literal, or a URL that is refused first, will not. */
+function needsDns(raw, allowInsecureForTests) {
+    try {
+        const url = new URL(String(raw || ''));
+        if (url.username || url.password) return false;
+        const httpsOk = url.protocol === 'https:';
+        const httpOk = url.protocol === 'http:' && allowInsecureForTests === true;
+        if (!httpsOk && !httpOk) return false;
+        const host = hostOf(url);
+        return Boolean(host) && isIP(host) === 0;
+    }
+    catch {
+        return false;
+    }
+}
+
+function timeoutError() {
+    const error = new Error('timeout');
+    error.code = 'timeout';
+    return error;
+}
+
+/** Reject when `promise` is still pending after `ms`. The timer is not reset. */
+function withDeadline(promise, ms, arm, clear) {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = arm(() => {
+            if (settled) return;
+            settled = true;
+            reject(timeoutError());
+        }, ms);
+        timer?.unref?.();
+        Promise.resolve(promise).then(
+            (value) => {
+                if (settled) return;
+                settled = true;
+                clear(timer);
+                resolve(value);
+            },
+            (error) => {
+                if (settled) return;
+                settled = true;
+                clear(timer);
+                reject(error);
+            },
+        );
+    });
+}
+
 /**
  * Resolve and classify a URL. Does not connect.
  * Returns { ok, code, kind, address, url }. `code` is https_only, invalid_url, blocked_address or dns.
@@ -249,20 +298,28 @@ function defaultRequest({ protocol, ip, port, method, path, headers, servername,
         const req = lib.request(options, (res) => {
             statusCode = res.statusCode || 0;
             res.on('data', (chunk) => {
-                if (size >= OUTBOUND_BODY_CAP) return;
-                const slice = size + chunk.length > OUTBOUND_BODY_CAP ? chunk.subarray(0, OUTBOUND_BODY_CAP - size) : chunk;
+                if (settled || size >= OUTBOUND_BODY_CAP) return;
+                const room = OUTBOUND_BODY_CAP - size;
+                const slice = chunk.length > room ? chunk.subarray(0, room) : chunk;
                 chunks.push(slice);
                 size += slice.length;
-                if (size >= OUTBOUND_BODY_CAP) res.destroy();
+                if (size >= OUTBOUND_BODY_CAP) {
+                    // destroy() with no error emits neither end nor error, so settle before it.
+                    finish();
+                    res.destroy();
+                }
             });
             res.on('end', () => finish());
             res.on('error', () => finish());
+            res.on('close', () => finish());
+            res.on('aborted', () => finish());
         });
         // One deadline for the socket and the body. It is not reset when a byte arrives, so a
-        // slow drip cannot hold the call open. After the first byte the partial body is a response.
+        // slow drip cannot hold the call open. After the first body byte the partial body is a response.
+        // destroy() on an already closed socket does not emit error, so settle here as well.
         timer = arm(() => {
-            const error = new Error('timeout');
-            error.code = 'timeout';
+            const error = timeoutError();
+            finish(error);
             req.destroy(error);
         }, limit);
         timer?.unref?.();
@@ -278,7 +335,15 @@ function defaultRequest({ protocol, ip, port, method, path, headers, servername,
  * Every resolved address is vetted; a connect error tries the next vetted address.
  */
 export async function guardedRequest({ url, method = 'POST', headers = {}, body = '', resolve = defaultResolve, request = defaultRequest, timeoutMs = OUTBOUND_TIMEOUT_MS, allowInsecureForTests = false, armTimer, clearTimer } = {}) {
-    const checked = await checkOutboundUrl(url, { resolve, allowInsecureForTests });
+    const limit = Number(timeoutMs) > 0 ? Number(timeoutMs) : OUTBOUND_TIMEOUT_MS;
+    const arm = typeof armTimer === 'function' ? armTimer : setTimeout;
+    const clear = typeof clearTimer === 'function' ? clearTimer : clearTimeout;
+    const started = Date.now();
+    const lookup = needsDns(url, allowInsecureForTests);
+    // Name lookup shares this deadline. The socket timer then gets only what is left.
+    const checked = lookup
+        ? await withDeadline(checkOutboundUrl(url, { resolve, allowInsecureForTests }), limit, arm, clear)
+        : await checkOutboundUrl(url, { resolve, allowInsecureForTests });
     if (!checked.ok) {
         const error = new Error(checked.code || 'blocked');
         error.code = checked.code || 'blocked_address';
@@ -290,6 +355,8 @@ export async function guardedRequest({ url, method = 'POST', headers = {}, body 
     const host = hostOf(checked.url);
     let lastError = null;
     for (let i = 0; i < targets.length; i += 1) {
+        const attemptTimeout = lookup ? limit - (Date.now() - started) : timeoutMs;
+        if (lookup && attemptTimeout <= 0) throw timeoutError();
         try {
             const result = await request({
                 protocol: checked.url.protocol,
@@ -300,7 +367,7 @@ export async function guardedRequest({ url, method = 'POST', headers = {}, body 
                 headers: { ...headers, host: checked.url.host, connection: 'close' },
                 servername: isIP(host) ? undefined : host,
                 body,
-                timeoutMs,
+                timeoutMs: attemptTimeout,
                 armTimer,
                 clearTimer,
             });

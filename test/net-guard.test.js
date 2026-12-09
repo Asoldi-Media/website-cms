@@ -109,7 +109,7 @@ test('a rebinding resolver is consulted once and the transport is pinned to that
   assert.equal(seen[0].headers.host, 'hooks.example.invalid');
   assert.equal(seen[0].protocol, 'https:');
   assert.equal(seen[0].port, 443);
-  assert.equal(seen[0].timeoutMs, OUTBOUND_TIMEOUT_MS);
+  assert.ok(seen[0].timeoutMs <= OUTBOUND_TIMEOUT_MS && seen[0].timeoutMs > OUTBOUND_TIMEOUT_MS - 5000);
 });
 
 test('http is refused unless the test flag is set, redirects are not followed, and the body is capped', async () => {
@@ -263,4 +263,156 @@ test('a slow drip ends on the overall deadline and a byte already read counts as
   finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+function listen(handler) {
+  const server = http.createServer(handler);
+  const sockets = new Set();
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({
+      port: server.address().port,
+      close() {
+        for (const socket of sockets) socket.destroy();
+        return new Promise((done) => server.close(done));
+      },
+    }));
+  });
+}
+
+/** The call settles once, inside `ms`, or the test fails as a hang. */
+async function settleOnce(pending, ms = 2000) {
+  let settled = 0;
+  const tracked = pending.then(
+    (value) => { settled += 1; return { ok: true, value }; },
+    (error) => { settled += 1; return { ok: false, error }; },
+  );
+  const result = await Promise.race([
+    tracked,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('hung')), ms)),
+  ]);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(settled, 1);
+  return result;
+}
+
+test('a response larger than 64 KB settles once, including when it arrives in chunks', async () => {
+  const single = await listen((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end('x'.repeat(200 * 1024));
+  });
+  const chunked = await listen((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    const chunk = 'y'.repeat(20 * 1024);
+    for (let i = 0; i < 10; i += 1) res.write(chunk);
+    res.end();
+  });
+  try {
+    for (const server of [single, chunked]) {
+      const started = Date.now();
+      const result = await settleOnce(guardedRequest({
+        url: `http://127.0.0.1:${server.port}/hook`,
+        allowInsecureForTests: true,
+        timeoutMs: 1000,
+      }));
+      assert.equal(result.ok, true);
+      assert.equal(result.value.status, 200);
+      assert.equal(result.value.body.length, OUTBOUND_BODY_CAP);
+      assert.ok(Date.now() - started < 1000, 'the cap settles before the deadline');
+    }
+  }
+  finally {
+    await single.close();
+    await chunked.close();
+  }
+});
+
+test('a slow drip, silence, and a reset all settle once inside the deadline', async () => {
+  const beforeHeaders = await listen((req, res) => {
+    const bytes = Buffer.from('HTTP/1.1 200 OK\r\n');
+    let at = 0;
+    const drip = setInterval(() => {
+      if (at >= 8) return;
+      try { req.socket.write(bytes.subarray(at, at + 1)); at += 1; }
+      catch { clearInterval(drip); }
+    }, 150);
+    req.on('close', () => clearInterval(drip));
+    res.on('close', () => clearInterval(drip));
+  });
+  const afterHeaders = await listen((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.write('z');
+    const drip = setInterval(() => {
+      try { res.write('.'); }
+      catch { clearInterval(drip); }
+    }, 40);
+    res.on('close', () => clearInterval(drip));
+  });
+  const silent = await listen(() => {});
+  const reset = await listen((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.destroy();
+  });
+  try {
+    const slow = [
+      ['before headers', beforeHeaders, false],
+      ['after headers', afterHeaders, true],
+      ['no response', silent, false],
+    ];
+    for (const [label, server, body] of slow) {
+      const started = Date.now();
+      const result = await settleOnce(guardedRequest({
+        url: `http://127.0.0.1:${server.port}/hook`,
+        allowInsecureForTests: true,
+        timeoutMs: 1000,
+      }));
+      const elapsed = Date.now() - started;
+      assert.ok(elapsed < 1800, `${label} hung (${elapsed}ms)`);
+      assert.ok(elapsed >= 700, `${label} settled too early (${elapsed}ms)`);
+      if (body) {
+        assert.equal(result.ok, true, label);
+        assert.equal(result.value.status, 200, label);
+        assert.ok(result.value.body.length >= 1, label);
+      }
+      else {
+        assert.equal(result.ok, false, label);
+        assert.equal(result.error.code, 'timeout', label);
+      }
+    }
+    const started = Date.now();
+    const result = await settleOnce(guardedRequest({
+      url: `http://127.0.0.1:${reset.port}/hook`,
+      allowInsecureForTests: true,
+      timeoutMs: 1000,
+    }));
+    assert.ok(Date.now() - started < 1000, 'a reset after headers hung');
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, 'ECONNRESET');
+  }
+  finally {
+    await beforeHeaders.close();
+    await afterHeaders.close();
+    await silent.close();
+    await reset.close();
+  }
+});
+
+test('a resolve that never returns is bounded by the same deadline', async () => {
+  let requested = 0;
+  const started = Date.now();
+  const result = await settleOnce(guardedRequest({
+    url: 'https://hooks.example.invalid/hook',
+    timeoutMs: 300,
+    resolve: () => new Promise(() => {}),
+    request: async () => { requested += 1; return { status: 200, body: '' }; },
+  }), 1500);
+  const elapsed = Date.now() - started;
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'timeout');
+  assert.equal(requested, 0);
+  assert.ok(elapsed < 1000, `resolve waited ${elapsed}ms`);
+  assert.ok(elapsed >= 250, `resolve returned in ${elapsed}ms`);
 });

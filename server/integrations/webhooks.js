@@ -4,12 +4,13 @@
  * retried on the scheduler; a second bus delivery of the same event does not send again.
  */
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { withPathLock, writeJsonAtomic } from '../atomic-write.js';
+import { withPathLock, writeFileAtomic, writeJsonAtomic } from '../atomic-write.js';
 import { EVENT_TYPE_NAMES, isEventType } from '../event-types.js';
 import { eventCursorsPath, onEventBus } from '../events.js';
 import { completeLines, createJsonlFile } from '../jsonl-file.js';
+import { addressMatcher } from '../privacy/match.js';
 import { requireOwner } from '../ranks.js';
 import { cmsSecretsDir } from '../secret.js';
 import { checkOutboundUrl, guardedRequest } from './net-guard.js';
@@ -34,6 +35,8 @@ const sites = new Map();
 const buses = new Map();
 const jobs = new Set();
 const inflight = new Set();
+/** onAt that could not be written, keyed by data path, so a failed turn-on still has an end. */
+const pendingOn = new Map();
 
 const URL_ERRORS = {
     https_only: 'The address must use https.',
@@ -75,14 +78,24 @@ function migrateFile(from, to) {
             renameSync(from, to);
         }
         catch {
-            writeFileSync(to, readFileSync(from));
+            // A rename across devices fails. A temp file in the destination folder, then a rename, is atomic.
+            writeFileAtomic(to, readFileSync(from), { mode: 0o600 });
         }
     }
+    // Both copies: the file already at the new path wins. The old one goes only after that file reads back.
+    let readable = false;
     try {
-        if (existsSync(to)) chmodSync(to, 0o600);
+        if (existsSync(to) && statSync(to).isFile()) {
+            readFileSync(to);
+            readable = true;
+        }
+    }
+    catch { /* leave the old file until the new one can be read */ }
+    try {
+        if (readable) chmodSync(to, 0o600);
     }
     catch { /* the secrets folder is not served */ }
-    if (existsSync(from)) rmSync(from, { force: true });
+    if (readable && existsSync(from)) rmSync(from, { force: true });
     rmSync(`${from}.append.lock`, { force: true });
 }
 
@@ -260,11 +273,24 @@ function noteAppend(dataPath, row) {
     writeDue(dataPath, state);
 }
 
+/** A due file that is missing, or older than the log, missed an append and is rebuilt from the log. */
+function dueIsStale(dataPath) {
+    const due = duePath(dataPath);
+    const log = deliveryLogPath(dataPath);
+    if (!existsSync(due)) return true;
+    if (!existsSync(log)) return false;
+    try {
+        return statSync(due).mtimeMs < statSync(log).mtimeMs;
+    }
+    catch {
+        return true;
+    }
+}
+
 function loadDue(dataPath) {
     migrateStore(dataPath);
-    const file = duePath(dataPath);
-    if (!existsSync(file)) rebuildMemory(dataPath);
-    const raw = readJson(file, null);
+    if (dueIsStale(dataPath)) rebuildMemory(dataPath);
+    const raw = readJson(duePath(dataPath), null);
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { count: 0, oldestAt: null, open: [] };
     return raw;
 }
@@ -550,7 +576,10 @@ async function sendAttempt(dataPath, hook, delivery, evt, { once = false } = {})
 async function deliverBusEvent(dataPath, evt) {
     if (!featureOn(dataPath) || !evt?.id || eventDuringOff(dataPath, evt)) return;
     const hooks = readStore(dataPath).filter((hook) => hook.enabled === true && Array.isArray(hook.events) && hook.events.includes(evt.type));
+    const refresh = buses.get(dataPath)?.bus?.refreshLock;
     for (const hook of hooks) {
+        // The dispatch lock goes stale after two minutes. Refresh it before each delivery.
+        if (typeof refresh === 'function') refresh();
         const claimed = claimDelivery(dataPath, hook, evt);
         if (!claimed) continue;
         await sendAttempt(dataPath, hook, claimed, evt);
@@ -745,6 +774,9 @@ export function configureWebhooks({ dataPath, featureOn: featureOnOption = () =>
         request: request || previous.request || undefined,
         allowInsecureForTests: allowInsecureForTests === true,
     });
+    // Once per configure: a crash between the log append and the due file, or another process
+    // rewriting the due file, leaves an open retry out of it. The log is the source of truth.
+    rebuildMemory(dataPath);
     syncWebhooks(dataPath);
     if (scheduler && !jobs.has(dataPath)) {
         jobs.add(dataPath);
@@ -781,38 +813,50 @@ function eventDuringOff(dataPath, evt) {
     const state = readSwitch(dataPath);
     const offAt = Date.parse(state?.offAt || '');
     if (!Number.isFinite(offAt) || at < offAt) return false;
-    const onAt = Date.parse(state?.onAt || '');
+    let onAt = Date.parse(state?.onAt || '');
+    if (!Number.isFinite(onAt)) onAt = Date.parse(pendingOn.get(dataPath) || '');
     if (!Number.isFinite(onAt)) return true;
     return at <= onAt;
 }
 
 /**
  * Remember an off window in webhook-switch.json. The dispatcher owns the cursor file, so the
- * window lives beside it. Turning the feature back on moves the cursor to the newest event.
+ * window lives beside it. Turning the feature back on writes the end of the window first.
+ * The cursor moves to the newest event only after that write. If the write fails, the cursor
+ * stays and the next sync tries the same end again, so events after the turn-on are still sent.
  */
 function parkCursor(dataPath, bus, mode) {
+    const file = switchPath(dataPath);
+    const now = new Date(nowOf(dataPath)).toISOString();
     try {
-        const file = switchPath(dataPath);
-        const now = new Date(nowOf(dataPath)).toISOString();
         if (mode === 'off') {
             writeJsonAtomic(file, { offAt: now });
+            pendingOn.delete(dataPath);
             return;
         }
         const state = readSwitch(dataPath);
         if (!switchOpen(state)) return;
+        const offMs = Date.parse(state.offAt);
+        const fresh = offMs > Date.parse(now) ? state.offAt : now;
+        const onAt = pendingOn.get(dataPath) || fresh;
+        writeJsonAtomic(file, { offAt: state.offAt, onAt });
+        const retried = pendingOn.has(dataPath);
+        pendingOn.delete(dataPath);
+        if (retried) return;
         const cursors = bus.readCursors();
         const row = cursors?.subscribers?.webhooks;
-        if (row) {
-            const last = bus.readEvents().at(-1);
-            if (last) row.cursor = last.id;
-            row.failing = null;
-            writeJsonAtomic(eventCursorsPath(dataPath), cursors);
-        }
-        const offMs = Date.parse(state.offAt);
-        const onAt = offMs > Date.parse(now) ? state.offAt : now;
-        writeJsonAtomic(file, { offAt: state.offAt, onAt });
+        if (!row) return;
+        const last = bus.readEvents().at(-1);
+        if (last) row.cursor = last.id;
+        row.failing = null;
+        writeJsonAtomic(eventCursorsPath(dataPath), cursors);
     }
     catch (error) {
+        if (mode === 'resume' && switchOpen(readSwitch(dataPath)) && !pendingOn.has(dataPath)) {
+            const state = readSwitch(dataPath);
+            const offMs = Date.parse(state.offAt);
+            pendingOn.set(dataPath, offMs > Date.parse(now) ? state.offAt : now);
+        }
         buses.get(dataPath)?.log?.warn?.(`[cms] The webhook window could not be saved (${error?.code || 'error'}).`);
     }
 }
@@ -839,10 +883,17 @@ export function syncWebhooks(dataPath, config) {
         });
         return;
     }
-    if (!entry.stop) return;
-    entry.stop();
-    entry.stop = null;
-    parkCursor(dataPath, entry.bus, 'off');
+    if (entry.stop) {
+        entry.stop();
+        entry.stop = null;
+        parkCursor(dataPath, entry.bus, 'off');
+        return;
+    }
+    // Already off at boot. A cursor from an earlier run means events can arrive while off;
+    // record the window so the next turn-on skips them. An open window is left as it is.
+    if (switchOpen(readSwitch(dataPath))) return;
+    const row = entry.bus.readCursors()?.subscribers?.webhooks;
+    if (row) parkCursor(dataPath, entry.bus, 'off');
 }
 
 onEventBus((bus, ctx) => {
@@ -899,19 +950,28 @@ export function mountWebhookAdmin(router, { allow, dataPath }) {
     });
 }
 
+function emailMatch(email) {
+    return typeof email?.test === 'function' ? email : addressMatcher(email);
+}
+
 function containsEmail(value, email) {
-    if (typeof value === 'string') return value.trim().toLowerCase() === email;
-    if (Array.isArray(value)) return value.some((item) => containsEmail(item, email));
-    if (value && typeof value === 'object') return Object.values(value).some((item) => containsEmail(item, email));
+    const match = emailMatch(email);
+    if (typeof value === 'string') return match.test(value);
+    if (Array.isArray(value)) return value.some((item) => containsEmail(item, match));
+    if (value && typeof value === 'object') return Object.values(value).some((item) => containsEmail(item, match));
     return false;
 }
 
 function blankEmail(value, email) {
-    if (typeof value === 'string') return value.trim().toLowerCase() === email ? ['', true] : [value, false];
+    const match = emailMatch(email);
+    if (typeof value === 'string') {
+        if (!match.test(value)) return [value, false];
+        return [match.equals(value) ? '' : match.replace(value, ''), true];
+    }
     if (Array.isArray(value)) {
         let changed = false;
         const next = value.map((item) => {
-            const [out, hit] = blankEmail(item, email);
+            const [out, hit] = blankEmail(item, match);
             changed = changed || hit;
             return out;
         });
@@ -921,7 +981,7 @@ function blankEmail(value, email) {
         let changed = false;
         const next = {};
         for (const [key, item] of Object.entries(value)) {
-            const [out, hit] = blankEmail(item, email);
+            const [out, hit] = blankEmail(item, match);
             changed = changed || hit;
             next[key] = out;
         }
