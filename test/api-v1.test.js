@@ -272,13 +272,16 @@ test('a sold-out product stays sold out, a same count does not write, and a real
     assert.equal(same.status, 200, JSON.stringify(same.data));
     assert.equal(same.data.stock, 0);
     assert.equal(storedProduct(root, sold.id).soldOut, true);
+    assert.equal(storedProduct(root, sold.id).stockQty, 0);
     assert.equal(storedProduct(root, sold.id).updatedAt, before);
     assert.deepEqual(seen, []);
     const changed = await api(base, bearer(token), 'PATCH', `/v1/products/${sold.id}/stock`, { qty: 4 });
-    assert.equal(changed.status, 200, JSON.stringify(changed.data));
-    const afterSold = await api(base, admin, 'GET', `/products/${sold.id}`);
-    assert.equal(afterSold.data.soldOut, true);
-    assert.deepEqual(seen.filter((evt) => evt.type === 'stock.changed'), []);
+    assert.equal(changed.status, 409, JSON.stringify(changed.data));
+    assert.equal(changed.data.error.code, 'sold_out');
+    assert.equal(storedProduct(root, sold.id).soldOut, true);
+    assert.equal(storedProduct(root, sold.id).stockQty, 0);
+    assert.equal(storedProduct(root, sold.id).updatedAt, before);
+    assert.deepEqual(seen, []);
 
     const live = await createProduct(base, admin, { name: 'Bowl', price: 100, stockQty: 9, lowStockAt: 3 });
     seen.length = 0;
@@ -293,5 +296,44 @@ test('a sold-out product stays sold out, a same count does not write, and a real
     assert.equal(seen.filter((evt) => evt.type === 'stock.low').length, 1);
     const again = await api(base, admin, 'GET', `/products/${sold.id}`);
     assert.equal(again.data.soldOut, true);
+    const listed = await api(base, bearer(token), 'GET', '/v1/products?limit=100');
+    assert.equal(listed.status, 200, JSON.stringify(listed.data));
+    assert.equal(listed.data.items.find((item) => item.id === sold.id).soldOut, true);
+    assert.equal(listed.data.items.find((item) => item.id === live.id).soldOut, false);
+
+    const shirt = await createProduct(base, admin, {
+      name: 'Shirt', price: 100, soldOut: true,
+      options: [{ name: 'Size', values: ['S'] }],
+      variants: [{ id: 's', optionValues: { Size: 'S' }, stockQty: 4 }],
+    });
+    const shirtBefore = storedProduct(root, shirt.id).updatedAt;
+    seen.length = 0;
+    const sameVariant = await api(base, bearer(token), 'PATCH', `/v1/products/${shirt.id}/stock`, { variantId: 's', qty: 4 });
+    assert.equal(sameVariant.status, 200, JSON.stringify(sameVariant.data));
+    assert.equal(sameVariant.data.stock, 4);
+    assert.equal(storedProduct(root, shirt.id).updatedAt, shirtBefore);
+    const otherVariant = await api(base, bearer(token), 'PATCH', `/v1/products/${shirt.id}/stock`, { variantId: 's', qty: 9 });
+    assert.equal(otherVariant.status, 409, JSON.stringify(otherVariant.data));
+    assert.equal(otherVariant.data.error.code, 'sold_out');
+    assert.equal(storedProduct(root, shirt.id).variants.find((variant) => variant.id === 's').stockQty, 4);
+    assert.equal(storedProduct(root, shirt.id).soldOut, true);
+    assert.equal(storedProduct(root, shirt.id).updatedAt, shirtBefore);
+    assert.deepEqual(seen, []);
+  });
+});
+
+test('an order with a truthy test value is left out of the order list', async () => {
+  const line = readFileSync(new URL('../server/api-v1.js', import.meta.url), 'utf8').split('\n').find((row) => row.includes('getAllOrders()'));
+  assert.match(line, /!order\.test/);
+  await withShop(async ({ base, root, admin }) => {
+    await enableKeys(base, admin);
+    const token = await makeKey(base, admin, ['orders:read']);
+    writeFileSync(path.join(root, 'cms', 'orders.json'), JSON.stringify([
+      { id: 'ord_real', paymentStatus: 'paid', updatedAt: SAME, createdAt: SAME },
+      { id: 'ord_flag', test: 1, paymentStatus: 'paid', updatedAt: SAME, createdAt: SAME },
+    ]));
+    const all = await api(base, bearer(token), 'GET', '/v1/orders?limit=10');
+    assert.equal(all.status, 200, JSON.stringify(all.data));
+    assert.deepEqual(all.data.items.map((item) => item.id), ['ord_real']);
   });
 });

@@ -7,16 +7,18 @@
  *
  * The key file and the access log live in cms/private/secrets (a shop file name cannot contain a
  * slash, so the shop file routes cannot reach them). A copy left in cms/private from an older
- * version is moved on read, then deleted.
+ * version is moved on read. When the secrets copy is already there, the old file is renamed
+ * to <name>.old.
  *
  * Customers and orders each write one row per call to the access log:
  * { keyId, at, count, ipHash }. ipHash is the site's salted HMAC of the client address
  * (the same hash as the other logs). Rows older than 400 days, and rows past the cap, are
  * removed on the scheduler tick. The personal-data retention job removes the old rows too.
  *
- * Every read-modify-write of the key file takes the cross-process lock. lastUsedAt is written
+ * A read-modify-write of the key file takes the cross-process lock. lastUsedAt is written
  * only when the stored time is more than 5 minutes old, and only after the per-key limit has
- * allowed the call, so a key over its limit does not write.
+ * allowed the call, so a key over its limit does not write. A call that does not need that
+ * write does not take the lock. When it does, the stored time is checked again under the lock.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fstatSync, linkSync, mkdirSync, openSync, readFileSync, readSync, renameSync, unlinkSync } from 'node:fs';
@@ -84,8 +86,9 @@ function moveOnce(source, target) {
 
 /**
  * An older version kept these two files directly in cms/private, which the shop file list can see.
- * Move each one into the secrets folder once. If the secrets copy is already there, delete the old
- * name. A failed move leaves the old file (the shop routes refuse the name either way). Never throws.
+ * Move each one into the secrets folder once. If the secrets copy is already there, keep it and
+ * rename the old file to <name>.old. A failed move leaves the old file (the shop routes refuse
+ * the name either way). Never throws.
  */
 function adoptLegacyFile(dataPath, name) {
     const from = legacyPrivatePath(dataPath, name);
@@ -106,7 +109,7 @@ function adoptLegacyFile(dataPath, name) {
         }
         if (existsSync(from)) {
             try {
-                unlinkSync(from);
+                renameSync(from, `${from}.old`);
             }
             catch {
                 // Still in the shop folder; the shop routes refuse this name.
@@ -178,19 +181,21 @@ function corrupt(error) {
 /**
  * Keys and the access log for one site.
  * `clock` is injectable (the rate limit and the log times use it).
+ * `lockFactory` builds the cross-process lock. The default is createFileLock.
  */
-export function createApiKeys({ dataPath, clock = () => Date.now() } = {}) {
+export function createApiKeys({ dataPath, clock = () => Date.now(), lockFactory = createFileLock } = {}) {
     adoptLegacy(dataPath);
     const file = apiKeysPath(dataPath);
     const accessFile = createJsonlFile(apiAccessLogPath(dataPath));
-    const lock = createFileLock(join(cmsSecretsDir(dataPath), 'api-keys.lock'), { staleMs: 30_000, clock: () => Date.now() });
+    const lock = lockFactory(join(cmsSecretsDir(dataPath), 'api-keys.lock'), { staleMs: 30_000, clock: () => Date.now() });
     const hits = new Map();
     const hasher = createPiiHasher({ dataPath });
 
     /**
      * The stored keys, or a throw with code `corrupt` when the file is not usable.
      * A missing file is an empty list. A damaged file is never treated as empty: callers
-     * refuse every key and do not write.
+     * refuse every key and do not write. A key row without an id is kept, so the next
+     * write does not drop it.
      */
     function read() {
         adoptLegacy(dataPath);
@@ -214,7 +219,7 @@ export function createApiKeys({ dataPath, clock = () => Date.now() } = {}) {
         }
         if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.keys))
             throw corrupt();
-        const keys = raw.keys.filter((row) => row && typeof row.id === 'string');
+        const keys = raw.keys.filter((row) => row && typeof row === 'object' && !Array.isArray(row));
         return { v: 1, keys };
     }
 
@@ -298,7 +303,7 @@ export function createApiKeys({ dataPath, clock = () => Date.now() } = {}) {
      * `{ limited, retryAfter }` when the key is over its minute limit (nothing is written).
      * null when the key is refused. Throws when the file is damaged (nothing is written).
      * A missing or revoked key still compares equal-length digests, and a bad shape returns null
-     * without throwing.
+     * without throwing. The lock is taken only when lastUsedAt is due to be written.
      */
     async function authenticate(token) {
         const parsed = parseApiKey(token);
@@ -313,6 +318,9 @@ export function createApiKeys({ dataPath, clock = () => Date.now() } = {}) {
         const limit = hit(row.id);
         if (limit.limited)
             return { limited: true, retryAfter: limit.retryAfter };
+        const seenAt = Date.parse(row.lastUsedAt || '');
+        if (Number.isFinite(seenAt) && clock() - seenAt <= LAST_USED_MS)
+            return publicRow(row);
         return change((fresh) => {
             const current = fresh.keys.find((item) => item.id === parsed.id);
             const still = digestEqual(hash, current?.secretHash || DUMMY_HASH);

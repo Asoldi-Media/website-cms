@@ -4,12 +4,13 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { api, employee, withShop } from './_shop-harness.js';
 import { API_ACCESS_CAP, API_ACCESS_TAIL_BYTES, createApiKeys } from '../server/integrations/api-keys.js';
+import { createFileLock } from '../server/file-lock.js';
 import { createAuthFailureLimiter } from '../server/api-v1.js';
 import { createPiiHasher } from '../server/privacy/ip-hash.js';
 import { cmsSecretsDir } from '../server/secret.js';
@@ -402,13 +403,15 @@ test('failed authentications are limited per address, expire, and the map stays 
       assert.equal(res.status, 401, `failure ${i + 1}`);
     }
     const file = path.join(cmsSecretsDir(root), 'api-keys.json');
-    const before = readFileSync(file, 'utf8');
-    const blocked = await api(base, { Authorization: `Bearer ${token}`, 'X-Forwarded-For': '203.0.113.10' }, 'GET', '/v1/products');
+    const opened = await api(base, { Authorization: `Bearer ${token}`, 'X-Forwarded-For': '203.0.113.10' }, 'GET', '/v1/products');
+    assert.equal(opened.status, 200, JSON.stringify(opened.data));
+    const afterOpen = readFileSync(file, 'utf8');
+    const blocked = await api(base, { Authorization: 'Bearer nope', 'X-Forwarded-For': '203.0.113.10' }, 'GET', '/v1/products');
     assert.equal(blocked.status, 429);
     assert.equal(blocked.data.error.code, 'rate_limited');
     assert.equal(blocked.data.error.message, 'Too many attempts.');
     assert.equal(Number(blocked.headers.get('retry-after')), 60);
-    assert.equal(readFileSync(file, 'utf8'), before, 'a locked address does not write');
+    assert.equal(readFileSync(file, 'utf8'), afterOpen, 'a failing request from a locked address does not write');
     const other = await api(base, { Authorization: 'Bearer nope', 'X-Forwarded-For': '203.0.113.11' }, 'GET', '/v1/products');
     assert.equal(other.status, 401);
     const later = await api(base, admin, 'POST', '/_test/tick', { now: new Date(start + 61_000).toISOString() });
@@ -423,17 +426,24 @@ test('shop file routes never list or send the key file or the access log', async
     const dir = path.join(root, 'cms', 'private');
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, 'api-keys.json'), 'marker-keys-file');
+    writeFileSync(path.join(dir, 'api-keys.json.old'), 'marker-keys-old');
     writeFileSync(path.join(dir, 'api-access-log.jsonl'), 'marker-log-file');
+    writeFileSync(path.join(dir, 'api-access-log.jsonl.old'), 'marker-log-old');
     writeFileSync(path.join(dir, 'manual.pdf'), '%PDF-1.4 test');
     const listed = await api(base, admin, 'GET', '/shop/admin/files');
     assert.equal(listed.status, 200, JSON.stringify(listed.data));
     const names = listed.data.map((row) => row.file);
     assert.equal(names.includes('api-keys.json'), false);
+    assert.equal(names.includes('api-keys.json.old'), false);
     assert.equal(names.includes('api-access-log.jsonl'), false);
+    assert.equal(names.includes('api-access-log.jsonl.old'), false);
     assert.equal(names.includes('manual.pdf'), true);
     const removed = await api(base, admin, 'DELETE', '/shop/admin/files/api-keys.json');
     assert.equal(removed.status, 404);
     assert.equal(readFileSync(path.join(dir, 'api-keys.json'), 'utf8'), 'marker-keys-file');
+    const removedOld = await api(base, admin, 'DELETE', '/shop/admin/files/api-keys.json.old');
+    assert.equal(removedOld.status, 404);
+    assert.equal(readFileSync(path.join(dir, 'api-keys.json.old'), 'utf8'), 'marker-keys-old');
 
     const product = await api(base, admin, 'POST', '/products', {
       name: 'Bok',
@@ -485,7 +495,127 @@ test('a damaged key file makes create and revoke answer 500 and does not replace
     const listed = await api(base, admin, 'GET', '/admin/api-keys');
     assert.equal(listed.status, 500, JSON.stringify(listed.data));
     const refused = await api(base, { Authorization: `Bearer ${created.data.key}` }, 'GET', '/v1/products');
-    assert.equal(refused.status, 401);
+    assert.equal(refused.status, 503, JSON.stringify(refused.data));
+    assert.equal(refused.data.error.code, 'unavailable');
+    assert.equal(Number(refused.headers.get('retry-after')), 2);
     assert.equal(readFileSync(file, 'utf8'), broken);
   });
+});
+
+test('calls inside 5 minutes of the last use do not take the key lock', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'asoldi-api-keys-lock-'));
+  try {
+    let now = Date.parse('2026-08-01T12:00:00.000Z');
+    let takes = 0;
+    const keys = createApiKeys({
+      dataPath: root,
+      clock: () => now,
+      lockFactory(file, options) {
+        const lock = createFileLock(file, options);
+        const tryAcquire = lock.tryAcquire.bind(lock);
+        lock.tryAcquire = () => {
+          takes += 1;
+          return tryAcquire();
+        };
+        return lock;
+      },
+    });
+    const created = await keys.create({ label: 'Desk', scopes: ['products:read'] });
+    takes = 0;
+    assert.equal((await keys.authenticate(created.key)).id, created.record.id);
+    assert.equal(takes, 1, 'the first use writes lastUsedAt and takes the lock');
+    takes = 0;
+    now += 1000;
+    for (let i = 0; i < 5; i += 1)
+      assert.equal((await keys.authenticate(created.key)).id, created.record.id);
+    assert.equal(takes, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a lock timeout is 503 and is not counted as a failed key', async () => {
+  await withShop(async ({ base, root, admin }) => {
+    await enableKeys(base, admin);
+    const created = await api(base, admin, 'POST', '/admin/api-keys', { label: 'Desk', scopes: ['products:read'] });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    const ip = { 'X-Forwarded-For': '203.0.113.40' };
+    for (let i = 0; i < 29; i += 1) {
+      const res = await api(base, { Authorization: 'Bearer nope', ...ip }, 'GET', '/v1/products');
+      assert.equal(res.status, 401, `failure ${i + 1}`);
+    }
+    const lockPath = path.join(cmsSecretsDir(root), 'api-keys.lock');
+    writeFileSync(lockPath, JSON.stringify({ pid: 1, host: hostname(), token: 'held-by-other', at: new Date().toISOString() }));
+    const file = path.join(cmsSecretsDir(root), 'api-keys.json');
+    const before = readFileSync(file, 'utf8');
+    const busy = await api(base, { Authorization: `Bearer ${created.data.key}`, ...ip }, 'GET', '/v1/products');
+    assert.equal(busy.status, 503, JSON.stringify(busy.data));
+    assert.equal(busy.data.error.code, 'unavailable');
+    assert.equal(Number(busy.headers.get('retry-after')), 2);
+    assert.equal(readFileSync(file, 'utf8'), before);
+    unlinkSync(lockPath);
+    const still = await api(base, { Authorization: 'Bearer nope', ...ip }, 'GET', '/v1/products');
+    assert.equal(still.status, 401, 'a lock timeout is not counted toward the address lock');
+  });
+});
+
+test('a damaged key file on a read is 503 and is not counted as a failed key', async () => {
+  await withShop(async ({ base, root, admin }) => {
+    await enableKeys(base, admin);
+    const created = await api(base, admin, 'POST', '/admin/api-keys', { label: 'Desk', scopes: ['products:read'] });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    const ip = { 'X-Forwarded-For': '203.0.113.41' };
+    for (let i = 0; i < 29; i += 1) {
+      const res = await api(base, { Authorization: 'Bearer nope', ...ip }, 'GET', '/v1/products');
+      assert.equal(res.status, 401, `failure ${i + 1}`);
+    }
+    const file = path.join(cmsSecretsDir(root), 'api-keys.json');
+    const broken = '{broken';
+    writeFileSync(file, broken);
+    const shaped = `cmsk_abcd1234_${'a'.repeat(32)}`;
+    const corrupt = await api(base, { Authorization: `Bearer ${shaped}`, ...ip }, 'GET', '/v1/products');
+    assert.equal(corrupt.status, 503, JSON.stringify(corrupt.data));
+    assert.equal(corrupt.data.error.code, 'unavailable');
+    assert.equal(Number(corrupt.headers.get('retry-after')), 2);
+    assert.equal(readFileSync(file, 'utf8'), broken);
+    const still = await api(base, { Authorization: 'Bearer nope', ...ip }, 'GET', '/v1/products');
+    assert.equal(still.status, 401, 'a damaged key file is not counted toward the address lock');
+  });
+});
+
+test('when the secrets file already exists, the old copy is kept aside as .old', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'asoldi-api-keys-aside-'));
+  try {
+    const legacyDir = path.join(root, 'cms', 'private');
+    mkdirSync(cmsSecretsDir(root), { recursive: true });
+    mkdirSync(legacyDir, { recursive: true });
+    const kept = JSON.stringify({ v: 1, keys: [{ id: 'newkey01', label: 'New' }] });
+    const old = JSON.stringify({ v: 1, keys: [{ id: 'oldkey01', label: 'Old' }] });
+    writeFileSync(path.join(cmsSecretsDir(root), 'api-keys.json'), kept);
+    writeFileSync(path.join(legacyDir, 'api-keys.json'), old);
+    createApiKeys({ dataPath: root, clock: () => 1_000 });
+    assert.equal(readFileSync(path.join(cmsSecretsDir(root), 'api-keys.json'), 'utf8'), kept);
+    assert.equal(existsSync(path.join(legacyDir, 'api-keys.json')), false);
+    assert.equal(readFileSync(path.join(legacyDir, 'api-keys.json.old'), 'utf8'), old);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a key row without an id is kept on the next write', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'asoldi-api-keys-row-'));
+  try {
+    mkdirSync(cmsSecretsDir(root), { recursive: true });
+    const keys = createApiKeys({ dataPath: root, clock: () => 1_000 });
+    const nameless = { label: 'Nameless', scopes: ['products:read'], secretHash: 'ab'.repeat(32) };
+    const named = { id: 'abcd1234', label: 'Desk', scopes: ['products:read'], secretHash: 'cd'.repeat(32), createdAt: '2026-01-01T00:00:00.000Z', lastUsedAt: null, revokedAt: null };
+    writeFileSync(keys.path, JSON.stringify({ v: 1, keys: [nameless, named] }));
+    assert.equal(keys.list().some((row) => row.label === 'Nameless'), true);
+    await keys.create({ label: 'Till', scopes: ['orders:read'] });
+    const stored = JSON.parse(readFileSync(keys.path, 'utf8'));
+    assert.equal(stored.keys.some((row) => row.label === 'Nameless' && !row.id), true);
+    assert.equal(stored.keys.some((row) => row.id === 'abcd1234'), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

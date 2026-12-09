@@ -46,14 +46,18 @@ Failures are JSON: `{ "error": { "code", "message" } }`. The body never contains
 | 401 | `unauthorized` | The key is missing, malformed, revoked, or was sent in the query string |
 | 403 | `forbidden` | The key does not have the scope |
 | 404 | `not_found` | The product or the admin key id does not exist |
-| 429 | `rate_limited` | The key has made more than 120 requests in the last minute, or this address has failed authentication more than 30 times in the last minute |
+| 409 | `sold_out` | The product is marked sold out and the requested stock is not the current count |
+| 429 | `rate_limited` | The key has made more than 120 requests in the last minute, or a failing authentication from this address has passed 30 in the last minute. A valid key is not refused for that |
+| 503 | `unavailable` | The key file is busy or damaged. `Retry-After` is 2. This is not counted as a failed key |
 
 `429` also sends `Retry-After` (seconds until the oldest request in that minute falls out of the window).
 The limit of 120 is per key, on a rolling minute, and it is counted in each process: two processes
 serving the site each allow 120 requests in that minute. The 121st request in that minute is refused,
 and it does not update the key's last-used time. Once the window has passed, the next request is
-counted again. A wrong key is limited separately: 30 failures a minute from one address, then `429`.
-That count is also per process and is dropped when the minute has passed.
+counted again. A wrong key is limited separately: 30 failures a minute from one address, then failing
+requests get 429; valid keys are not affected. That count is also per process and is dropped when the
+minute has passed. A busy key file or a damaged one answers `503` with `Retry-After: 2` and is not
+counted as a failure.
 
 ## Pages
 
@@ -73,7 +77,8 @@ The body is `{ "items": [ … ], "nextCursor": "<cursor or null>" }`.
 ## Products
 
 `GET /api/cms/v1/products` needs `products:read`. Each item has `id`, `name`, `handle`, `status`,
-`updatedAt`, `sku`, `kind` and `variants`. A variant has `id`, `sku`, `label`, `price` and `stock`
+`soldOut`, `updatedAt`, `sku`, `kind` and `variants`. `soldOut` is true when the owner has marked
+the product sold out, and false otherwise. A variant has `id`, `sku`, `label`, `price` and `stock`
 (a number, or `null` when that variant has no stock count). Private files and the price history are
 not included.
 
@@ -85,7 +90,11 @@ omitted when the product has a single variant.
 
 `qty` and `delta` must be whole numbers. The resulting count must be zero or higher. A result below
 zero is refused and the stored count is left as it was. Sending the count the product already has
-changes nothing. The owner's sold-out mark is left as it is. A count that does change uses the same
+changes nothing, and does not change `updatedAt`. When the product is marked sold out, a requested
+level that differs from the current one, for the product or for a variant, is refused with `409`
+`{ "error": { "code": "sold_out" } }`: nothing is written, `updatedAt` stays as it is, and no stock
+event is emitted. The same count on a sold-out product is still a `200` that changes nothing. The
+owner's sold-out mark is left as it is. A count that does change uses the same
 stock path as an admin edit, so it emits `stock.changed` once, and `stock.low` when the count crosses
 the product's low-stock line (or the shop default).
 
@@ -95,7 +104,7 @@ The response is `{ "productId", "variantId", "stock" }` with the new count.
 
 `GET /api/cms/v1/orders` needs `orders:read`. Orders whose payment status is `paid`,
 `partially_refunded` or `refunded` are returned, with the same pages as products. A test order
-(`order.test`) is left out. An item has `id`, `number`, `status`, `paymentStatus`, `currency`,
+(any truthy `test`) is left out. An item has `id`, `number`, `status`, `paymentStatus`, `currency`,
 `totalMinor`, `customerEmail`, `customerName`, `purchasedAt`, `createdAt`, `updatedAt` and `lines`
 (`productId`, `variantId`, `name`, `sku`, `quantity`, `lineTotalMinor`). `paymentStatus` is the
 order's own status, so a refund is visible. Card data, payment references and provider customer ids

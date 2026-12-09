@@ -199,6 +199,7 @@ function publicProduct(product) {
         name: product.name || '',
         handle: product.handle || '',
         status: product.status || 'active',
+        soldOut: Boolean(product.soldOut),
         updatedAt: product.updatedAt || product.createdAt || '',
         sku: commerce.sku || '',
         kind: commerce.kind || '',
@@ -287,27 +288,35 @@ export function mountApiV1(router, { dataPath, clock = () => Date.now(), store, 
         fail(res, 429, 'rate_limited', message);
     }
 
+    /** Count a refused key. Once the address is over the limit, only these failing requests get 429. */
+    function authFailed(res, ip, message) {
+        const failure = authFailures.note(ip);
+        if (failure.limited) {
+            tooMany(res, failure.retryAfter, 'Too many attempts.');
+            return;
+        }
+        fail(res, 401, 'unauthorized', message);
+    }
+
     async function gateKey(req, res, scope) {
         if (!gateFeature(req, res))
             return null;
         const ip = clientIp(req);
-        const prior = authFailures.blocked(ip);
-        if (prior.limited) {
-            tooMany(res, prior.retryAfter, 'Too many attempts.');
-            return null;
-        }
         if (queryCarriesKey(req)) {
-            authFailures.note(ip);
-            fail(res, 401, 'unauthorized', 'Send the key in the Authorization header.');
+            authFailed(res, ip, 'Send the key in the Authorization header.');
             return null;
         }
         let row;
         try {
             row = await keys.authenticate(bearer(req));
         }
-        catch {
-            authFailures.note(ip);
-            fail(res, 401, 'unauthorized', 'The key was refused.');
+        catch (error) {
+            if (error?.code === 'busy' || error?.code === 'corrupt') {
+                res.set('Retry-After', '2');
+                fail(res, 503, 'unavailable', 'The key store is not available right now.');
+                return null;
+            }
+            authFailed(res, ip, 'The key was refused.');
             return null;
         }
         if (row?.limited) {
@@ -315,8 +324,7 @@ export function mountApiV1(router, { dataPath, clock = () => Date.now(), store, 
             return null;
         }
         if (!row) {
-            authFailures.note(ip);
-            fail(res, 401, 'unauthorized', 'The key was refused.');
+            authFailed(res, ip, 'The key was refused.');
             return null;
         }
         if (scope && !row.scopes.includes(scope)) {
@@ -404,6 +412,11 @@ export function mountApiV1(router, { dataPath, clock = () => Date.now(), store, 
                 res.json({ productId: product.id, variantId: variant.id, stock: current });
                 return;
             }
+            // Sold out forces the stored count to 0, so a different level would look applied and then vanish.
+            if (product.soldOut) {
+                fail(res, 409, 'sold_out', 'The product is marked sold out.');
+                return;
+            }
             const result = shop.stock.adjust(product.id, variant.id, next - current, undefined, { keepSoldOut: true });
             if (!result || typeof result.qty !== 'number') {
                 fail(res, 400, 'bad_request', 'Stock was not changed.');
@@ -425,7 +438,7 @@ export function mountApiV1(router, { dataPath, clock = () => Date.now(), store, 
             const page = readPage(req, res);
             if (!page)
                 return;
-            const rows = store.getAllOrders().filter((order) => order && order.test !== true && ORDER_PAYMENTS.has(order.paymentStatus)).map(publicOrder);
+            const rows = store.getAllOrders().filter((order) => order && !order.test && ORDER_PAYMENTS.has(order.paymentStatus)).map(publicOrder);
             const body = pageRows(rows, page);
             keys.recordAccess({ keyId: row.id, count: body.items.length, ip: clientIp(req) });
             res.json(body);
