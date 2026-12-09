@@ -1,25 +1,48 @@
 /**
  * Menu modifiers. Pure: option groups, whether a selection is allowed, and its extra price.
- * An older product stores a flat extra list; an empty group list is read as one optional group.
+ * An older product stores a flat extra list. An empty group list, or one that normalises to
+ * nothing (for example [{}]), is read as that one optional group.
+ *
+ * Prices use the same rounding as pricing: at most 2 decimals, via toMinor (half away from
+ * zero on the minor-unit value). A blank or unreadable price stays on the choice and is
+ * marked unavailable, so it is never orderable and adds nothing; 0 is a free orderable choice.
+ * A price whose minor value is not a safe integer, or whose major is above 10_000_000, is
+ * blank (not stored).
+ *
+ * min and max are clamped to the number of choices. required with max 0 becomes max 1.
+ * Mode "one" with min 1 is required.
+ *
+ * An explicit id is stored trimmed and unchanged, with no de-dupe suffix (a repeat is dropped).
+ * Only a name-derived id, the legacy extra name, gets a "-2" suffix, and it is cut at 80
+ * characters, the length pricing matches. Display names are cut at 60. Removing the first of
+ * two same-named legacy extras renames the second; re-validate stored selections when a group
+ * is edited.
+ * Names and ids are plain text; the renderer must escape them.
  */
 import { fromMinor, parseMajor, toMinor } from './money.js';
 
 const MAX_GROUPS = 8;
 const MAX_CHOICES = 30;
-const MAX_TEXT = 60;
+const MAX_NAME = 60;
+const MAX_ID = 80;
+const MAX_MAJOR = 10_000_000;
 
-function clean(value, max = MAX_TEXT) {
-  if (typeof value === 'string') return value.trim().slice(0, max);
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value).slice(0, max);
+function trimmed(value) {
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   return '';
 }
 
-/** Major-unit price, or blank. Negative and unreadable amounts are blank. */
+/** Major-unit price at pricing's cents, or blank. Negative, unreadable, unsafe, and over-cap amounts are blank. */
 function choicePrice(value) {
   if (typeof value !== 'string' && typeof value !== 'number') return '';
   const n = parseMajor(value);
   if (n == null || n < 0) return '';
-  return n === 0 ? 0 : n;
+  const minor = toMinor(n);
+  if (!Number.isSafeInteger(minor) || minor < 0) return '';
+  const major = fromMinor(minor);
+  if (major > MAX_MAJOR) return '';
+  return major;
 }
 
 function bound(value, fallback, lo, hi) {
@@ -37,16 +60,18 @@ function flag(value) {
   return typeof value === 'string' && value.trim().toLowerCase() === 'true';
 }
 
-function unique(base, used) {
-  const id = base.slice(0, MAX_TEXT);
-  if (!id) return '';
+function placeId(raw, used, derived) {
+  const full = trimmed(raw);
+  if (!full) return '';
+  const id = derived ? full.slice(0, MAX_ID) : full;
   if (!used.has(id)) {
     used.add(id);
     return id;
   }
+  if (!derived) return '';
   for (let n = 2; n < 10000; n += 1) {
     const tail = `-${n}`;
-    const next = `${id.slice(0, MAX_TEXT - tail.length)}${tail}`;
+    const next = `${id.slice(0, MAX_ID - tail.length)}${tail}`;
     if (!used.has(next)) {
       used.add(next);
       return next;
@@ -57,27 +82,41 @@ function unique(base, used) {
 
 function normalizeChoice(raw, used) {
   let name = '';
-  let id = '';
+  let idSource = '';
+  let derived = true;
   let price = '';
   if (typeof raw === 'string' || typeof raw === 'number') {
-    name = clean(raw);
-    id = name;
+    const full = trimmed(raw);
+    name = full.slice(0, MAX_NAME);
+    idSource = full;
   } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    name = clean(raw.name) || clean(raw.id);
-    id = clean(raw.id) || name;
+    const explicit = trimmed(raw.id);
+    const named = trimmed(raw.name);
+    const full = named || explicit;
+    name = full.slice(0, MAX_NAME);
+    if (explicit) {
+      idSource = explicit;
+      derived = false;
+    } else {
+      idSource = named;
+    }
     price = choicePrice(raw.price);
   }
-  if (!name || !id) return null;
-  const choiceId = unique(id, used);
-  if (!choiceId) return null;
-  return { id: choiceId, name, price };
+  if (!name || !idSource) return null;
+  const id = placeId(idSource, used, derived);
+  if (!id) return null;
+  const choice = { id, name, price };
+  if (price === '') choice.unavailable = true;
+  return choice;
 }
 
 function normalizeGroup(raw, groupIds, choiceIds) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const name = clean(raw.name);
+  const explicitId = trimmed(raw.id);
+  const named = trimmed(raw.name);
+  const name = named.slice(0, MAX_NAME);
   const mode = typeof raw.mode === 'string' && raw.mode.trim().toLowerCase() === 'one' ? 'one' : 'many';
-  const required = flag(raw.required);
+  let required = flag(raw.required);
   const choices = [];
   const list = Array.isArray(raw.choices) ? raw.choices : [];
   for (const item of list) {
@@ -91,19 +130,25 @@ function normalizeGroup(raw, groupIds, choiceIds) {
     if (choice) choices.push(choice);
   }
   if (!choices.length) return null;
-  const id = unique(clean(raw.id) || name || 'group', groupIds);
+  const id = placeId(explicitId || named || 'group', groupIds, !explicitId);
   if (!id) return null;
   let min;
   let max;
   if (mode === 'one') {
     min = required ? 1 : bound(raw.min, 0, 0, 1);
     max = 1;
+    if (min >= 1) required = true;
   } else {
     min = bound(raw.min, required ? 1 : 0, 0, MAX_CHOICES);
     if (required) min = Math.max(min, 1);
     max = bound(raw.max, choices.length, 0, MAX_CHOICES);
+    // required with max 0 cannot be ordered; max rises to min (at least 1).
     if (max < min) max = min;
   }
+  const count = choices.length;
+  min = Math.min(min, count);
+  max = Math.min(max, count);
+  if (max < min) max = min;
   return { id, name, mode, required, min, max, choices };
 }
 
@@ -123,10 +168,11 @@ function legacyGroup(legacyExtras) {
 }
 
 function normalize(raw, legacyExtras) {
-  if (!Array.isArray(raw) || raw.length === 0) {
+  const fallback = () => {
     const legacy = legacyGroup(legacyExtras);
     return legacy ? [legacy] : [];
-  }
+  };
+  if (!Array.isArray(raw) || raw.length === 0) return fallback();
   const groups = [];
   const groupIds = new Set();
   const choiceIds = new Set();
@@ -139,12 +185,12 @@ function normalize(raw, legacyExtras) {
       // One unreadable row does not drop the rest of the menu.
     }
   }
-  return groups;
+  return groups.length ? groups : fallback();
 }
 
 function readId(item) {
-  if (typeof item === 'string' || (typeof item === 'number' && Number.isFinite(item))) return clean(item);
-  if (item && typeof item === 'object' && !Array.isArray(item)) return clean(item.id);
+  if (typeof item === 'string' || (typeof item === 'number' && Number.isFinite(item))) return trimmed(item);
+  if (item && typeof item === 'object' && !Array.isArray(item)) return trimmed(item.id);
   return '';
 }
 
@@ -178,28 +224,34 @@ export function normalizeModifierGroups(raw, legacyExtras) {
 /**
  * Whether the picked choice ids satisfy every group.
  * Duplicates count once. An id that is not a choice is refused.
- * `chosen` is the distinct known ids, in the order given.
+ * An unavailable choice is refused and does not count toward min or max.
+ * `chosen` is the distinct orderable ids, in the order given.
  */
 export function validateSelection(groups, selectedIds) {
   try {
     const normalized = normalize(groups);
     const selected = idList(selectedIds);
-    const owner = new Map();
+    const byId = new Map();
     for (const group of normalized) {
       for (const choice of group.choices) {
-        if (!owner.has(choice.id)) owner.set(choice.id, group.id);
+        if (!byId.has(choice.id)) byId.set(choice.id, { groupId: group.id, choice });
       }
     }
     const chosen = [];
     const picked = new Map(normalized.map((group) => [group.id, []]));
+    const blocked = [];
     const unknown = [];
     for (const id of selected) {
-      const groupId = owner.get(id);
-      if (!groupId) {
+      const hit = byId.get(id);
+      if (!hit) {
         unknown.push({ groupId: '', reason: 'unknown' });
         continue;
       }
-      picked.get(groupId).push(id);
+      if (hit.choice.unavailable) {
+        blocked.push({ groupId: hit.groupId, reason: 'unavailable' });
+        continue;
+      }
+      picked.get(hit.groupId).push(id);
       chosen.push(id);
     }
     const errors = [];
@@ -212,14 +264,18 @@ export function validateSelection(groups, selectedIds) {
       else if (n < group.min) reason = 'min';
       if (reason) errors.push({ groupId: group.id, reason });
     }
-    errors.push(...unknown);
+    errors.push(...blocked, ...unknown);
     return { ok: errors.length === 0, errors, chosen };
   } catch {
     return { ok: false, errors: [{ groupId: '', reason: 'unknown' }], chosen: [] };
   }
 }
 
-/** Sum of the picked prices, in major units. Each price is converted to minor units first so tenths do not drift. */
+/**
+ * Sum of the picked prices, in major units. Ignores group rules; callers validate first.
+ * Unavailable choices add nothing. Adds the minor units, then converts once.
+ * Returns null if that minor total would not be a safe integer.
+ */
 export function selectionExtraMajor(groups, chosen) {
   try {
     const normalized = normalize(groups);
@@ -230,9 +286,10 @@ export function selectionExtraMajor(groups, chosen) {
       for (const choice of group.choices) {
         if (!wanted.has(choice.id) || seen.has(choice.id)) continue;
         seen.add(choice.id);
-        if (typeof choice.price !== 'number') continue;
+        if (choice.unavailable || typeof choice.price !== 'number') continue;
         const part = toMinor(choice.price);
-        if (part == null || part < 0) continue;
+        if (part == null || part < 0 || !Number.isSafeInteger(part)) return null;
+        if (part > Number.MAX_SAFE_INTEGER - minor) return null;
         minor += part;
       }
     }
@@ -242,10 +299,14 @@ export function selectionExtraMajor(groups, chosen) {
   }
 }
 
-/** Cart-line fragment for a selection. Sorted, so the order of ids does not change the key. */
+/**
+ * Cart-line fragment for a selection: JSON of the sorted, de-duplicated ids,
+ * so an id that contains a comma cannot collide with two ids.
+ * The cart line key must adopt this encoding when it is wired; it still joins ids with commas.
+ */
 export function selectionKey(chosen) {
   try {
-    return idList(chosen).sort().join(',');
+    return JSON.stringify(idList(chosen).sort());
   } catch {
     return '';
   }
