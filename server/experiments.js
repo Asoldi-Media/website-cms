@@ -2,35 +2,76 @@
  * Split tests stored in {dataPath}/cms/experiments.json.
  *
  * A test is a draft, then running, then finished. Only a draft can be edited.
- * Starting needs two to four variants. Finishing with one of those variant ids
- * emits `experiment.finished` once through the injected event bus. Views and
- * goals are counts per variant while it is running. Rate is goals per view.
+ * Starting needs a non-empty name, a goal and two to four variants. Finishing
+ * with one of those variant ids emits `experiment.finished` once through the
+ * injected event bus. The bus runs after the save; if it throws, the finish
+ * still succeeds, because the result is already on disk.
+ * Views and goals are counts per variant while it is running. Rate is goals
+ * divided by views and is never above 1: a goal is refused when that variant
+ * has no view left to match ({ ok: false, reason: 'no-exposure' }). The caller
+ * records one view per visitor, and only then that visitor's goals. This module
+ * stores no visitor id, so it cannot drop a second view from the same visitor.
  * A visitor key is used only to pick a variant and is never written. A missing
- * or unreadable file is an empty list.
+ * or unreadable file is an empty list. Create refuses a 201st test.
+ * Ids that are properties of Object.prototype, plus prototype, are refused when
+ * a test is created or updated. Count tables have no prototype, so a file that
+ * already uses such an id still adds up.
+ * Each change holds experiments.json.lock beside the file so two processes
+ * cannot lose a count, and releases it when the change returns.
  *
  * Changes return { ok: true, experiment } or { ok: false, code }.
  * Codes: invalid, duplicate, not-found, not-draft, invalid-variants,
- * not-running, unknown-winner, bad-kind, unknown-variant.
+ * not-running, unknown-winner, bad-kind, unknown-variant, no-exposure, limit, busy.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withPathLock, writeJsonAtomic } from './atomic-write.js';
+import { acquireWaiting, createFileLock } from './file-lock.js';
 
 const NAME_MAX = 80;
-// shortcut: labels and goal keys are cut at 200 characters, raise it when a form needs longer text.
 const TEXT_MAX = 200;
 const VARIANT_MAX = 4;
 const VARIANT_MIN = 2;
-// Four weights have to sum to a safe integer so the share below is exact.
-const WEIGHT_MAX = Math.floor(Number.MAX_SAFE_INTEGER / 4);
+const EXPERIMENT_MAX = 200;
+const LOCK_WAIT_MS = 3000;
+// One weight stops at one million so four of them still sum exactly.
+// A larger total biases the 48-bit assignment hash.
+const WEIGHT_MAX = 1_000_000;
 const STATUSES = new Set(['draft', 'running', 'finished']);
 const GOAL_TYPES = new Set(['click', 'view']);
-const BANNED_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+const POLLUTION_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function token(value) {
+    return String(value ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+}
 
 function cleanId(value) {
-    const text = String(value ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
-    return text && !BANNED_IDS.has(text) ? text : '';
+    const text = token(value);
+    return text && !POLLUTION_IDS.has(text) ? text : '';
+}
+
+function rejectedId(value) {
+    if (value === undefined || value === null || value === '') return false;
+    const text = token(value);
+    if (!text) return false;
+    return POLLUTION_IDS.has(text) || Object.hasOwn(Object.prototype, text);
+}
+
+function idsRejected(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+    if (rejectedId(raw.id)) return true;
+    if (!Array.isArray(raw.variants)) return false;
+    return raw.variants.some((row) => row && typeof row === 'object' && !Array.isArray(row) && rejectedId(row.id));
+}
+
+function weightRejected(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.variants)) return false;
+    return raw.variants.some((row) => {
+        if (!row || typeof row !== 'object' || Array.isArray(row) || !Object.hasOwn(row, 'weight')) return false;
+        const n = Math.round(Number(row.weight));
+        return Number.isFinite(n) && n > WEIGHT_MAX;
+    });
 }
 
 function cleanText(value, max) {
@@ -38,7 +79,7 @@ function cleanText(value, max) {
     return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max);
 }
 
-/** A positive integer. Anything else becomes 1, and a huge value is cut so four of them still sum exactly. */
+/** A positive integer up to WEIGHT_MAX. Anything below 1 becomes 1. */
 function positiveInt(value) {
     const n = Math.round(Number(value));
     if (!Number.isFinite(n) || n < 1) return 1;
@@ -158,27 +199,37 @@ function whole(value) {
     return n;
 }
 
-function cleanCounts(raw, experiments) {
-    const counts = {};
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return counts;
+/** Views, and goals capped at the views, or zeros when the cell is not a count. */
+function storedCell(cell) {
+    if (!cell || typeof cell !== 'object' || Array.isArray(cell)) return { view: 0, goal: 0 };
+    const view = whole(cell.view);
+    return { view, goal: Math.min(whole(cell.goal), view) };
+}
+
+/** Counts for the known variants only. Keys never include inherited names or stray ids. */
+function pickCounts(source, experiments) {
+    const counts = Object.create(null);
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return counts;
     for (const exp of experiments) {
-        const rows = raw[exp.id];
+        if (!Object.hasOwn(source, exp.id)) continue;
+        const rows = source[exp.id];
         if (!rows || typeof rows !== 'object' || Array.isArray(rows)) continue;
-        const kept = {};
+        const kept = Object.create(null);
+        let size = 0;
         for (const variant of exp.variants) {
-            const cell = rows[variant.id];
-            if (!cell || typeof cell !== 'object') continue;
-            const view = whole(cell.view);
-            const goal = whole(cell.goal);
-            if (view || goal) kept[variant.id] = { view, goal };
+            if (!Object.hasOwn(rows, variant.id)) continue;
+            const cell = storedCell(rows[variant.id]);
+            if (!cell.view && !cell.goal) continue;
+            kept[variant.id] = cell;
+            size += 1;
         }
-        if (Object.keys(kept).length) counts[exp.id] = kept;
+        if (size) counts[exp.id] = kept;
     }
     return counts;
 }
 
 function emptyState() {
-    return { experiments: [], counts: {} };
+    return { experiments: [], counts: Object.create(null) };
 }
 
 function startable(variants) {
@@ -194,15 +245,21 @@ function startable(variants) {
 
 /**
  * The split-test store for one site. `clock` returns milliseconds. `events` is the
- * event bus (`emit(type, data)`); it may be omitted. Writes are serialized per file.
+ * event bus (`emit(type, data)`); it may be omitted. Each change holds
+ * `{dataPath}/cms/experiments.json.lock` and releases it afterwards. `lockWaitMs`
+ * is how long to wait for that lock (default 3s); past that the change is refused
+ * with code `busy` and nothing is written.
  * @param {object} options
  * @param {string} options.dataPath
  * @param {() => number} [options.clock]
  * @param {{ emit?: (type: string, data: object) => unknown }|null} [options.events]
+ * @param {number} [options.lockWaitMs]
  */
-export function createExperimentStore({ dataPath, clock = () => Date.now(), events = null } = {}) {
+export function createExperimentStore({ dataPath, clock = () => Date.now(), events = null, lockWaitMs = LOCK_WAIT_MS } = {}) {
     if (typeof dataPath !== 'string' || !dataPath) throw new Error('A data path is required.');
     const file = join(dataPath, 'cms', 'experiments.json');
+    const lock = createFileLock(`${file}.lock`);
+    const waitMs = Number.isFinite(Number(lockWaitMs)) ? Number(lockWaitMs) : LOCK_WAIT_MS;
 
     function stamp() {
         const ms = Number(clock());
@@ -227,32 +284,43 @@ export function createExperimentStore({ dataPath, clock = () => Date.now(), even
                 seen.add(exp.id);
                 experiments.push(exp);
             }
-            return { experiments, counts: cleanCounts(raw.counts, experiments) };
+            return { experiments, counts: pickCounts(raw.counts, experiments) };
         } catch {
             return emptyState();
         }
     }
 
     function write(state) {
-        const counts = {};
-        for (const [expId, table] of Object.entries(state.counts)) {
-            const kept = {};
-            for (const [variantId, cell] of Object.entries(table)) {
-                if (!cell?.view && !cell?.goal) continue;
-                kept[variantId] = { view: cell.view || 0, goal: cell.goal || 0 };
-            }
-            if (Object.keys(kept).length) counts[expId] = kept;
-        }
-        writeJsonAtomic(file, { experiments: state.experiments.map(copyExperiment), counts });
+        writeJsonAtomic(file, {
+            experiments: state.experiments.map(copyExperiment),
+            counts: pickCounts(state.counts, state.experiments),
+        });
     }
 
     function change(fn) {
         return withPathLock(file, async () => {
-            const state = read();
-            const out = fn(state);
-            if (out.save) write(state);
-            if (out.emit && typeof events?.emit === 'function') events.emit('experiment.finished', out.emit);
-            return out.result;
+            let held = false;
+            try {
+                held = acquireWaiting(lock, { waitMs, stepMs: 5 });
+            } catch {
+                held = false;
+            }
+            if (!held) return { ok: false, code: 'busy' };
+            try {
+                const state = read();
+                const out = fn(state);
+                if (out.save) write(state);
+                if (out.emit && typeof events?.emit === 'function') {
+                    try {
+                        events.emit('experiment.finished', out.emit);
+                    } catch {
+                        // The finish is already saved. A bus error must not fail the caller.
+                    }
+                }
+                return out.result;
+            } finally {
+                lock.release();
+            }
         });
     }
 
@@ -268,6 +336,7 @@ export function createExperimentStore({ dataPath, clock = () => Date.now(), even
     function create(raw) {
         return change((state) => {
             if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fail('invalid');
+            if (idsRejected(raw) || weightRejected(raw)) return fail('invalid');
             const exp = normalizeExperiment({ ...raw, status: 'draft', startedAt: null, finishedAt: null, winnerId: null });
             if (!exp) return fail('invalid');
             if (!exp.id) {
@@ -277,6 +346,7 @@ export function createExperimentStore({ dataPath, clock = () => Date.now(), even
             } else if (state.experiments.some((row) => row.id === exp.id)) {
                 return fail('duplicate');
             }
+            if (state.experiments.length >= EXPERIMENT_MAX) return fail('limit');
             state.experiments.push(exp);
             return { save: true, result: { ok: true, experiment: copyExperiment(exp) } };
         });
@@ -288,6 +358,7 @@ export function createExperimentStore({ dataPath, clock = () => Date.now(), even
             if (!exp) return fail('not-found');
             if (exp.status !== 'draft') return fail('not-draft');
             if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return fail('invalid');
+            if (idsRejected({ variants: patch.variants }) || weightRejected({ variants: patch.variants })) return fail('invalid');
             const next = normalizeExperiment({
                 ...exp,
                 ...patch,
@@ -317,12 +388,14 @@ export function createExperimentStore({ dataPath, clock = () => Date.now(), even
             const exp = find(state, id);
             if (!exp) return fail('not-found');
             if (exp.status !== 'draft') return fail('not-draft');
+            if (!exp.name) return { save: false, result: { ok: false, code: 'invalid', reason: 'name' } };
+            if (!exp.goal) return { save: false, result: { ok: false, code: 'invalid', reason: 'goal' } };
             if (!startable(exp.variants)) return fail('invalid-variants');
             exp.status = 'running';
             exp.startedAt = stamp();
             exp.finishedAt = null;
             exp.winnerId = null;
-            state.counts[exp.id] = {};
+            state.counts[exp.id] = Object.create(null);
             return { save: true, result: { ok: true, experiment: copyExperiment(exp) } };
         });
     }
@@ -353,9 +426,12 @@ export function createExperimentStore({ dataPath, clock = () => Date.now(), even
             if (exp.status !== 'running') return fail('not-running');
             const variant = cleanId(variantId);
             if (!variant || !exp.variants.some((row) => row.id === variant)) return fail('unknown-variant');
-            const table = state.counts[exp.id] || {};
-            const cell = table[variant] || { view: 0, goal: 0 };
-            // shortcut: a count stops at the max safe integer, raise it only if one variant can pass that.
+            let table = Object.hasOwn(state.counts, exp.id) ? state.counts[exp.id] : null;
+            if (!table || typeof table !== 'object' || Array.isArray(table)) table = Object.create(null);
+            const cell = Object.hasOwn(table, variant) ? storedCell(table[variant]) : { view: 0, goal: 0 };
+            if (kind === 'goal' && cell.goal >= cell.view) {
+                return { save: false, result: { ok: false, code: 'no-exposure', reason: 'no-exposure' } };
+            }
             if (cell[kind] < Number.MAX_SAFE_INTEGER) cell[kind] += 1;
             table[variant] = cell;
             state.counts[exp.id] = table;
@@ -367,15 +443,17 @@ export function createExperimentStore({ dataPath, clock = () => Date.now(), even
         const state = read();
         const exp = find(state, id);
         if (!exp) return null;
-        const table = state.counts[exp.id] || {};
+        const table = Object.hasOwn(state.counts, exp.id) ? state.counts[exp.id] : null;
         return {
             id: exp.id,
             status: exp.status,
             winnerId: exp.winnerId,
             variants: exp.variants.map((variant) => {
-                const cell = table[variant.id] || { view: 0, goal: 0 };
-                const views = cell.view || 0;
-                const goals = cell.goal || 0;
+                const cell = table && typeof table === 'object' && Object.hasOwn(table, variant.id)
+                    ? storedCell(table[variant.id])
+                    : { view: 0, goal: 0 };
+                const views = cell.view;
+                const goals = cell.goal;
                 return { id: variant.id, label: variant.label, views, goals, rate: views > 0 ? goals / views : 0 };
             }),
         };

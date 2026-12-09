@@ -1,16 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createFileLock } from '../server/file-lock.js';
 import { assignVariant, createExperimentStore, normalizeExperiment } from '../server/experiments.js';
 
-function setup() {
+const experimentsModule = fileURLToPath(new URL('../server/experiments.js', import.meta.url));
+
+function setup(bus) {
   const root = mkdtempSync(join(tmpdir(), 'cms-experiments-'));
   mkdirSync(join(root, 'cms'), { recursive: true });
   let now = Date.parse('2026-06-01T12:00:00.000Z');
   const emitted = [];
-  const events = {
+  const events = bus || {
     emit(type, data) {
       emitted.push({ type, data });
     },
@@ -124,6 +129,15 @@ test('only a draft can be edited and a start needs two valid variants', async ()
     assert.equal(edited.ok, false);
     assert.equal(edited.code, 'not-draft');
     assert.equal(store.get('headline').name, 'Harbor headline');
+    const reweighted = await store.update('headline', {
+      variants: [
+        { id: 'calm', label: 'See the work', weight: 4 },
+        { id: 'bold', label: 'Ask us', weight: 1 },
+      ],
+    });
+    assert.equal(reweighted.ok, false);
+    assert.equal(reweighted.code, 'not-draft');
+    assert.equal(store.get('headline').variants.find((variant) => variant.id === 'calm').weight, 1);
     assert.equal((await store.start('headline')).code, 'not-draft');
     assert.equal((await store.update('missing', { name: 'Nope' })).code, 'not-found');
   } finally {
@@ -188,14 +202,16 @@ test('record and results count views and goals per variant', async () => {
     assert.equal((await store.record(id, 'missing', 'view')).code, 'unknown-variant');
 
     const before = store.results(id);
-    await Promise.all(Array.from({ length: 20 }, () => store.record(id, 'bold', 'goal')));
+    await Promise.all(Array.from({ length: 8 }, () => store.record(id, 'bold', 'view')));
+    await Promise.all(Array.from({ length: 4 }, () => store.record(id, 'bold', 'goal')));
     const after = store.results(id);
     const calm = after.variants.find((variant) => variant.id === 'calm');
     const bold = after.variants.find((variant) => variant.id === 'bold');
     assert.deepEqual({ views: calm.views, goals: calm.goals, rate: calm.rate }, { views: 2, goals: 1, rate: 0.5 });
-    assert.equal(bold.views, 1);
-    assert.equal(bold.goals, 20);
-    assert.equal(bold.rate, 20);
+    assert.equal(bold.views, 9);
+    assert.equal(bold.goals, 4);
+    assert.equal(bold.rate, 4 / 9);
+    assert.ok(bold.rate < 1);
     assert.equal(before.variants.find((variant) => variant.id === 'bold').goals, 0);
     assert.equal(store.results('missing'), null);
   } finally {
@@ -262,6 +278,324 @@ test('a corrupt store file reads as empty', async () => {
     assert.equal(made.ok, true);
     assert.equal(store.list().length, 1);
     assert.equal(store.get('headline').name, 'Headline');
+  } finally {
+    cleanup();
+  }
+});
+
+function runningPair(id, variants) {
+  return {
+    id,
+    name: 'Names',
+    status: 'running',
+    variants,
+    goal: { type: 'click', key: 'names' },
+    startedAt: '2026-06-01T12:00:00.000Z',
+    finishedAt: null,
+    winnerId: null,
+  };
+}
+
+test('a variant named toString counts views and goals and round-trips through the file', async () => {
+  const { store, root, file, cleanup } = setup();
+  try {
+    writeFileSync(file, JSON.stringify({
+      experiments: [runningPair('names', [
+        { id: 'toString', label: 'Plain', weight: 1 },
+        { id: 'valueOf', label: 'Other', weight: 1 },
+      ])],
+      counts: {},
+    }), 'utf8');
+    assert.equal((await store.record('names', 'toString', 'view')).ok, true);
+    assert.equal((await store.record('names', 'toString', 'view')).ok, true);
+    assert.equal((await store.record('names', 'toString', 'goal')).ok, true);
+    assert.equal((await store.record('names', 'valueOf', 'view')).ok, true);
+
+    const disk = JSON.parse(readFileSync(file, 'utf8'));
+    assert.deepEqual(disk.counts.names['toString'], { view: 2, goal: 1 });
+    assert.deepEqual(disk.counts.names['valueOf'], { view: 1, goal: 0 });
+    const again = createExperimentStore({ dataPath: root });
+    assert.deepEqual(again.get('names').variants.map((variant) => variant.id), ['toString', 'valueOf']);
+    const row = again.results('names').variants.find((variant) => variant.id === 'toString');
+    const other = again.results('names').variants.find((variant) => variant.id === 'valueOf');
+    assert.deepEqual({ views: row.views, goals: row.goals, rate: row.rate }, { views: 2, goals: 1, rate: 0.5 });
+    assert.deepEqual({ views: other.views, goals: other.goals }, { views: 1, goals: 0 });
+  } finally {
+    cleanup();
+  }
+});
+
+test('prototype property names are rejected as ids on create', async () => {
+  const { store, cleanup } = setup();
+  try {
+    const banned = [...Object.getOwnPropertyNames(Object.prototype), 'prototype'];
+    for (const name of banned) {
+      const made = await store.create({
+        name: 'Bad',
+        id: `row-${banned.indexOf(name)}`,
+        variants: [
+          { id: name, label: 'A', weight: 1 },
+          { id: 'other', label: 'B', weight: 1 },
+        ],
+        goal: { type: 'click', key: 'bad' },
+      });
+      assert.equal(made.ok, false, name);
+      assert.equal(made.code, 'invalid', name);
+    }
+    for (const name of ['constructor', 'toString', 'prototype', '__proto__']) {
+      const made = await store.create(twoWays({ id: name }));
+      assert.equal(made.ok, false, name);
+      assert.equal(made.code, 'invalid', name);
+    }
+    const draft = await store.create(twoWays({ id: 'headline' }));
+    assert.equal(draft.ok, true);
+    const renamed = await store.update('headline', {
+      variants: [
+        { id: 'hasOwnProperty', label: 'A', weight: 1 },
+        { id: 'bold', label: 'B', weight: 1 },
+      ],
+    });
+    assert.equal(renamed.ok, false);
+    assert.deepEqual(store.get('headline').variants.map((variant) => variant.id), ['calm', 'bold']);
+    assert.equal(store.list().length, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a goal with no view left is refused and the rate stays at or below 1', async () => {
+  const { store, file, cleanup } = setup();
+  try {
+    writeFileSync(file, JSON.stringify({
+      experiments: [runningPair('headline', [
+        { id: 'calm', label: 'See the work', weight: 1 },
+        { id: 'bold', label: 'Ask us', weight: 1 },
+      ])],
+      counts: {
+        headline: {
+          calm: { view: 0, goal: 4 },
+          bold: { view: 2, goal: 9 },
+          spare: { view: 7, goal: 7 },
+        },
+      },
+    }), 'utf8');
+    const loaded = store.results('headline');
+    const loadedBold = loaded.variants.find((variant) => variant.id === 'bold');
+    const loadedCalm = loaded.variants.find((variant) => variant.id === 'calm');
+    assert.equal(loaded.variants.length, 2);
+    assert.deepEqual({ views: loadedBold.views, goals: loadedBold.goals, rate: loadedBold.rate }, { views: 2, goals: 2, rate: 1 });
+    assert.deepEqual({ views: loadedCalm.views, goals: loadedCalm.goals, rate: loadedCalm.rate }, { views: 0, goals: 0, rate: 0 });
+    assert.ok(loaded.variants.every((variant) => variant.goals <= variant.views && variant.rate <= 1));
+
+    const early = await store.record('headline', 'calm', 'goal');
+    assert.equal(early.ok, false);
+    assert.equal(early.reason, 'no-exposure');
+    assert.equal(store.results('headline').variants.find((variant) => variant.id === 'calm').goals, 0);
+
+    assert.equal((await store.record('headline', 'bold', 'view')).ok, true);
+    for (let i = 0; i < 3; i += 1) assert.equal((await store.record('headline', 'calm', 'view')).ok, true);
+    for (let i = 0; i < 3; i += 1) assert.equal((await store.record('headline', 'calm', 'goal')).ok, true);
+    const over = await store.record('headline', 'calm', 'goal');
+    assert.equal(over.ok, false);
+    assert.equal(over.reason, 'no-exposure');
+
+    const after = store.results('headline');
+    const calm = after.variants.find((variant) => variant.id === 'calm');
+    const bold = after.variants.find((variant) => variant.id === 'bold');
+    assert.deepEqual({ views: calm.views, goals: calm.goals, rate: calm.rate }, { views: 3, goals: 3, rate: 1 });
+    assert.equal(bold.views, 3);
+    assert.equal(bold.goals, 2);
+    assert.ok(after.variants.every((variant) => variant.goals <= variant.views && variant.rate <= 1));
+
+    const disk = JSON.parse(readFileSync(file, 'utf8'));
+    assert.deepEqual(Object.keys(disk.counts.headline).sort(), ['bold', 'calm']);
+    assert.equal(disk.counts.headline.bold.goal <= disk.counts.headline.bold.view, true);
+    assert.equal(disk.counts.headline.calm.goal <= disk.counts.headline.calm.view, true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a throwing event bus still finishes the experiment', async () => {
+  const { store, file, cleanup } = setup({
+    emit() {
+      throw new Error('bus down');
+    },
+  });
+  try {
+    await store.create(twoWays({ id: 'headline' }));
+    await store.start('headline');
+    const done = await store.finish('headline', 'bold');
+    assert.equal(done.ok, true);
+    assert.equal(done.experiment.status, 'finished');
+    assert.equal(done.experiment.winnerId, 'bold');
+    assert.equal(store.get('headline').status, 'finished');
+    assert.equal(store.get('headline').winnerId, 'bold');
+    const again = await store.finish('headline', 'bold');
+    assert.equal(again.ok, false);
+    assert.equal(again.code, 'not-running');
+    assert.equal(existsSync(`${file}.lock`), false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('start needs a name and a goal, a weight above one million is refused, and the list stops at 200', async () => {
+  const { store, file, cleanup } = setup();
+  try {
+    const nameless = await store.create({
+      name: '   ',
+      variants: twoWays().variants,
+      goal: { type: 'click', key: 'go' },
+    });
+    assert.equal(nameless.ok, true);
+    assert.equal(nameless.experiment.name, '');
+    const noName = await store.start(nameless.experiment.id);
+    assert.equal(noName.ok, false);
+    assert.equal(noName.reason, 'name');
+    assert.equal(store.get(nameless.experiment.id).status, 'draft');
+
+    const goalless = await store.create({
+      name: 'Named',
+      variants: twoWays().variants,
+      goal: null,
+    });
+    assert.equal(goalless.ok, true);
+    assert.equal(goalless.experiment.goal, null);
+    const noGoal = await store.start(goalless.experiment.id);
+    assert.equal(noGoal.ok, false);
+    assert.equal(noGoal.reason, 'goal');
+    assert.equal(store.get(goalless.experiment.id).status, 'draft');
+
+    const over = normalizeExperiment({
+      id: 'weights',
+      name: 'Weights',
+      variants: [
+        { id: 'a', label: 'A', weight: 1_000_001 },
+        { id: 'b', label: 'B', weight: 1 },
+      ],
+    });
+    assert.equal(over.variants[0].weight, 1_000_000);
+    const huge = await store.create(twoWays({
+      id: 'huge',
+      variants: [
+        { id: 'calm', label: 'See the work', weight: 1_000_001 },
+        { id: 'bold', label: 'Ask us', weight: 1 },
+      ],
+    }));
+    assert.equal(huge.ok, false);
+    assert.equal(huge.code, 'invalid');
+    assert.equal(store.get('huge'), null);
+    const top = await store.create(twoWays({
+      id: 'top',
+      variants: [
+        { id: 'calm', label: 'See the work', weight: 1_000_000 },
+        { id: 'bold', label: 'Ask us', weight: 2 },
+      ],
+    }));
+    assert.equal(top.ok, true);
+    assert.equal(top.experiment.variants[0].weight, 1_000_000);
+    const bumped = await store.update('top', {
+      variants: [
+        { id: 'calm', label: 'See the work', weight: 2_000_000 },
+        { id: 'bold', label: 'Ask us', weight: 2 },
+      ],
+    });
+    assert.equal(bumped.ok, false);
+    assert.equal(store.get('top').variants[0].weight, 1_000_000);
+
+    const seeded = Array.from({ length: 199 }, (_, index) => ({
+      id: `e${index}`,
+      name: `Case ${index}`,
+      status: 'draft',
+      variants: [
+        { id: 'a', label: 'A', weight: 1 },
+        { id: 'b', label: 'B', weight: 1 },
+      ],
+      goal: { type: 'click', key: 'case' },
+      startedAt: null,
+      finishedAt: null,
+      winnerId: null,
+    }));
+    writeFileSync(file, JSON.stringify({ experiments: seeded, counts: {} }), 'utf8');
+    assert.equal(store.list().length, 199);
+    const last = await store.create(twoWays({ id: 'last' }));
+    assert.equal(last.ok, true);
+    const extra = await store.create(twoWays({ id: 'extra' }));
+    assert.equal(extra.ok, false);
+    assert.equal(extra.code, 'limit');
+    assert.equal(store.list().length, 200);
+    assert.equal(store.get('extra'), null);
+  } finally {
+    cleanup();
+  }
+});
+
+function recordInProcess(root, times) {
+  const script = `
+    import { createExperimentStore } from ${JSON.stringify(experimentsModule)};
+    const store = createExperimentStore({ dataPath: process.argv[1] });
+    const times = Number(process.argv[2]);
+    for (let i = 0; i < times; i += 1) {
+      const result = await store.record('headline', 'calm', 'view');
+      if (!result.ok) throw new Error(result.code || 'record failed');
+    }
+  `;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script, root, String(times)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  const errors = [];
+  child.stderr.on('data', (chunk) => errors.push(chunk));
+  const done = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(Buffer.concat(errors).toString() || `recorder exited ${code}`));
+    });
+  });
+  return { child, done };
+}
+
+test('two stores recording one file add every view', { timeout: 20_000 }, async () => {
+  const { store, root, file, cleanup } = setup();
+  const children = [];
+  try {
+    await store.create(twoWays({ id: 'headline' }));
+    await store.start('headline');
+    const times = 20;
+    const first = recordInProcess(root, times);
+    const second = recordInProcess(root, times);
+    children.push(first.child, second.child);
+    await Promise.all([first.done, second.done]);
+    const views = store.results('headline').variants.find((variant) => variant.id === 'calm').views;
+    assert.equal(views, times * 2);
+    assert.equal(existsSync(`${file}.lock`), false);
+  } finally {
+    for (const child of children) {
+      if (child.exitCode === null) child.kill();
+    }
+    cleanup();
+  }
+});
+
+test('a record does not write while the file lock is held', async () => {
+  const { store, root, file, cleanup } = setup();
+  try {
+    await store.create(twoWays({ id: 'headline' }));
+    await store.start('headline');
+    const held = createFileLock(`${file}.lock`);
+    assert.equal(held.tryAcquire(), true);
+    try {
+      const other = createExperimentStore({ dataPath: root, lockWaitMs: 0 });
+      const blocked = await other.record('headline', 'calm', 'view');
+      assert.equal(blocked.ok, false);
+      assert.equal(blocked.code, 'busy');
+      assert.equal(store.results('headline').variants.find((variant) => variant.id === 'calm').views, 0);
+    } finally {
+      held.release();
+    }
+    assert.equal((await store.record('headline', 'calm', 'view')).ok, true);
+    assert.equal(store.results('headline').variants.find((variant) => variant.id === 'calm').views, 1);
   } finally {
     cleanup();
   }
