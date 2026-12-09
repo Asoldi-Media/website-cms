@@ -84,10 +84,10 @@ function plannedInterval(raw) {
 export function normalizeCommerceFields(raw, productType = '') {
   const kindDefault = productType === 'menu' || productType === 'tiers' ? 'service' : 'physical';
   const planned = plannedInterval(raw);
-  // One kind decides both what is charged and what is shown: a buy plan on a service (or on a product with no valid kind) is a subscription.
+  // The stored kind stays what the owner chose. A buy plan does not rewrite it: subscriptionTerms() reads the plan at the moment of display or charge,
+  // so removing the plan leaves a one-time product. A product with no valid kind and a buy plan is stored as a service, which a plan may be sold on.
   // A physical, digital, booking or gift card product keeps its own kind, so a buy plan is refused for it.
-  const storedKind = PRODUCT_KINDS.includes(raw?.kind) ? raw.kind : '';
-  const kind = planned && (storedKind === '' || storedKind === 'service') ? 'subscription' : storedKind || kindDefault;
+  const kind = PRODUCT_KINDS.includes(raw?.kind) ? raw.kind : planned ? 'service' : kindDefault;
   const options = normalizeOptions(raw?.options);
   const seen = new Set();
   const variants = options.length
@@ -257,6 +257,30 @@ export function isBuyable(product, { allowPreorder = true, allowPlans = false } 
   });
 }
 
+/**
+ * The recurring terms a product is shown and charged with, or null when it is a one-time product.
+ * A valid buy plan on a service (or a subscription) sets them; otherwise a stored subscription uses its own terms.
+ * Only the stored kind and the plan decide this, so removing the plan never leaves a subscription behind.
+ */
+export function subscriptionTerms(product) {
+  if (!product) return null;
+  const stored = product.kind || '';
+  if (stored === 'service' || stored === 'subscription' || stored === '') {
+    const offer = planOffer(product, { subscriptions: true, checkout: true });
+    if (offer?.buyable) return { ...offer.subscription };
+  }
+  if (stored === 'subscription') {
+    const own = product.subscription || {};
+    return { interval: own.interval, intervalCount: own.intervalCount, trialDays: own.trialDays };
+  }
+  return null;
+}
+
+/** True when the product is a recurring charge: a stored subscription, or a service with a valid buy plan. */
+export function isSubscription(product) {
+  return subscriptionTerms(product) !== null;
+}
+
 /** True for physical products that ship. */
 export function requiresShipping(product) {
   return product.kind === 'physical' && product.requiresShipping !== false;
@@ -289,7 +313,7 @@ export function publicCommerce(product, now = Date.now()) {
     salePrice: product.salePrice,
     saleTo: product.saleTo,
     booking: product.kind === 'booking' ? { durationMinutes: product.booking.durationMinutes } : undefined,
-    subscription: product.kind === 'subscription' ? { interval: product.subscription.interval, intervalCount: product.subscription.intervalCount, trialDays: product.subscription.trialDays } : undefined,
+    subscription: subscriptionTerms(product) || undefined,
     giftcard: product.kind === 'giftcard' ? { amounts: product.giftcard.amounts, allowCustom: product.giftcard.allowCustom, min: product.giftcard.min, max: product.giftcard.max } : undefined,
     reviewsEnabled: product.reviewsEnabled,
   };

@@ -5,7 +5,7 @@ import { normalizeShopSettings } from '../server/shop/settings.js';
 import { priceCart } from '../server/shop/pricing.js';
 import { productFragment } from '../server/shop/fragments.js';
 import { productPage } from '../server/shop/pages.js';
-import { findVariant, isBuyable, variantPricing } from '../server/shop/product.js';
+import { findVariant, isBuyable, isSubscription, variantPricing } from '../server/shop/product.js';
 import { clampTrialDays, planIncludedItems, planOffer, renderPlanIncludedHtml } from '../server/view-models/plans.js';
 
 const NOW = Date.parse('2026-10-18T12:00:00Z');
@@ -615,7 +615,8 @@ test('a plan with buy mode and no valid interval is stored as contact', () => {
   const month = normalizeProduct({ id: 'm', name: 'Nordlys Kontor', productType: 'tiers', price: 490, plan: { ctaMode: 'buy', interval: 'month' } });
   assert.equal(month.plan.ctaMode, 'buy');
   assert.equal(month.plan.interval, 'month');
-  assert.equal(month.kind, 'subscription');
+  assert.equal(month.kind, 'service');
+  assert.equal(isSubscription(month), true);
   const kept = normalizeProduct({
     id: 'c',
     name: 'Nordlys Kontor',
@@ -660,7 +661,7 @@ test('trialDays is clamped to 0..730 and absent when 0, and an old stored plan n
   expectDays(null, null);
   expectDays(true, null);
   expectDays(false, null);
-  expectDays(Infinity, null);
+  expectDays(Infinity, 730);
   expectDays([5], null);
   expectDays('1e3', null);
   expectDays('21.5', null);
@@ -845,7 +846,7 @@ test('priceCart refuses a buy-mode plan product unless allowPlans is true, then 
     subscription: { interval: 'week', intervalCount: 4, trialDays: 3 },
     plan: { interval: 'year', ctaMode: 'buy', trialDays: 14, features: [{ text: 'Kalender', included: true }] },
   });
-  assert.equal(product.kind, 'subscription');
+  assert.equal(product.kind, 'service');
   assert.deepEqual(product.subscription, { interval: 'year', intervalCount: 1, trialDays: 14 });
   assert.equal(product.plan.trialDays, 14);
   for (const extra of [{}, { allowPlans: false }, { allowPlans: undefined }, { allowPlans: 'true' }, { allowPlans: 1 }]) {
@@ -954,7 +955,7 @@ test('a plan with 14 trial days and a year interval shows both on the public sub
     subscription: { interval: 'week', intervalCount: 4, trialDays: 3 },
     plan: { interval: 'year', ctaMode: 'buy', trialDays: 14 },
   });
-  assert.equal(product.kind, 'subscription');
+  assert.equal(product.kind, 'service');
   const shown = { interval: 'year', intervalCount: 1, trialDays: 14 };
   const pub = publicProduct(product);
   assert.deepEqual(pub.subscription, shown);
@@ -1069,7 +1070,8 @@ test('a buy plan with no month or year interval is never buyable, even when allo
 test('a service with a buy plan is shown as the subscription it is charged as', () => {
   const plan = { interval: 'year', ctaMode: 'buy', trialDays: 14 };
   const product = normalizeProduct({ id: 'svc', name: 'Nordlys Kontor', productType: 'tiers', price: 490, kind: 'service', plan });
-  assert.equal(product.kind, 'subscription');
+  assert.equal(product.kind, 'service');
+  assert.equal(isSubscription(product), true);
   const priced = priceOf(product, { productId: 'svc', quantity: 1 }, { allowPlans: true });
   assert.equal(priced.ok, true);
   const charged = { interval: 'year', intervalCount: 1, trialDays: 14 };
@@ -1081,8 +1083,11 @@ test('a service with a buy plan is shown as the subscription it is charged as', 
     assert.match(html, /14 dager gratis prøveperiode/);
     assert.match(html, /\/ år/);
   }
-  // A product with no stored kind behaves the same way.
-  assert.equal(normalizeProduct({ id: 'n', name: 'N', productType: 'tiers', price: 1, plan }).kind, 'subscription');
+  // A product with no stored kind is stored as a service and behaves the same way.
+  const unkinded = normalizeProduct({ id: 'n', name: 'N', productType: 'tiers', price: 1, plan });
+  assert.equal(unkinded.kind, 'service');
+  assert.equal(isSubscription(unkinded), true);
+  assert.equal(normalizeProduct({ id: 'n2', name: 'N', price: 1, kind: 'nonsense', plan }).kind, 'service');
   // Without a buy plan, or with a contact plan, a service stays a service and shows no recurring price.
   for (const loose of [
     { id: 'a', name: 'A', productType: 'tiers', price: 1, kind: 'service' },
@@ -1106,8 +1111,54 @@ test('a trial given as a digit-only string too long to be finite is the maximum'
   assert.equal(clampTrialDays('0'), 0);
   assert.equal(clampTrialDays('-5'), 0);
   assert.equal(clampTrialDays('1e3'), 0);
-  assert.equal(clampTrialDays(Infinity), 0);
+  assert.equal(clampTrialDays(Infinity), 730);
+  assert.equal(clampTrialDays(Number('1e999')), 730);
+  assert.equal(clampTrialDays(-Infinity), 0);
+  assert.equal(clampTrialDays(NaN), 0);
   const product = normalizeProduct({ id: 'long', name: 'Nordlys Kontor', productType: 'tiers', price: 100, plan: { interval: 'month', ctaMode: 'buy', trialDays: '9'.repeat(400) } });
   assert.equal(product.subscription.trialDays, 730);
   assert.equal(planOffer(product, { subscriptions: true, checkout: true }).subscription.trialDays, 730);
+});
+
+test('removing a plan never leaves a recurring or buyable subscription behind, and a plan still shows and charges recurring', () => {
+  const plan = { interval: 'year', ctaMode: 'buy', trialDays: 14 };
+  const withPlan = normalizeProduct({ id: 'svc', name: 'Nordlys Kontor', productType: 'tiers', price: 490, kind: 'service', plan });
+  assert.equal(isSubscription(withPlan), true);
+  assert.deepEqual(publicProduct(withPlan).subscription, { interval: 'year', intervalCount: 1, trialDays: 14 });
+  assert.equal(isBuyable(withPlan, { allowPlans: true }), true);
+  assert.equal(isBuyable(withPlan), false);
+  // The owner removes the plan: the stored record is normalized again with the plan gone.
+  for (const removed of [{ plan: null }, { plan: undefined }, { plan: { interval: 'year', ctaMode: 'contact' } }, { plan: { interval: 'week', ctaMode: 'buy' } }]) {
+    const after = normalizeProduct({ ...withPlan, ...removed });
+    assert.equal(after.kind, 'service');
+    assert.equal(isSubscription(after), false);
+    assert.equal(publicProduct(after).subscription, undefined);
+    const priced = priceOf(after, { productId: 'svc', quantity: 1 }, { allowPlans: true });
+    assert.notEqual(priced.mode, 'subscription');
+    for (const lineItem of priced.lines) assert.equal(lineItem.recurring, null);
+    assert.equal(priced.recurringLines.length, 0);
+    const page = productPage({ product: after, settings: settings(), siteName: 'Nordlys', cartCount: 0, providers: [{ id: 'card' }] });
+    const fragment = productFragment({ product: after, settings: settings(), shopMode: 'sell', providers: [{ id: 'card' }] });
+    for (const html of [page, fragment]) {
+      assert.equal(html.includes('/ år'), false);
+      assert.equal(html.includes('gratis prøveperiode'), false);
+    }
+  }
+  // A product with no stored kind and a plan is stored as a service, so removing the plan leaves a one-time product too.
+  const unkinded = normalizeProduct({ id: 'u', name: 'U', productType: 'tiers', price: 1, plan });
+  assert.equal(isSubscription(normalizeProduct({ ...unkinded, plan: null })), false);
+  // A subscription the owner chose is still a subscription without a plan.
+  const chosen = normalizeProduct({ id: 'c', name: 'Kasse', price: 299, kind: 'subscription', subscription: { interval: 'month', intervalCount: 1 } });
+  assert.equal(isSubscription(chosen), true);
+  assert.equal(isSubscription(normalizeProduct({ ...chosen, plan: null })), true);
+  // With a plan it still shows and charges recurring, on the page, the fragment and the charge.
+  const page = productPage({ product: withPlan, settings: settings(), siteName: 'Nordlys', cartCount: 0, providers: [{ id: 'card' }] });
+  const fragment = productFragment({ product: withPlan, settings: settings(), shopMode: 'sell', providers: [{ id: 'card' }] });
+  for (const html of [page, fragment]) {
+    assert.match(html, /\/ år/);
+    assert.match(html, /14 dager gratis prøveperiode/);
+  }
+  const priced = priceOf(withPlan, { productId: 'svc', quantity: 1 }, { allowPlans: true });
+  assert.deepEqual(priced.lines[0].recurring, publicProduct(withPlan).subscription);
+  assert.equal(priced.mode, 'subscription');
 });

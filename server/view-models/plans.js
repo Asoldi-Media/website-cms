@@ -26,12 +26,13 @@ function safeHref(value) {
   return safeUrl(typeof value === 'string' ? value : '') || '';
 }
 
-/** Whole days of a free trial. A number or a digit-only string in 1..730 is kept, and a digit-only string above 730 (including one too long to be finite) is 730; anything else is 0. */
+/** Whole days of a free trial. A number or a digit-only string in 1..730 is kept, and one above 730 (including infinity or a digit string too long to be finite) is 730; anything else is 0. */
 export function clampTrialDays(value) {
   if (typeof value === 'string' && /^[0-9]+$/.test(value)) {
     const number = Number(value);
     return Number.isFinite(number) ? Math.min(Math.floor(number), 730) : 730;
   }
+  if (value === Infinity) return 730;
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
   return Math.min(Math.floor(value), 730);
 }
