@@ -13,13 +13,17 @@
  * until the caller sets `public`.
  *
  * Removing or retyping a field, or narrowing select options, must be refused while entries
- * of that type exist (or the old values kept). `existingEntries` is an optional count or the
- * stored field keys (`{ count, keys|fields }`, a field list, or a number). When that count
- * is greater than zero and the stored fields are named, a field removal or a type change is
- * refused, and so is a select that drops an option.
+ * of that type exist (or the old values kept). `existingEntries` is the entry count of the
+ * stored type, with the stored fields (`{ count, keys|fields }`, or a field list). The guard
+ * fails closed: unless the count is provably zero (`0` or `{ count: 0 }`), the stored fields
+ * must be given, and a change to an existing type without them is refused. An omitted
+ * parameter counts as zero only for a key that is not already a stored custom type. With the
+ * stored fields named, a field removal or a type change is refused, and so is a select that
+ * drops an option. A stored field given as a plain key string carries no type: its type is
+ * unknown, so a submitted field with that key is refused too.
  */
 import { FIELD_TYPES, validateFieldDefinition } from '../field-types.js';
-import { sanitizeText } from '../sanitize.js';
+import { htmlToText } from '../sanitize.js';
 import { BUILT_IN_DEFINITIONS } from './built-in.js';
 
 const MAX_CUSTOM_TYPES = 20;
@@ -28,6 +32,7 @@ const LABEL_MAX = 60;
 const FIELD_LABEL_MAX = 200;
 const OPTION_MAX = 200;
 const KEY_RE = /^[a-z0-9-]{2,40}$/;
+const TAG_LIKE = /<[a-z!/?]/i;
 
 /** Object keys a name must not use. Route words are checked on the type key. */
 const OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -45,6 +50,7 @@ salgsbetingelser termin terms varukorg warenkorb
 analytics attribution auth capabilities catalog categories collections config consent
 content-pages custom-fields email-templates features feeds forms hub-enroll-proof leads lists
 media orders pages posts settings site site-edits submissions upload
+angreskjema change-requests discount downloads email health legal payments reviews wizards
 `.trim().split(/\s+/));
 
 function isPlain(value) {
@@ -83,6 +89,18 @@ function readKey(value, mode) {
     return { ok: true, key };
 }
 
+/**
+ * Plain text of a label or option: tags (and the content of script and style) dropped,
+ * entities decoded, so `Q&A` stays `Q&A`. Text that decodes into something that reads as a
+ * tag (`&lt;b&gt;`) is stripped again; if tag-like text remains the result is empty.
+ */
+function plainText(value) {
+    let text = htmlToText(value);
+    for (let round = 0; round < 3 && TAG_LIKE.test(text); round += 1)
+        text = htmlToText(text);
+    return TAG_LIKE.test(text) ? '' : text;
+}
+
 function readText(value, max, missing) {
     if (typeof value !== 'string')
         return { ok: false, reason: value === undefined || value === null ? missing : 'Must be text' };
@@ -91,7 +109,7 @@ function readText(value, max, missing) {
         return { ok: false, reason: missing };
     if (trimmed.length > max)
         return { ok: false, reason: `At most ${max} characters` };
-    const text = sanitizeText(trimmed).trim();
+    const text = plainText(trimmed);
     if (!text)
         return { ok: false, reason: missing };
     if (text.length > max)
@@ -131,17 +149,20 @@ function isOptionalAddition(field, known) {
 
 function prepareOptions(options) {
     if (!Array.isArray(options))
-        return { options, duplicate: false };
+        return { options, duplicate: false, tooLong: false };
     const cleaned = [];
     const seen = new Set();
     let duplicate = false;
+    let tooLong = false;
     for (const item of options) {
         if (typeof item !== 'string') {
             cleaned.push(item);
             continue;
         }
         const trimmed = item.trim();
-        const text = trimmed.length > OPTION_MAX ? trimmed : sanitizeText(trimmed).trim();
+        if (trimmed.length > OPTION_MAX)
+            tooLong = true;
+        const text = trimmed.length > OPTION_MAX ? trimmed : plainText(trimmed);
         if (text) {
             if (seen.has(text))
                 duplicate = true;
@@ -149,7 +170,7 @@ function prepareOptions(options) {
         }
         cleaned.push(text);
     }
-    return { options: cleaned, duplicate };
+    return { options: cleaned, duplicate, tooLong };
 }
 
 function checkOptions(type, field) {
@@ -157,6 +178,8 @@ function checkOptions(type, field) {
     const prepared = present ? prepareOptions(field.options) : null;
     if (type === 'select' && prepared?.duplicate)
         return { ok: false, reason: 'Duplicate option' };
+    if (type === 'select' && prepared?.tooLong)
+        return { ok: false, reason: `At most ${OPTION_MAX} characters` };
     const probe = { key: 'aa', label: 'Label', type };
     if (present)
         probe.options = prepared.options;
@@ -200,7 +223,7 @@ function readField(field, index, seen, errors) {
         errors.push({ path: path('type'), reason: 'Invalid type' });
     let label = null;
     const rawLabel = own(field, 'label') ? field.label : undefined;
-    if (rawLabel === undefined || rawLabel === null) {
+    if (rawLabel === undefined || rawLabel === null || (typeof rawLabel === 'string' && !rawLabel.trim())) {
         if (key.ok)
             label = key.key;
     }
@@ -250,24 +273,42 @@ function storedKey(stored) {
     return '';
 }
 
-/** A count, a field list, or `{ count, keys|fields }`. A bare count names no fields. */
-function storedFieldsOf(value) {
+/**
+ * What `existingEntries` says. `given` is false when the parameter is missing.
+ * `zero` is true only for a count of exactly 0. `fields` holds the stored fields that name
+ * a key, or null when there are none. A bare number, a non-numeric count or a count without
+ * stored fields never proves anything.
+ */
+function readGuard(value) {
+    if (value === undefined || value === null)
+        return { given: false, zero: false, fields: null };
+    let list = null;
+    let count = null;
     if (typeof value === 'number')
-        return { active: Number.isFinite(value) && value > 0, fields: null };
-    if (Array.isArray(value))
-        return { active: value.length > 0, fields: value };
-    if (!isPlain(value))
-        return { active: false, fields: null };
-    const count = typeof value.count === 'number' && Number.isFinite(value.count) ? value.count : null;
-    const fields = Array.isArray(value.fields) ? value.fields : (Array.isArray(value.keys) ? value.keys : null);
-    const active = count !== null ? count > 0 : Boolean(fields && fields.length);
-    return { active, fields };
+        count = value;
+    else if (Array.isArray(value))
+        list = value;
+    else if (isPlain(value)) {
+        count = typeof value.count === 'number' ? value.count : null;
+        list = Array.isArray(value.fields) ? value.fields : (Array.isArray(value.keys) ? value.keys : null);
+    }
+    const fields = list && list.some((stored) => storedKey(stored)) ? list : null;
+    return { given: true, zero: count === 0, fields };
 }
 
-function applyEntryGuard(fields, existingEntries, errors) {
-    const guard = storedFieldsOf(existingEntries);
-    if (!guard.active || !Array.isArray(guard.fields))
+const NEED_FIELDS = 'Stored fields are required while entries may exist';
+
+function applyEntryGuard(fields, existingEntries, isStored, errors) {
+    const guard = readGuard(existingEntries);
+    if (guard.zero)
         return;
+    // A missing parameter is zero only for a type that is not stored yet.
+    if (!guard.given && !isStored)
+        return;
+    if (!guard.fields) {
+        errors.push({ path: 'fields', reason: NEED_FIELDS });
+        return;
+    }
     const byKey = new Map();
     for (let index = 0; index < fields.length; index += 1)
         byKey.set(fields[index].key, { field: fields[index], index });
@@ -280,14 +321,22 @@ function applyEntryGuard(fields, existingEntries, errors) {
             errors.push({ path: 'fields', reason: `Cannot remove field ${key} while entries exist` });
             continue;
         }
-        if (!isPlain(stored))
+        // A stored field without a type (a plain key string) leaves its type unknown, so a
+        // field kept under that key could have been retyped and is refused.
+        if (!isPlain(stored) || typeof stored.type !== 'string' || !stored.type) {
+            errors.push({ path: `fields[${found.index}].type`, reason: 'Stored field type is required while entries exist' });
             continue;
-        if (typeof stored.type === 'string' && stored.type && stored.type !== found.field.type) {
+        }
+        if (stored.type !== found.field.type) {
             errors.push({ path: `fields[${found.index}].type`, reason: 'Cannot change a field type while entries exist' });
             continue;
         }
-        if (found.field.type !== 'select' || !Array.isArray(stored.options))
+        if (found.field.type !== 'select')
             continue;
+        if (!Array.isArray(stored.options)) {
+            errors.push({ path: `fields[${found.index}].options`, reason: 'Stored select options are required while entries exist' });
+            continue;
+        }
         const next = new Set(Array.isArray(found.field.options) ? found.field.options : []);
         const narrowed = stored.options.some((option) => typeof option === 'string' && !next.has(option.trim()));
         if (narrowed)
@@ -348,7 +397,7 @@ function checkDefinition(raw, options) {
         errors.push({ path: 'key', reason: 'At most 20 custom types' });
     const fieldsClean = !errors.some((error) => error.path === 'fields' || error.path.startsWith('fields['));
     if (fieldsClean && key.ok && !reservedRoute && !builtIn.has(key.key))
-        applyEntryGuard(cleanedFields, opts.existingEntries, errors);
+        applyEntryGuard(cleanedFields, opts.existingEntries, custom.has(key.key), errors);
     if (errors.length)
         return { ok: false, errors, definition: null, note: null };
     return {
@@ -364,7 +413,9 @@ function checkDefinition(raw, options) {
  * `existingKeys` counts toward the 20 custom types already stored for the site.
  * Built-in keys are always included, and a stored built-in key does not use a custom slot.
  * `existingEntries` is a count, the stored fields, or `{ count, keys|fields }`.
- * When that count is above zero, a named field cannot be removed or retyped.
+ * Unless the count is provably zero, the stored fields must be named (a missing parameter
+ * is accepted only for a key that is not stored yet), and then a field cannot be removed
+ * or retyped.
  * Never throws.
  * @param {unknown} raw
  * @param {{ existingKeys?: string[], builtInKeys?: string[], existingEntries?: number | object[] | string[] | { count?: number, keys?: string[], fields?: object[] } }} [options]

@@ -1,9 +1,12 @@
 /** Custom content type definitions: what is accepted, cleaned, or refused. */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BUILT_IN_DEFINITIONS } from '../server/content-types/built-in.js';
 import { validateDefinition } from '../server/content-types/custom-definitions.js';
-import { validateFieldDefinition } from '../server/field-types.js';
+import { validateFieldDefinition, validateFieldValue } from '../server/field-types.js';
 
 const BUILT_IN_KEYS = Object.keys(BUILT_IN_DEFINITIONS);
 
@@ -148,7 +151,7 @@ test('the per-site limit is enforced', () => {
   assert.equal(blocked.definition, null);
   assert.equal(blocked.errors.some((error) => error.path === 'key' && error.reason === 'At most 20 custom types'), true);
 
-  const updated = validateDefinition(definition({ key: 'k1', label: 'Renamed' }), { existingKeys: full, builtInKeys: BUILT_IN_KEYS });
+  const updated = validateDefinition(definition({ key: 'k1', label: 'Renamed' }), { existingKeys: full, builtInKeys: BUILT_IN_KEYS, existingEntries: { count: 0 } });
   assert.equal(updated.ok, true);
   assert.equal(updated.definition.key, 'k1');
   assert.equal(updated.definition.label, 'Renamed');
@@ -273,7 +276,8 @@ test('route words are reserved and ordinary words are not', () => {
   const routeWords = [
     'content', 'admin', 'api', 'private', 'uploads', 'shop', 'checkout', 'cart', 'account', 'blog',
     'products', 'search', 'static', 'assets', 'book', 'orders', 'posts', 'kasse', 'blogg', 'min-side',
-    'content-pages',
+    'content-pages', 'email', 'payments', 'wizards', 'reviews', 'change-requests', 'health', 'legal',
+    'downloads', 'discount', 'angreskjema',
   ];
   for (const key of routeWords) {
     const result = validateDefinition(definition({ key }), { existingKeys: [], builtInKeys: [] });
@@ -296,6 +300,68 @@ test('route words are reserved and ordinary words are not', () => {
     }), {});
     assert.equal(field.errors.some((error) => error.path === 'fields[0].key' && error.reason === 'Reserved word'), true, key);
   }
+});
+
+const SERVER_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server');
+
+function serverFiles(dir) {
+  const files = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name !== 'node_modules' && entry.name !== 'content-types')
+        files.push(...serverFiles(full));
+    }
+    else if (entry.name.endsWith('.js'))
+      files.push(full);
+  }
+  return files;
+}
+
+/** Static first segments of the routes the server registers, found by reading its source. */
+function registeredSegments() {
+  const found = new Map();
+  const add = (segment, file) => {
+    if (!segment)
+      return;
+    if (!found.has(segment))
+      found.set(segment, new Set());
+    found.get(segment).add(path.basename(file));
+  };
+  const call = /\.(?:get|post|put|patch|delete|use|all)\(\s*['"`]\/([^'"`/?:(\s]*)/g;
+  for (const file of serverFiles(SERVER_DIR)) {
+    const text = fs.readFileSync(file, 'utf8');
+    for (const match of text.matchAll(call))
+      add(match[1], file);
+  }
+  // Path templates of the site routes: every quoted '/segment...' in the route table.
+  const map = fs.readFileSync(path.join(SERVER_DIR, 'routes-map.js'), 'utf8');
+  for (const match of map.matchAll(/'\/([^'/:\s]+)/g))
+    add(match[1], 'routes-map.js');
+  return found;
+}
+
+test('every static first route segment the server registers is refused as a type key', () => {
+  const found = registeredSegments();
+  // The scan must see the known routes, so an empty scan cannot pass.
+  for (const segment of ['admin', 'shop', 'email', 'payments', 'wizards', 'reviews', 'health', 'legal', 'downloads', 'discount', 'angreskjema', 'change-requests', 'produkter', 'min-side'])
+    assert.equal(found.has(segment), true, `scan finds ${segment}`);
+  const missing = [];
+  for (const [segment, files] of found) {
+    // Only a segment that could be a type key matters (file names such as robots.txt cannot).
+    if (!/^[a-z0-9-]{2,40}$/.test(segment))
+      continue;
+    // A built-in type that is also a route word (partners) is held by the built-in rule: it takes
+    // optional added fields only, so a required field must be refused.
+    const builtIn = Object.hasOwn(BUILT_IN_DEFINITIONS, segment);
+    const fields = builtIn ? [{ key: 'title', type: 'text', label: 'Title', required: true }] : undefined;
+    const result = validateDefinition(definition({ key: segment, ...(fields ? { fields } : {}) }), { existingKeys: [], builtInKeys: [] });
+    const reason = builtIn ? 'A built-in type can only add optional fields' : 'Reserved word';
+    const refused = result.ok === false && result.errors.some((error) => error.path === 'key' && error.reason === reason);
+    if (!refused)
+      missing.push(`${segment} (${[...files].join(', ')})`);
+  }
+  assert.deepEqual(missing, []);
 });
 
 test('field keys follow the shared field-type rule', () => {
@@ -343,8 +409,19 @@ test('a field with no label is stored under its key', () => {
   const blank = validateDefinition(definition({
     fields: [{ key: 'title', type: 'text', label: '   ' }],
   }), { existingKeys: [], builtInKeys: [] });
-  assert.equal(blank.ok, false);
-  assert.equal(blank.errors.some((error) => error.path === 'fields[0].label' && error.reason === 'Label is required'), true);
+  assert.equal(blank.ok, true);
+  assert.equal(blank.definition.fields[0].label, 'title');
+  const blankLabel = validateDefinition(definition({
+    fields: [{ key: 'title', type: 'text', label: '' }],
+  }), { existingKeys: [], builtInKeys: [] });
+  assert.equal(blankLabel.ok, true);
+  assert.equal(blankLabel.definition.fields[0].label, 'title');
+
+  const tagOnly = validateDefinition(definition({
+    fields: [{ key: 'title', type: 'text', label: '<img src=x onerror=1>' }],
+  }), { existingKeys: [], builtInKeys: [] });
+  assert.equal(tagOnly.ok, false);
+  assert.equal(tagOnly.errors.some((error) => error.path === 'fields[0].label' && error.reason === 'Label is required'), true);
 });
 
 test('labels and select options are stored as plain text', () => {
@@ -360,9 +437,9 @@ test('labels and select options are stored as plain text', () => {
   }), { existingKeys: [], builtInKeys: [] });
   assert.equal(result.ok, true);
   assert.equal(result.definition.label, 'Camp');
-  assert.equal(result.definition.pluralLabel, 'Say &quot;hi&quot;');
+  assert.equal(result.definition.pluralLabel, 'Say "hi"');
   assert.equal(result.definition.fields[0].label, 'Size');
-  assert.deepEqual(result.definition.fields[0].options, ['small', 'a &amp; b']);
+  assert.deepEqual(result.definition.fields[0].options, ['small', 'a & b']);
   assert.equal(validateFieldDefinition(result.definition.fields[0]).ok, true);
   assert.equal(JSON.stringify(result.definition).includes('<'), false);
   assert.equal(JSON.stringify(result.definition).includes('onerror'), false);
@@ -378,6 +455,57 @@ test('labels and select options are stored as plain text', () => {
   }), { existingKeys: [], builtInKeys: [] });
   assert.equal(collapsed.ok, false);
   assert.equal(collapsed.errors.some((error) => error.path === 'fields[0].options' && error.reason === 'Duplicate option'), true);
+});
+
+test('labels and options keep their characters and never hold a tag', () => {
+  const result = validateDefinition(definition({
+    label: 'Q&A',
+    pluralLabel: '5 < 6',
+    fields: [
+      { key: 'topic', type: 'select', label: 'Q&A <b>Bold</b>', options: ['Q&A', '5 < 6', '<script>x</script>Hi'] },
+      { key: 'note', type: 'text', label: '<script>x</script>Hi' },
+      { key: 'other', type: 'text', label: '&lt;b&gt;Bold&lt;/b&gt;' },
+    ],
+  }), { existingKeys: [], builtInKeys: [] });
+  assert.equal(result.ok, true);
+  assert.equal(result.definition.label, 'Q&A');
+  assert.equal(result.definition.pluralLabel, '5 < 6');
+  assert.equal(result.definition.fields[0].label, 'Q&A Bold');
+  assert.deepEqual(result.definition.fields[0].options, ['Q&A', '5 < 6', 'Hi']);
+  assert.equal(result.definition.fields[1].label, 'Hi');
+  assert.equal(result.definition.fields[2].label, 'Bold');
+  assert.equal(/<[a-z!/?]/i.test(JSON.stringify(result.definition)), false);
+  // A user value of an option now passes the field check.
+  assert.equal(validateFieldValue(result.definition.fields[0], 'Q&A').ok, true);
+  assert.equal(validateFieldValue(result.definition.fields[0], '5 < 6').ok, true);
+
+  const bold = validateDefinition(definition({ label: '<b>Bold</b>' }), { existingKeys: [], builtInKeys: [] });
+  assert.equal(bold.definition.label, 'Bold');
+  const hi = validateDefinition(definition({ label: '<script>x</script>Hi' }), { existingKeys: [], builtInKeys: [] });
+  assert.equal(hi.definition.label, 'Hi');
+  const image = validateDefinition(definition({ label: '<img src=x onerror=1>' }), { existingKeys: [], builtInKeys: [] });
+  assert.equal(image.ok, false);
+  assert.equal(image.errors.some((error) => error.path === 'label' && error.reason === 'Label is required'), true);
+
+  const nested = validateDefinition(definition({ label: '&lt;img src=x onerror=1&gt;' }), { existingKeys: [], builtInKeys: [] });
+  assert.equal(nested.ok, false);
+  const stacked = validateDefinition(definition({ label: '&lt;&lt;b&gt;b&gt;Hi' }), { existingKeys: [], builtInKeys: [] });
+  assert.equal(/<[a-z!/?]/i.test(stacked.definition?.label ?? ''), false);
+});
+
+test('a select option over 200 characters reports its length', () => {
+  const long = 'o'.repeat(201);
+  const result = validateDefinition(definition({
+    fields: [{ key: 'size', type: 'select', label: 'Size', options: ['small', long] }],
+  }), { existingKeys: [], builtInKeys: [] });
+  assert.equal(result.ok, false);
+  const error = result.errors.find((item) => item.path === 'fields[0].options');
+  assert.equal(error.reason, 'At most 200 characters');
+  assert.equal(result.errors.some((item) => item.reason === 'Select needs options'), false);
+  const edge = validateDefinition(definition({
+    fields: [{ key: 'size', type: 'select', label: 'Size', options: ['o'.repeat(200)] }],
+  }), { existingKeys: [], builtInKeys: [] });
+  assert.equal(edge.ok, true);
 });
 
 test('field removal, retyping and narrower options are refused while entries exist', () => {
@@ -433,8 +561,63 @@ test('field removal, retyping and narrower options are refused while entries exi
   assert.equal(narrowed.ok, false);
   assert.equal(narrowed.errors.some((error) => error.path === 'fields[1].options' && error.reason === 'Cannot narrow select options while entries exist'), true);
 
-  assert.equal(validateDefinition(definition(), { existingEntries: 3 }).ok, true);
-  assert.equal(validateDefinition(definition(), { existingEntries: 'many' }).ok, true);
+  assert.equal(validateDefinition(definition(), { existingEntries: { count: 0 } }).ok, true);
+  assert.equal(validateDefinition(definition(), { existingEntries: 0 }).ok, true);
+  assert.equal(validateDefinition(definition(), {}).ok, true);
+  assert.equal(validateDefinition(definition(), { existingKeys: [], existingEntries: undefined }).ok, true);
+});
+
+test('entries without a usable stored field list refuse a change to an existing type', () => {
+  const unusable = [3, Number.NaN, '3', true, { count: 3 }, [], {}, { count: 2, fields: [] }, { count: 'x', keys: [null, 4] }, -1, Infinity];
+  for (const existingEntries of unusable) {
+    const result = validateDefinition(definition(), { existingKeys: ['camps'], existingEntries });
+    assert.equal(result.ok, false, String(JSON.stringify(existingEntries) ?? existingEntries));
+    assert.equal(result.definition, null);
+    assert.equal(result.errors.some((error) => error.path === 'fields' && /Stored fields are required/.test(error.reason)), true);
+    // A count that is not zero names an existing type even when the key list was not passed.
+    if (existingEntries !== 0)
+      assert.equal(validateDefinition(definition(), { existingEntries }).ok, false);
+  }
+  // A missing parameter on a type that is already stored cannot prove there are no entries.
+  const missing = validateDefinition(definition(), { existingKeys: ['camps'] });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.errors.some((error) => /Stored fields are required/.test(error.reason)), true);
+  // A missing parameter or a zero count on a type that is not stored yet stays allowed.
+  assert.equal(validateDefinition(definition(), { existingKeys: ['other'] }).ok, true);
+  assert.equal(validateDefinition(definition(), { existingKeys: ['camps'], existingEntries: { count: 0 } }).ok, true);
+  assert.equal(validateDefinition(definition(), { existingKeys: ['camps'], existingEntries: 0 }).ok, true);
+});
+
+test('with the stored fields given a rename and an optional field are accepted', () => {
+  const stored = [{ key: 'title', type: 'text' }];
+  const result = validateDefinition(definition({
+    label: 'Trip',
+    fields: [
+      { key: 'title', type: 'text', label: 'Name' },
+      { key: 'note', type: 'text', label: 'Note' },
+    ],
+  }), { existingKeys: ['camps'], existingEntries: { count: 5, fields: stored } });
+  assert.equal(result.ok, true);
+  assert.equal(result.definition.label, 'Trip');
+  assert.equal(validateDefinition(definition(), { existingKeys: ['camps'], existingEntries: stored }).ok, true);
+});
+
+test('stored fields given as plain keys leave the types unknown, so a kept field is refused', () => {
+  for (const existingEntries of [['title'], { count: 3, keys: ['title'] }, { count: 3, fields: ['title'] }, { count: 3, fields: [{ key: 'title' }] }]) {
+    const result = validateDefinition(definition({
+      fields: [{ key: 'title', type: 'number', label: 'Title' }],
+    }), { existingKeys: ['camps'], existingEntries });
+    assert.equal(result.ok, false, JSON.stringify(existingEntries));
+    assert.equal(result.errors.some((error) => error.path === 'fields[0].type' && error.reason === 'Stored field type is required while entries exist'), true, JSON.stringify(existingEntries));
+    // The same field kept under its old type cannot be proven unchanged either.
+    const same = validateDefinition(definition(), { existingKeys: ['camps'], existingEntries });
+    assert.equal(same.ok, false, JSON.stringify(existingEntries));
+  }
+  const select = validateDefinition(definition({
+    fields: [{ key: 'size', type: 'select', label: 'Size', options: ['s'] }],
+  }), { existingEntries: { count: 1, fields: [{ key: 'size', type: 'select' }] } });
+  assert.equal(select.ok, false);
+  assert.equal(select.errors.some((error) => error.path === 'fields[0].options' && /Stored select options are required/.test(error.reason)), true);
 });
 
 test('duplicate options, prototype, flags and a non-array existingKeys list', () => {
