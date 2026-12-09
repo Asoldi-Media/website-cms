@@ -275,7 +275,7 @@ Campaigns stay off until the feature `email.campaigns` is switched on. While it 
 | `GET /api/cms/email/campaigns` | the list, plus whether the hub allows a send |
 | `POST /api/cms/email/campaigns` | a new draft |
 | `GET /api/cms/email/campaigns/:id` | one campaign |
-| `PUT /api/cms/email/campaigns/:id` | edit a draft (`name`, `subject`, `preheader`, `html`, `listIds`) |
+| `PUT /api/cms/email/campaigns/:id` | edit a draft (`name`, `subject`, `preheader`, `html`, `listIds`, `segmentId`) |
 | `DELETE /api/cms/email/campaigns/:id` | remove a draft or a cancelled campaign |
 | `POST /api/cms/email/campaigns/:id/preview` | the eligible count and at most five masked addresses |
 | `POST /api/cms/email/campaigns/:id/send` | send now, or at a time |
@@ -283,7 +283,7 @@ Campaigns stay off until the feature `email.campaigns` is switched on. While it 
 | `POST /api/cms/email/campaigns/:id/cancel` | stop a send; stays available when the feature is off |
 | `GET /api/cms/email/campaigns/:id/results` | the hub's results |
 
-The audience is the eligible contacts on the chosen lists, each address once, at most 2,000. The body cannot name recipients. A send is also refused while another campaign is sending or scheduled, or when this one is already sent, failed or cancelled (`not_draft`). An expired campaign can be scheduled again. A send still waiting more than a day after it started, after it was due, or after the hub's retry time, expires instead of going out late. A hub 429 still goes out at the time the hub gives.
+The audience is the eligible contacts on the chosen lists, each address once, at most 2,000. A saved segment narrows that set and never adds a recipient. The body cannot name recipients. A send is also refused while another campaign is sending or scheduled, or when this one is already sent, failed or cancelled (`not_draft`). An expired campaign can be scheduled again. A send still waiting more than a day after it started, after it was due, or after the hub's retry time, expires instead of going out late. A hub 429 still goes out at the time the hub gives.
 
 The campaigns panel lists each campaign and then walks through the mail, the audience, a test send,
 send now or a later time, and the results. Send now and schedule are offered only for a draft or an
@@ -296,6 +296,17 @@ open when campaigns were switched off; a fresh load with campaigns off shows onl
 While campaigns stay off, nothing is sent and the campaign keeps its status. When they are switched
 on again, a send more than a day past its start, its due time or the hub's retry time expires instead
 of going out late. The owner can schedule an expired campaign again, or make a copy.
+
+### Segments
+
+A segment is a saved set of filters (`cms/email/segments.json`): how many orders the contact has,
+how recent the last order is, tags, and list membership. A campaign may name one with `segmentId`.
+The segment only narrows the audience. Recipients stay the eligible contacts on the chosen lists,
+and the filters then keep the ones that match. There is no consent filter: eligibility is always
+required and is not a switch. The file stores the filters only, never an address, a contact name or
+a contact id. A preview is the count and at most five masked addresses. A segment id that is not
+stored, or a segment id when no segment store is configured, leaves the audience empty and the send
+is refused.
 
 ## Cart recovery
 
