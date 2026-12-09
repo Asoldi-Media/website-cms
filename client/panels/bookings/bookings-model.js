@@ -241,6 +241,30 @@ export function visibleBounds(view, date) {
 }
 
 /**
+ * Rows whose visit overlaps the days the grid draws, in the shop's time zone.
+ * Start and end are the wall clock from wallTime; the window is the local
+ * midnights from visibleBounds. A missing end, or an end that is not after
+ * the start, counts as one millisecond after the start.
+ * @param {object[]} rows
+ * @param {string} view
+ * @param {Date|string|number} date
+ * @param {string} [timeZone]
+ */
+export function bookingsOnDays(rows, view, date, timeZone) {
+  const { from, to } = visibleBounds(view, date);
+  const start = instant(from);
+  const end = instant(to);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return [];
+  return (Array.isArray(rows) ? rows : []).filter((row) => {
+    const begins = instant(wallTime(row?.start, timeZone));
+    if (!Number.isFinite(begins)) return false;
+    const endsAt = instant(wallTime(row?.end, timeZone));
+    const ends = Number.isFinite(endsAt) && endsAt > begins ? endsAt : begins + 1;
+    return begins < end && ends > start;
+  });
+}
+
+/**
  * Query window for GET /shop/admin/bookings. One extra day on each side, because the server
  * keeps a row by its start only and a visit can begin the evening before the visible day.
  */

@@ -13,10 +13,14 @@ import {
   UNASSIGNED,
   bookingEvents,
   bookingResources,
+  bookingZone,
   bookingsInRange,
+  bookingsOnDays,
   bookingsPath,
   eventTitle,
   firstName,
+  visibleBounds,
+  wallTime,
 } from '../client/panels/bookings/bookings-model.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -97,6 +101,129 @@ test('bookings model keeps a booking that crosses midnight on both days', () => 
   };
   assert.equal(bookingsInRange([morning], day2, day3).length, 0);
   assert.equal(eventsOnDay(bookingEvents([morning]), day2).length, 0);
+});
+
+/** ISO instant whose clock in `timeZone` is hour:minute on this local calendar day. */
+function shopInstant(day, hour, minute, timeZone) {
+  const y = day.getFullYear();
+  const m = day.getMonth();
+  const d = day.getDate();
+  let utc = Date.UTC(y, m, d, hour, minute);
+  for (let i = 0; i < 4; i += 1) {
+    const wall = wallTime(new Date(utc), timeZone);
+    const want = new Date(y, m, d, hour, minute).getTime();
+    const delta = (wall ? wall.getTime() : NaN) - want;
+    if (!Number.isFinite(delta) || delta === 0) break;
+    utc -= delta;
+  }
+  return new Date(utc).toISOString();
+}
+
+function assertShopClock(iso, day, hour, minute, timeZone) {
+  const wall = wallTime(iso, timeZone);
+  assert.ok(wall);
+  assert.equal(wall.getFullYear(), day.getFullYear());
+  assert.equal(wall.getMonth(), day.getMonth());
+  assert.equal(wall.getDate(), day.getDate());
+  assert.equal(wall.getHours(), hour);
+  assert.equal(wall.getMinutes(), minute);
+}
+
+test('a booking at 00:30 shop time on the first visible day is kept when the browser zone is behind the shop zone', () => {
+  const date = new Date(2026, 5, 2);
+  const zone = bookingZone('Europe/Oslo');
+  const bounds = visibleBounds('week', date);
+  const first = bounds.from;
+  assert.equal(first.getFullYear(), 2026);
+  assert.equal(first.getMonth(), 5);
+  assert.equal(first.getDate(), 1);
+  const early = {
+    id: 'bk-early',
+    productName: 'Morgenklipp',
+    customerName: 'Ada Berg',
+    start: shopInstant(first, 0, 30, zone),
+    end: shopInstant(first, 1, 0, zone),
+  };
+  assertShopClock(early.start, first, 0, 30, zone);
+  assertShopClock(early.end, first, 1, 0, zone);
+  const shown = bookingsOnDays([early], 'week', date, zone);
+  assert.deepEqual(shown, [early]);
+  const drawn = eventsOnDay(bookingEvents(shown, zone), first);
+  assert.equal(drawn.some((event) => event.id === early.id), true);
+});
+
+test('a booking at 23:30 shop time on the last visible day is kept; one at 00:10 on the day after is not', () => {
+  const date = new Date(2026, 5, 2);
+  const zone = bookingZone('Europe/Oslo');
+  const bounds = visibleBounds('week', date);
+  const last = new Date(bounds.to.getTime());
+  last.setDate(last.getDate() - 1);
+  const late = {
+    id: 'bk-late',
+    productName: 'Senkveld',
+    customerName: 'Nils Holm',
+    start: shopInstant(last, 23, 30, zone),
+    end: shopInstant(last, 23, 50, zone),
+  };
+  const after = {
+    id: 'bk-after',
+    productName: 'Neste dag',
+    customerName: 'Nils Holm',
+    start: shopInstant(bounds.to, 0, 10, zone),
+    end: shopInstant(bounds.to, 0, 40, zone),
+  };
+  assertShopClock(late.start, last, 23, 30, zone);
+  assertShopClock(after.start, bounds.to, 0, 10, zone);
+  assert.deepEqual(bookingsOnDays([late, after], 'week', date, zone).map((row) => row.id), ['bk-late']);
+  assert.equal(eventsOnDay(bookingEvents([late], zone), last).some((event) => event.id === late.id), true);
+  assert.equal(eventsOnDay(bookingEvents([after], zone), last).length, 0);
+});
+
+test('a booking that crosses midnight appears on both days of the day view', () => {
+  const zone = bookingZone('Europe/Oslo');
+  const day = new Date(2026, 5, 2);
+  const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
+  const row = {
+    id: 'bk-cross',
+    productName: 'Nattpass',
+    customerName: 'Ada Berg',
+    start: shopInstant(day, 23, 15, zone),
+    end: shopInstant(next, 0, 45, zone),
+  };
+  assertShopClock(row.start, day, 23, 15, zone);
+  assertShopClock(row.end, next, 0, 45, zone);
+  assert.deepEqual(bookingsOnDays([row], 'day', day, zone).map((item) => item.id), [row.id]);
+  assert.deepEqual(bookingsOnDays([row], 'day', next, zone).map((item) => item.id), [row.id]);
+  const events = bookingEvents([row], zone);
+  assert.equal(eventsOnDay(events, day).some((event) => event.id === row.id), true);
+  assert.equal(eventsOnDay(events, next).some((event) => event.id === row.id), true);
+});
+
+test('a missing end and non-array input are handled', () => {
+  const zone = bookingZone('Europe/Oslo');
+  const day = new Date(2026, 5, 2);
+  const start = shopInstant(day, 12, 0, zone);
+  const missing = { id: 'bk-open', productName: 'Åpen time', customerName: 'Ada Berg', start };
+  const backward = { id: 'bk-back', start, end: shopInstant(day, 11, 0, zone) };
+  const same = { id: 'bk-same', start, end: start };
+  const rows = [missing, backward, same];
+  const before = JSON.stringify(rows);
+  assert.deepEqual(bookingsOnDays(rows, 'day', day, zone).map((row) => row.id), ['bk-open', 'bk-back', 'bk-same']);
+  assert.equal(JSON.stringify(rows), before);
+  assert.notEqual(bookingsOnDays(rows, 'day', day, zone), rows);
+  assert.deepEqual(bookingsOnDays([{ id: 'bk-bad', start: 'not-a-date' }], 'day', day, zone), []);
+  assert.deepEqual(bookingsOnDays(null, 'day', day, zone), []);
+  assert.deepEqual(bookingsOnDays(undefined, 'week', day, zone), []);
+  assert.deepEqual(bookingsOnDays('rows', 'day', day, zone), []);
+});
+
+test('BookingsPage uses bookingsOnDays', () => {
+  const source = readFileSync(path.join(ROOT, '..', 'client/panels/bookings/BookingsPage.jsx'), 'utf8');
+  assert.match(source, /bookingsOnDays\(\s*rows\s*,\s*view\s*,\s*date\s*,\s*zone\s*\)/);
+  assert.equal(/bookingsInRange\s*\(/.test(source), false);
+  const zoneAt = source.indexOf('const zone = bookingZone(zoneName)');
+  const shownAt = source.indexOf('bookingsOnDays(');
+  assert.ok(zoneAt !== -1 && shownAt !== -1 && zoneAt < shownAt);
 });
 
 test('bookings route points at the new page', () => {

@@ -12,14 +12,13 @@ import {
   bookingEvents,
   bookingResources,
   bookingZone,
-  bookingsInRange,
+  bookingsOnDays,
   bookingsPath,
   eventTitle,
   formatBookingWhen,
   gridHours,
   nextStatuses,
   parseDay,
-  visibleBounds,
 } from './bookings-model.js';
 import './texts.js';
 
@@ -103,10 +102,9 @@ export function BookingsPage({ title, query = {} }) {
     return () => { live = false; };
   }, [view, dayKey, t]);
 
-  const bounds = visibleBounds(view, date);
-  const shown = error ? [] : bookingsInRange(rows, bounds.from, bounds.to);
   // Grid and dialog both use the shop's zone (settings.bookings.timezone, otherwise Europe/Oslo). The older list and the server default to that same Oslo zone.
   const zone = bookingZone(zoneName);
+  const shown = error ? [] : bookingsOnDays(rows, view, date, zone);
   const events = bookingEvents(shown, zone);
   const resources = bookingResources(staff, shown, t('bookings.unassigned'));
   const { startHour, endHour } = gridHours(events, view, date);
