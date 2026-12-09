@@ -94,8 +94,10 @@ function afterCursor(row, cursor) {
 }
 
 /**
- * Failed authentications for one process. `limit` failures in `windowMs` from one address, then
- * blocked until the window passes. The map drops expired entries and never grows past `maxKeys`.
+ * Failed authentications for one process. `note` records one failure from an address.
+ * Once that address has `limit` hits inside `windowMs`, `note` answers `limited: true`
+ * and does not record another hit. `size` is how many addresses are held.
+ * The map drops expired entries and never grows past `maxKeys`.
  */
 export function createAuthFailureLimiter({ clock = () => Date.now(), limit = AUTH_FAIL_LIMIT, windowMs = AUTH_FAIL_WINDOW_MS, maxKeys = AUTH_FAIL_MAX_KEYS } = {}) {
     const hits = new Map();
@@ -117,15 +119,6 @@ export function createAuthFailureLimiter({ clock = () => Date.now(), limit = AUT
 
     function retryAfter(times, now) {
         return Math.max(1, Math.ceil((times[0] + windowMs - now) / 1000));
-    }
-
-    function blocked(ip) {
-        const now = clock();
-        prune(now);
-        const times = hits.get(keyOf(ip)) || [];
-        if (times.length >= limit)
-            return { limited: true, retryAfter: retryAfter(times, now) };
-        return { limited: false };
     }
 
     function note(ip) {
@@ -153,7 +146,7 @@ export function createAuthFailureLimiter({ clock = () => Date.now(), limit = AUT
         return { limited: false };
     }
 
-    return { blocked, note, get size() { return hits.size; } };
+    return { note, get size() { return hits.size; } };
 }
 
 function pageRows(rows, { since, limit, cursor }) {

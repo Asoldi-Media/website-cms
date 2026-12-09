@@ -4,7 +4,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
@@ -379,16 +379,22 @@ test('the access log read uses the tail, and compact keeps the 400-day rule and 
 test('failed authentications are limited per address, expire, and the map stays bounded', async () => {
   let now = 1_000;
   const limiter = createAuthFailureLimiter({ clock: () => now, limit: 2, windowMs: 1_000, maxKeys: 2 });
+  const source = readFileSync(new URL('../server/api-v1.js', import.meta.url), 'utf8');
+  assert.equal(source.includes('blocked('), false);
   assert.equal(limiter.note('a').limited, false);
   assert.equal(limiter.note('a').limited, false);
-  assert.equal(limiter.blocked('a').limited, true);
+  now = 1_500;
+  assert.equal(limiter.note('a').limited, true);
+  assert.equal(limiter.note('a').limited, true);
+  assert.equal(limiter.size, 1);
+  now = 2_000;
+  assert.equal(limiter.note('a').limited, false, 'a call at the limit records nothing, so the address is free once those hits expire');
   assert.equal(limiter.note('b').limited, false);
   assert.equal(limiter.note('c').limited, false);
-  assert.equal(limiter.size, 2);
-  assert.equal(limiter.blocked('a').limited, false, 'the oldest address is dropped when the map is full');
+  assert.equal(limiter.size, 2, 'the oldest address is dropped when the map is full');
   now += 1_001;
-  assert.equal(limiter.blocked('b').limited, false);
-  assert.equal(limiter.size, 0);
+  assert.equal(limiter.note('b').limited, false);
+  assert.equal(limiter.size, 1);
 
   await withShop(async ({ base, root, admin }) => {
     await enableKeys(base, admin);
@@ -581,6 +587,55 @@ test('a damaged key file on a read is 503 and is not counted as a failed key', a
     const still = await api(base, { Authorization: 'Bearer nope', ...ip }, 'GET', '/v1/products');
     assert.equal(still.status, 401, 'a damaged key file is not counted toward the address lock');
   });
+});
+
+test('an old kept-aside copy older than 30 days is removed and a younger one is kept', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'asoldi-api-keys-aside-age-'));
+  try {
+    const legacyDir = path.join(root, 'cms', 'private');
+    const secretsDir = cmsSecretsDir(root);
+    mkdirSync(secretsDir, { recursive: true });
+    mkdirSync(legacyDir, { recursive: true });
+    const liveKeys = '{"v":1,"keys":[{"id":"kept0001","label":"Till"}]}';
+    const liveLog = '{"keyId":"kept0001","at":"2026-01-01T00:00:00.000Z","count":1,"ipHash":"h:notarealhash"}\n';
+    writeFileSync(path.join(secretsDir, 'api-keys.json'), liveKeys);
+    writeFileSync(path.join(secretsDir, 'api-access-log.jsonl'), liveLog);
+    const secretsAside = path.join(secretsDir, 'api-keys.json.old');
+    const decoy = path.join(legacyDir, 'notes.txt.old');
+    writeFileSync(secretsAside, 'marker-secrets-aside-quill');
+    writeFileSync(decoy, 'marker-decoy-quill');
+    const staleKeys = path.join(legacyDir, 'api-keys.json.old');
+    const freshLog = path.join(legacyDir, 'api-access-log.jsonl.old');
+    writeFileSync(staleKeys, 'marker-stale-keys-quill');
+    writeFileSync(freshLog, 'marker-fresh-log-quill');
+    const staleAt = new Date(Date.now() - 31 * DAY);
+    const freshAt = new Date(Date.now() - DAY);
+    utimesSync(staleKeys, staleAt, staleAt);
+    utimesSync(freshLog, freshAt, freshAt);
+    utimesSync(secretsAside, staleAt, staleAt);
+    utimesSync(decoy, staleAt, staleAt);
+    createApiKeys({ dataPath: root, clock: () => 1_000 });
+    assert.equal(existsSync(staleKeys), false);
+    assert.equal(readFileSync(freshLog, 'utf8'), 'marker-fresh-log-quill');
+    assert.equal(readFileSync(path.join(secretsDir, 'api-keys.json'), 'utf8'), liveKeys);
+    assert.equal(readFileSync(path.join(secretsDir, 'api-access-log.jsonl'), 'utf8'), liveLog);
+    assert.equal(readFileSync(secretsAside, 'utf8'), 'marker-secrets-aside-quill');
+    assert.equal(readFileSync(decoy, 'utf8'), 'marker-decoy-quill');
+
+    const freshKeys = path.join(legacyDir, 'api-keys.json.old');
+    writeFileSync(freshKeys, 'marker-fresh-keys-quill');
+    utimesSync(freshKeys, freshAt, freshAt);
+    utimesSync(freshLog, staleAt, staleAt);
+    createApiKeys({ dataPath: root, clock: () => 1_000 });
+    assert.equal(readFileSync(freshKeys, 'utf8'), 'marker-fresh-keys-quill');
+    assert.equal(existsSync(freshLog), false);
+    assert.equal(readFileSync(path.join(secretsDir, 'api-keys.json'), 'utf8'), liveKeys);
+    assert.equal(readFileSync(path.join(secretsDir, 'api-access-log.jsonl'), 'utf8'), liveLog);
+    assert.equal(readFileSync(secretsAside, 'utf8'), 'marker-secrets-aside-quill');
+    assert.equal(readFileSync(decoy, 'utf8'), 'marker-decoy-quill');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('when the secrets file already exists, the old copy is kept aside as .old', async () => {

@@ -8,7 +8,7 @@
  * The key file and the access log live in cms/private/secrets (a shop file name cannot contain a
  * slash, so the shop file routes cannot reach them). A copy left in cms/private from an older
  * version is moved on read. When the secrets copy is already there, the old file is renamed
- * to <name>.old.
+ * to <name>.old. A <name>.old older than 30 days is removed on the same pass.
  *
  * Customers and orders each write one row per call to the access log:
  * { keyId, at, count, ipHash }. ipHash is the site's salted HMAC of the client address
@@ -21,7 +21,7 @@
  * write does not take the lock. When it does, the stored time is checked again under the lock.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fstatSync, linkSync, mkdirSync, openSync, readFileSync, readSync, renameSync, unlinkSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fstatSync, linkSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { writeJsonAtomic } from '../atomic-write.js';
 import { acquireWaiting, createFileLock } from '../file-lock.js';
@@ -121,9 +121,23 @@ function adoptLegacyFile(dataPath, name) {
     }
 }
 
+/** A `<name>.old` in the legacy folder is removed once its modified time is older than 30 days. */
+function dropExpiredAside(dataPath, name) {
+    const aside = `${legacyPrivatePath(dataPath, name)}.old`;
+    try {
+        if (Date.now() - statSync(aside).mtimeMs > 30 * DAY_MS)
+            unlinkSync(aside);
+    }
+    catch {
+        // Missing, or the remove failed. The next read tries again.
+    }
+}
+
 function adoptLegacy(dataPath) {
     adoptLegacyFile(dataPath, KEYS_FILE);
     adoptLegacyFile(dataPath, ACCESS_FILE);
+    dropExpiredAside(dataPath, KEYS_FILE);
+    dropExpiredAside(dataPath, ACCESS_FILE);
 }
 
 function sha256(text) {
