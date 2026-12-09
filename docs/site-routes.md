@@ -70,7 +70,21 @@ A redirect whose path equals the request path is not sent.
 
 ## listContentRoutes
 
-`listContentRoutes(seed, store)` returns `{ key, path, id, updatedAt }` rows for a sitemap. One product index when the store has a product, then one product row per product (the slug is the product id, in `getAllProducts()` order). For a version 2 route table, one category row per category that has a product (the slug is the category id). One blog index when a post is public, then one row per public post (the slug is `post.slug`). For a version 2 route table, one blog category row per category slug on those posts (the slug is the stored category slug, `updatedAt` is the newest post in it). Index rows use `id: ''`. `updatedAt` is the record's `updatedAt` or `''`. A missing store method counts as an empty list. A path that cannot be built is skipped. A version 1 seed uses `/products`, `/products/:slug`, `/blog` and `/blog/:slug`, and no category rows.
+`listContentRoutes(seed, store)` returns `{ key, path, id, updatedAt }` rows for a sitemap. One product index when the store has a product, then one product row per product (the slug is the product id, in `getAllProducts()` order). For a version 2 route table, one category row per category that has a product (the slug is the category id). One blog index when a post is public, then one row per public post (the slug is `post.slug`). For a version 2 route table, one blog category row per category slug on those posts (the slug is the stored category slug, `updatedAt` is the newest post in it). A category with fewer than two public posts is left out. Index rows use `id: ''`. `updatedAt` is the record's `updatedAt` or `''`. A missing store method counts as an empty list. A path that cannot be built is skipped. A version 1 seed uses `/products`, `/products/:slug`, `/blog` and `/blog/:slug`, and no category rows.
+
+## Blog category archive
+
+`blogCategory` is the route key in the table above, one path for each of nb, en, sv, da and de. Its page kind is `blog-category`. `computeSiteRoutes` sets the key from the first page of that kind, the same way it sets `blogPost`. A page of another kind on that path is a collision (`blogCategory` maps to `blog-category` in the collision rule).
+
+`blog.categoryLinks` on a version 2 seed is a boolean. A seed that includes a `blog` object and leaves `categoryLinks` out gets `true`, so a post card links to this archive. An explicit `false` stays `false`. A value that is not a boolean is dropped. A version 2 seed with no `blog` object, and every version 1 seed, keep the field absent, so category links stay off. No migration writes the field into an existing site.
+
+The archive head (`buildContentHead`, kind `blog-category`) titles the page from the category name (`{name} | {brand}`, or `seo.content.blogCategory.titleTemplate` when that is set). The canonical URL is the archive path, not the blog index, including when the request path was the index. Page 2 and later add `?page=` to that path.
+
+An archive with fewer than two public posts (empty, or one post) is `noindex,follow`. A host that is not indexable stays `noindex`. A `seo.pages` entry with `indexable` false is `noindex,follow`, as for any other page.
+
+The sitemap lists a blog category only when that category has at least two public posts and the path is indexable. `seo.sitemap.includePosts: false` leaves the category rows out with the other post URLs. `updatedAt` is the newest public post in the category.
+
+JSON-LD is a `CollectionPage`. Its `mainEntity` is an `ItemList` of the public posts (`ListItem` with `position`, `url` and `name`). An empty list omits `mainEntity`. A `BreadcrumbList` follows: home, the blog index, then the category.
 
 ## ROUTE_KEY_HANDLERS
 

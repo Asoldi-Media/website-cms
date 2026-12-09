@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PAGE_KINDS, ROUTE_KEYS } from '../server/capabilities.js';
 import { DEFAULT_ROUTES, buildPath, computeSiteRoutes, matchRoute, resolveRoutes } from '../server/routes-map.js';
+import { normalizeSiteSeed } from '../server/site-seed.js';
 import { withTrackerSite, trackerSeed } from './_tracker-site.js';
 
 const PRIOR_ROUTE_KEYS = Object.freeze([
@@ -202,6 +203,39 @@ test('the archive head names the category, canonicalizes to its own url, and noi
     }),
     posts: seoPosts,
   });
+});
+
+test('a version 2 blog block defaults categoryLinks to true, an explicit false stays false, and an old seed that omits it is unchanged', () => {
+  const fresh = normalizeSiteSeed({ version: 2, blog: {} });
+  assert.deepEqual(fresh.blog, { categoryLinks: true });
+  const sized = normalizeSiteSeed({ version: 2, blog: { pageSize: 12 } });
+  assert.deepEqual(sized.blog, { pageSize: 12, categoryLinks: true });
+  const on = normalizeSiteSeed({ version: 2, blog: { categoryLinks: true, pageSize: 12 } });
+  assert.equal(on.blog.categoryLinks, true);
+
+  const off = normalizeSiteSeed({ version: 2, blog: { categoryLinks: false } });
+  assert.deepEqual(off.blog, { categoryLinks: false });
+  const offSized = normalizeSiteSeed({ version: 2, blog: { categoryLinks: false, pageSize: 8 } });
+  assert.deepEqual(offSized.blog, { pageSize: 8, categoryLinks: false });
+
+  const word = normalizeSiteSeed({ version: 2, blog: { categoryLinks: 'yes', pageSize: 4 } });
+  assert.deepEqual(word.blog, { pageSize: 4 });
+  const number = normalizeSiteSeed({ version: 2, blog: { categoryLinks: 1 } });
+  assert.equal(number.blog, undefined);
+
+  const bare = normalizeSiteSeed({ version: 2, site: { name: 'Old Harbor' }, pages: [{ route: '/blogg', kind: 'blog-index' }] });
+  assert.equal(bare.blog, undefined);
+  const migrated = normalizeSiteSeed({
+    version: 2,
+    site: { language: 'nb' },
+    pages: [{ route: '/blogg/notat', kind: 'blog-post' }],
+    routes: { blogIndex: '/blogg', blogPost: '/blogg/:slug' },
+  });
+  assert.equal(migrated.blog, undefined);
+  const v1 = normalizeSiteSeed({ version: 1, blog: { categoryLinks: true, pageSize: 10 } });
+  assert.equal(v1.blog, undefined);
+  const unversioned = normalizeSiteSeed({ blog: { categoryLinks: false } });
+  assert.equal(unversioned.blog, undefined);
 });
 
 test('a bound blog-category template lists the same posts and the category name', async () => {

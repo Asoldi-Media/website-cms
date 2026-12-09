@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A version 2 seed that includes a `blog` object gets `blog.categoryLinks: true` when that field is left out. An explicit `false` stays false, and only a boolean is kept. A version 2 seed with no `blog` object, and every version 1 seed, stay without the field. No migration rewrites an existing site.
+- A blog category archive with fewer than two public posts is `noindex,follow`. The sitemap lists a category only when it has at least two public posts and the path is indexable. The canonical URL is the archive itself (page 2 and later add `?page=`), not the blog index. The page carries `CollectionPage` JSON-LD whose `mainEntity` is an `ItemList` of the public posts. See [docs/site-routes.md](docs/site-routes.md).
+
 ## 2.4.0 (2026-12-06)
 
 - Release 2.4.0. The feature keys are already in the registry since 2.3.0; this release gives them their code. On a site that already has data, `changeRequests`, `site.consent`, `site.legalPages`, `email.automations.backInStock` and `seo.productFeed` are pinned off. A new site gets the registry default unless the Maker seed's `setup.featureSpec.defaults` says otherwise. `forms.wizard` and `integrations.metaCapi` default off. `reviews`, `reviews.onsite`, `reviews.google`, `site.media` and `integrations.scripts` default on and do nothing without their own data. `email.campaigns` stays true (2.3.1 reads it). The key tables are in [docs/release-trains.md](docs/release-trains.md). `node scripts/release-train.mjs check 2.4.0` lists the keys and fails when one is missing from the registry.

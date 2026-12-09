@@ -111,7 +111,7 @@ Never edit or remove an existing row; a correction is a new row plus a note.
 version) normalizes to exactly the bytes earlier releases gave (`test/fixtures/seed-v1`). A version 2 seed also keeps
 `contract`, `brand`, `publish`, `routes` (with `aliases`), `shell`, `theme`, `setup`, `funnel`, the page fields
 `pageType`, `entity`, `kindSource` and `binding`, `catalog.source` and `catalog.confirmedAt`, `seo` (an object of at most
-64 KB), `keptFromLive`, and `blog` when `pageSize` is a whole number from 1 to 100 (`categoryLinks` is kept only when it is `true`). A value that is not valid is dropped, never thrown: theme colours must be hex or `rgb()`,
+64 KB), `keptFromLive`, and `blog`. `pageSize` is kept when it is a whole number from 1 to 100. `categoryLinks` is a boolean: `false` stays false, `true` stays true, and a blog object that omits it becomes `true`. Any other value is dropped. A version 2 seed with no `blog` object does not gain one. A value that is not valid is dropped, never thrown: theme colours must be hex or `rgb()`,
 theme strings are at most 120 characters and cannot leave their CSS declaration, class lists are at most 200
 characters, and routes cannot point into `/api` or `/admin`.
 
