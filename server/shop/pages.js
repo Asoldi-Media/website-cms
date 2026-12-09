@@ -16,6 +16,34 @@ export function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 }
 
+/** True when `text` can sit in single quotes inside a double-quoted attribute without changing the page. */
+function plainConfirm(text) {
+  if (/['"\\&<>`]/.test(text)) return false;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || code === 0x2028 || code === 0x2029) return false;
+  }
+  return true;
+}
+
+/**
+ * `return confirm(...)` for a double-quoted HTML attribute.
+ * Plain text stays in single quotes, so a page that already used that sentence does not change.
+ * @param {unknown} value
+ */
+export function confirmAttr(value) {
+  const text = String(value ?? '');
+  // The wrapping quotes are part of the attribute. Escaping them would change pages that have no special characters.
+  if (plainConfirm(text)) return `return confirm('${text}')`;
+  const literal = JSON.stringify(text)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+  return esc(`return confirm(${literal})`);
+}
+
 function stringsOf(strings) {
   return strings || storefrontStrings('nb');
 }
