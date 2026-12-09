@@ -331,7 +331,7 @@ test('a blog category archive uses its own title, canonical and CollectionPage, 
   const head = buildContentHead({ kind: 'blog-category', entity: category, seed: seed() });
   const index = buildContentHead({ kind: 'blog-index', entity: { title: 'Journal', items: posts }, seed: seed() });
   assert.equal(head.title, `Workshop | ${BRAND}`);
-  assert.equal(head.description, `Workshop | ${BRAND}`);
+  assert.equal(head.description, 'Innlegg i Workshop');
   assert.equal(head.canonical, 'https://example.com/blogg/kategori/workshop');
   assert.equal(head.robots, 'index,follow');
   assert.notEqual(head.canonical, index.canonical);
@@ -358,7 +358,11 @@ test('a blog category archive uses its own title, canonical and CollectionPage, 
   });
   const custom = buildContentHead({ kind: 'blog-category', entity: category, seed: named });
   assert.equal(custom.title, `${BRAND}: Workshop`);
-  assert.equal(custom.description, `${BRAND}: Workshop`);
+  assert.equal(custom.description, 'Innlegg i Workshop');
+  const englishSeed = seed();
+  englishSeed.seo.language = 'en';
+  englishSeed.site.language = 'en';
+  assert.equal(buildContentHead({ kind: 'blog-category', entity: category, seed: englishSeed }).description, 'Posts in Workshop');
 
   const thin = buildContentHead({ kind: 'blog-category', entity: { ...category, items: [posts[0]] }, seed: seed() });
   assert.equal(thin.robots, 'noindex,follow');

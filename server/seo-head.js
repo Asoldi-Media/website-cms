@@ -33,8 +33,8 @@ function norwegian(seed) {
 
 function labels(seed) {
   return norwegian(seed)
-    ? { home: 'Hjem', products: 'Produkter', blog: 'Blogg' }
-    : { home: 'Home', products: 'Products', blog: 'Blog' };
+    ? { home: 'Hjem', products: 'Produkter', blog: 'Blogg', postsIn: 'Innlegg i {name}' }
+    : { home: 'Home', products: 'Products', blog: 'Blog', postsIn: 'Posts in {name}' };
 }
 
 function ogLocale(seed) {
@@ -133,7 +133,7 @@ function descriptionFor(kind, entity, seed) {
   if (kind === 'product-page') return clipDescription(entity?.subtitle || entity?.description || '');
   if (kind === 'blog-category') {
     const categoryName = listingName(kind, entity, seed);
-    return clipDescription(fill(categoryTemplate(seed), { title: categoryName, name: categoryName, brand: brandOf(seed) }));
+    return clipDescription(fill(labels(seed).postsIn, { title: categoryName, name: categoryName, brand: brandOf(seed) }));
   }
   return '';
 }

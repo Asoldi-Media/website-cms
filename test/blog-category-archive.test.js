@@ -79,7 +79,7 @@ test('an archive lists only the public posts of that category', async () => {
     assert.equal(workshop.status, 200);
     assert.match(workshop.text, /<h1>Kategori: Workshop<\/h1>/);
     assert.match(workshop.text, /data-cms-page-kind="blog-category"/);
-    assert.match(workshop.text, /name="robots" content="index,follow"/);
+    assert.match(workshop.text, /name="robots" content="noindex,follow"/);
     assert.deepEqual(titles(workshop.text), ['Harbor notes']);
     assert.equal(workshop.text.includes('Cedar bench'), false);
     assert.equal(workshop.text.includes('Secret glaze'), false);
@@ -160,7 +160,7 @@ test('the archive head names the category, canonicalizes to its own url, and noi
     const first = await get('/blogg/kategori/workshop', host);
     assert.equal(first.status, 200);
     assert.match(first.text, /<title>Workshop \| Northwind Pantry<\/title>/);
-    assert.match(first.text, /name="description" content="Workshop \| Northwind Pantry"/);
+    assert.match(first.text, /name="description" content="Innlegg i Workshop"/);
     assert.equal(canonical(first.text), `${origin}/blogg/kategori/workshop`);
     assert.equal((first.text.match(/rel="canonical"/g) || []).length, 1);
     assert.equal(robots(first.text), 'index,follow');
@@ -238,6 +238,92 @@ test('a version 2 blog block defaults categoryLinks to true, an explicit false s
   assert.equal(unversioned.blog, undefined);
 });
 
+test('the archive answers only the stored category slug', async () => {
+  const rows = [
+    { title: 'Harbor notes', slug: 'harbor-notes', categories: ['workshop'], status: 'published', publishedAt: '2026-03-02T08:00:00.000Z' },
+    { title: 'Blank mark', slug: 'blank-mark', categories: ['!!!'], status: 'published', publishedAt: '2026-03-03T08:00:00.000Z' },
+    { title: 'River note', slug: 'river-note', categories: ['nyhå'], status: 'published', publishedAt: '2026-03-04T08:00:00.000Z' },
+  ];
+  await withTrackerSite(async ({ get }) => {
+    const exact = await get('/blogg/kategori/workshop');
+    assert.equal(exact.status, 200);
+    assert.deepEqual(titles(exact.text), ['Harbor notes']);
+
+    const folded = await get('/blogg/kategori/Workshop');
+    assert.equal(folded.status, 301);
+    assert.equal(folded.headers.get('location'), '/blogg/kategori/workshop');
+    const paged = await get('/blogg/kategori/Workshop?page=2');
+    assert.equal(paged.status, 301);
+    assert.equal(paged.headers.get('location'), '/blogg/kategori/workshop?page=2');
+
+    const hyphen = await get('/blogg/kategori/workshop---');
+    assert.equal(hyphen.status, 404);
+    assert.match(hyphen.text, /Siden ble ikke funnet/);
+    const absent = await get('/blogg/kategori/Missing');
+    assert.equal(absent.status, 404);
+    assert.match(absent.text, /Siden ble ikke funnet/);
+
+    const bang = await get('/blogg/kategori/!!!');
+    assert.equal(bang.status, 404);
+    assert.match(bang.text, /Siden ble ikke funnet/);
+    const postSlug = await get('/blogg/kategori/post');
+    assert.equal(postSlug.status, 200);
+    assert.deepEqual(titles(postSlug.text), ['Blank mark']);
+
+    const marked = await get(`/blogg/kategori/${encodeURIComponent('nyhå')}`);
+    assert.equal(marked.status, 404);
+    assert.match(marked.text, /Siden ble ikke funnet/);
+    const stored = await get('/blogg/kategori/nyh');
+    assert.equal(stored.status, 200);
+    assert.deepEqual(titles(stored.text), ['River note']);
+  }, { seed: trackerSeed(), posts: rows });
+});
+
+test('a category archive without an seo block noindexes one public post and indexes two', async () => {
+  const rows = [
+    { title: 'Harbor notes', slug: 'harbor-notes', categories: ['workshop'], status: 'published', publishedAt: '2026-03-02T08:00:00.000Z' },
+    { title: 'Cedar bench', slug: 'cedar-bench', categories: ['workshop', 'field-notes'], status: 'published', publishedAt: '2026-04-04T08:00:00.000Z' },
+  ];
+  const robots = (html) => (/<meta[^>]+name="robots"[^>]+content="([^"]*)"/i.exec(html) || [])[1] || '';
+  await withTrackerSite(async ({ get }) => {
+    const one = await get('/blogg/kategori/field-notes');
+    assert.equal(one.status, 200);
+    assert.equal(robots(one.text), 'noindex,follow');
+    const two = await get('/blogg/kategori/workshop');
+    assert.equal(two.status, 200);
+    assert.equal(robots(two.text), 'index,follow');
+  }, { seed: trackerSeed(), posts: rows });
+});
+
+test('a colliding page removes category links even when categoryLinks defaults to true', async () => {
+  const seed = trackerSeed({
+    blog: {},
+    pages: [
+      { route: '/blogg/kategori/notes', kind: 'services' },
+      { route: '/blogg', kind: 'blog-index', title: 'Blogg', binding: { mode: 'template' } },
+    ],
+  });
+  const normalized = normalizeSiteSeed(seed);
+  assert.equal(normalized.blog.categoryLinks, true);
+  assert.equal(resolveRoutes(normalized).blogCategory, undefined);
+  const tpl = '<!doctype html><html><head><title>Blog</title></head><body><main><nav data-cms-slot="listing.filter"><a href="/old">Old</a></nav><article data-cms-slot="listing.item"><h2 data-cms-slot="listing.item.name">Demo</h2><span data-cms-slot="listing.item.category">Demo cat</span></article></main></body></html>';
+  await withTrackerSite(async ({ get }) => {
+    const index = await get('/blogg');
+    assert.equal(index.status, 200);
+    assert.match(index.text, /Harbor notes/);
+    assert.equal(index.text.includes('?category='), false);
+    assert.equal(index.text.includes('/kategori/'), false);
+    assert.equal(index.text.includes('>Old<'), false);
+    assert.equal(index.text.includes('Demo cat'), false);
+    const post = await get('/blogg/harbor-notes');
+    assert.equal(post.status, 200);
+    assert.match(post.text, /Harbor notes/);
+    assert.equal(post.text.includes('cms-post__categories'), false);
+    assert.equal(post.text.includes('?category='), false);
+    assert.equal(post.text.includes('/kategori/'), false);
+  }, { seed, files: { 'blogg.html': tpl }, posts });
+});
+
 test('a bound blog-category template lists the same posts and the category name', async () => {
   const tpl = '<!doctype html><html><head><title>Demo category</title></head><body><main><h1 data-cms-slot="page.title">Demo heading</h1><article data-cms-slot="listing.item"><h2 data-cms-slot="listing.item.name">Demo post</h2></article></main></body></html>';
   await withTrackerSite(async ({ get }) => {
@@ -249,6 +335,7 @@ test('a bound blog-category template lists the same posts and the category name'
     assert.equal(res.text.includes('Secret glaze'), false);
     assert.equal(res.text.includes('Demo post'), false);
     assert.equal(res.text.includes('Demo heading'), false);
+    assert.match(res.text, /name="robots" content="noindex,follow"/);
   }, {
     seed: trackerSeed({
       pages: [{ route: '/blogg/kategori/example', kind: 'blog-category', title: 'Kategori', binding: { mode: 'template' } }],

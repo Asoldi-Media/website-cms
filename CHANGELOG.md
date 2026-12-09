@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- A version 2 seed that includes a `blog` object gets `blog.categoryLinks: true` when that field is left out. An explicit `false` stays false, and only a boolean is kept. A version 2 seed with no `blog` object, and every version 1 seed, stay without the field. No migration rewrites an existing site.
-- A blog category archive with fewer than two public posts is `noindex,follow`. The sitemap lists a category only when it has at least two public posts and the path is indexable. The canonical URL is the archive itself (page 2 and later add `?page=`), not the blog index. The page carries `CollectionPage` JSON-LD whose `mainEntity` is an `ItemList` of the public posts. See [docs/site-routes.md](docs/site-routes.md).
+- Existing version 2 sites that have a `blog` block and do not set `categoryLinks` start showing category links on upgrade (post cards, post pages, filter links). `categoryLinks: false` turns them off. An admin save which writes the normalized seed back stores `categoryLinks: true`. An explicit `true` stays true, and a value that is not a boolean is dropped. A version 2 seed with no `blog` object, and every version 1 seed, stay without the field. The seed file is not rewritten on its own; the default is applied when the seed is read.
+- A blog category archive with fewer than two public posts is `noindex,follow`. The sitemap lists a category only when it has at least two public posts and the path is indexable. The canonical URL is the archive itself (page 2 and later add `?page=`), not the blog index. Blog index page 2 and later canonicalise to the index path with `?page=N` (the English default is `/blog?page=N`). The page carries `CollectionPage` JSON-LD whose `mainEntity` is an `ItemList` of the public posts. See [docs/site-routes.md](docs/site-routes.md).
 
 ## 2.4.0 (2026-12-06)
 

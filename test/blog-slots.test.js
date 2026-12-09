@@ -10,7 +10,7 @@ const blogIndex = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fi
 
 const ctx = makeContext({
   site: { language: 'en', locale: 'en-GB', currency: 'USD' },
-  routes: { blogPost: '/journal/:slug', blogIndex: '/journal' },
+  routes: { blogPost: '/journal/:slug', blogIndex: '/journal', blogCategory: '/journal/topic/:slug' },
   blog: { categoryLinks: true },
 });
 
@@ -255,14 +255,15 @@ test('a posts page fills listing.filter from the category slugs the posts use', 
   const html = `<nav class="topic-nav" data-cms-slot="listing.filter"><a class="topic-link" href="/old-topic">Old topic</a></nav><section data-cms-listing="source=posts"><article data-cms-slot="listing.item"><span data-cms-slot="listing.item.name">Demo</span></article></section>`;
   const out = fill(html);
   assert.deepEqual([...out.matchAll(/<a class="topic-link" href="([^"]+)">([^<]+)<\/a>/g)].map((match) => [match[1], match[2]]), [
-    ['/journal?category=workshop', 'Workshop'],
-    ['/journal?category=field-notes', 'Field notes'],
-    ['/journal?category=sketch', 'Sketch'],
+    ['/journal/topic/workshop', 'Workshop'],
+    ['/journal/topic/field-notes', 'Field notes'],
+    ['/journal/topic/sketch', 'Sketch'],
   ]);
   assert.doesNotMatch(out, /aria-current|Old topic/);
   const bare = makeContext({ site: { language: 'en', locale: 'en-GB', currency: 'USD' }, routes: { blogPost: '/journal/:slug' }, blog: { categoryLinks: true } });
   const fallback = fill(html, POSTS, { ctx: bare });
-  assert.match(fallback, /href="\/blog\?category=workshop"/);
+  assert.doesNotMatch(fallback, /\?category=/);
+  assert.match(fallback, /<nav class="topic-nav" data-cms-slot="listing.filter"><\/nav>/);
   const emptyTax = fill(html, [{ id: 'e', slug: 'empty-tax', title: 'Empty tax', categories: [], tags: [] }]);
   assert.match(emptyTax, /<nav class="topic-nav" data-cms-slot="listing.filter"><\/nav>/);
   const both = `<nav data-cms-slot="listing.filter"><a class="chip" href="/old">Old chip</a></nav><section data-cms-listing="source=catalog"><div data-cms-slot="listing.item"><b data-cms-slot="listing.item.name">x</b></div></section><section data-cms-listing="source=posts"><article data-cms-slot="listing.item"><span data-cms-slot="listing.item.name">y</span></article></section>`;

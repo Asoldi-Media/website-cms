@@ -283,9 +283,19 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
       items = category ? data.products.filter((row) => String(row.categoryId || '') === String(category.id)) : [];
       entity = category;
     } else if (kind === 'blog-category') {
-      const wanted = slugify(slug);
-      items = data.posts.filter((row) => Array.isArray(row.categories) && row.categories.includes(wanted));
-      category = items.length ? { id: wanted, name: postCategoryLabel(wanted) } : null;
+      items = data.posts.filter((row) => Array.isArray(row.categories) && row.categories.includes(slug));
+      if (!items.length) {
+        const folded = slugify(slug);
+        // Case is the only alias: other spellings are not the stored slug.
+        if (folded !== slug && slug.toLowerCase() === folded && data.posts.some((row) => Array.isArray(row.categories) && row.categories.includes(folded))) {
+          const path = buildPath('blogCategory', { slug: folded }, routes);
+          if (path) {
+            res.redirect(301, `${path}${searchOf(req)}`);
+            return;
+          }
+        }
+      }
+      category = items.length ? { id: slug, name: postCategoryLabel(slug) } : null;
       entity = category;
     } else if (kind === 'product-index') {
       items = data.products;
@@ -320,6 +330,8 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
     if (isSiteEditorRequest(req) && file) {
       return respond(req, res, seed, preparePublicHtml(readFileSync(file, 'utf8'), { editor: true, analytics: false, seed }), { validators: false });
     }
+    // A thin archive is noindex even when no seo block builds the head.
+    const archiveRobots = kind === 'blog-category' && listedCount < 2 ? 'noindex,follow' : '';
     const head = contentHead(req, seed, data, kind, kindEntity(kind, entity, items, category, data, { page: pageNumber, postCount: listedCount }));
     if (file) {
       const raw = readFileSync(file, 'utf8');
@@ -333,7 +345,7 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
       // Without an seo block the template's demo title and tags must still go: a minimal head names the entity.
       let page = filled.html;
       if (pager) page = /<\/main>/i.test(page) ? page.replace(/<\/main>(?![\s\S]*<\/main>)/i, `${pager}</main>`) : page.replace(/<\/body>(?![\s\S]*<\/body>)/i, `${pager}</body>`);
-      const html = applySeoHead(page, head || plainHead(kind, entity, copy, await siteName(cms, seed)));
+      const html = applySeoHead(page, head || plainHead(kind, entity, copy, await siteName(cms, seed), archiveRobots));
       return send(req, res, seed, html, { validators: true });
     }
     const ctx = await fillContext(req, seed, cms, routes, { categoryId: category?.id || '' });
@@ -355,18 +367,18 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
       body = productIndexFragment({ products: items, categories: data.categories, ctx, routes, strings: copy });
       title = copy.content.productsTitle;
     }
-    const html = inShell(cms, seed, { title, body, kind, name: await siteName(cms, seed), head });
+    const html = inShell(cms, seed, { title, body, kind, name: await siteName(cms, seed), head, robots: archiveRobots });
     return send(req, res, seed, html, { validators: true });
   }
 
   /** The head of a template page when no seo block builds one: entity title and text replace the demo tags. */
-  function plainHead(kind, entity, copy, name) {
+  function plainHead(kind, entity, copy, name, robots = '') {
     const heading = entityTitle(kind, entity, copy);
     const text = String(entity.excerpt || entity.shortDescription || '').replace(/s+/g, ' ').trim().slice(0, 200) || heading;
     return {
       title: `${heading} – ${name}`,
       description: text,
-      robots: defaultRobotsForKind(kind),
+      robots: robots || defaultRobotsForKind(kind),
       ogTags: [{ property: 'og:title', content: heading }, { property: 'og:description', content: text }],
     };
   }

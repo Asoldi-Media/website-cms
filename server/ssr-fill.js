@@ -494,18 +494,20 @@ function postActions(post, ctx) {
 
 function blogCategoryHref(slug, ctx) {
   const pattern = ctx?.routes?.blogCategory;
-  if (pattern) {
-    const built = fillRoute(pattern, { slug, id: slug }, '');
-    if (built) return built;
-  }
-  const base = ctx?.routes?.blogIndex || '/blog';
-  return `${base}?category=${encodeURIComponent(slug)}`;
+  if (!pattern) return '';
+  return fillRoute(pattern, { slug, id: slug }, '');
 }
 
 function postCategoryHtml(post, ctx) {
   const slugs = Array.isArray(post?.categories) ? post.categories.filter(Boolean) : [];
-  if (!slugs.length) return hideAction;
-  return { html: slugs.map((slug) => `<a href="${esc(blogCategoryHref(slug, ctx))}">${esc(categoryLabel(slug))}</a>`).join(', ') };
+  const links = [];
+  for (const slug of slugs) {
+    const href = blogCategoryHref(slug, ctx);
+    if (!href) continue;
+    links.push(`<a href="${esc(href)}">${esc(categoryLabel(slug))}</a>`);
+  }
+  if (!links.length) return hideAction;
+  return { html: links.join(', ') };
 }
 
 function postItemActions(post, ctx) {
@@ -893,8 +895,10 @@ function postFilterCategories(posts, ctx) {
     for (const raw of post.categories) {
       const slug = slugOf(raw);
       if (!slug || seen.has(slug)) continue;
+      const href = blogCategoryHref(slug, ctx);
+      if (!href) continue;
       seen.add(slug);
-      out.push({ id: slug, name: categoryLabel(slug), href: blogCategoryHref(slug, ctx) });
+      out.push({ id: slug, name: categoryLabel(slug), href });
     }
   }
   return out;
@@ -949,7 +953,7 @@ function planListings(sp, index, { products = [], posts = [], categories = [], c
  * ('catalog' or 'posts'). A `listing.group` element groups a product listing by category.
  * `sort=latest` orders posts newest first. `hide=empty` on a post listing root removes that root when nothing was
  * selected; it does not apply to a posts page that has no listing root. A `listing.filter` on a posts-only page
- * lists each category slug the posts use, once some post stores `categories` as an array and the seed sets `blog.categoryLinks` true (dark by default). The link is the blog category route when the resolved routes include it, and `?category=` on the blog index otherwise.
+ * lists each category slug the posts use, once some post stores `categories` as an array and the seed sets `blog.categoryLinks` true. The link is the blog category route. When that route does not resolve, no category links are written.
  * @param {string|HtmlIndex} html
  * @param {{products?: object[], posts?: object[], categories?: object[], ctx: object, source?: 'catalog'|'posts'}} data
  * @returns {string|HtmlIndex}

@@ -69,19 +69,17 @@ export function postCategoryLabel(slug) {
 }
 
 function blogCategoryHref(slug, routes) {
-  const built = buildPath('blogCategory', { slug }, routes);
-  if (built) return built;
-  const base = routes?.blogIndex || '/blog';
-  return `${base}?category=${encodeURIComponent(slug)}`;
+  return buildPath('blogCategory', { slug }, routes) || '';
 }
 
-/** Category archive links. Empty unless the seed turned `blog.categoryLinks` on and the post stores categories. */
+/** Category archive links. Empty unless category links are on, the post stores categories, and the archive route resolves. */
 function postCategoryLinks(post, ctx, routes) {
   if (ctx?.blogCategoryLinks !== true || !Array.isArray(post?.categories)) return '';
   const links = [];
   for (const slug of post.categories) {
-    if (!slug) continue;
-    links.push(`<a href="${esc(blogCategoryHref(slug, routes))}">${esc(postCategoryLabel(slug))}</a>`);
+    const href = slug ? blogCategoryHref(slug, routes) : '';
+    if (!href) continue;
+    links.push(`<a href="${esc(href)}">${esc(postCategoryLabel(slug))}</a>`);
   }
   return links.length ? `<p class="cms-post__categories">${links.join(', ')}</p>` : '';
 }

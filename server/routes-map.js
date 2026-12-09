@@ -587,16 +587,15 @@ function blogCategoryRows(posts) {
                 continue;
             let group = groups.get(id);
             if (!group) {
-                group = [];
+                group = new Set();
                 groups.set(id, group);
                 order.push(id);
             }
-            if (!group.includes(post))
-                group.push(post);
+            group.add(post);
         }
     }
     return order.map((id) => {
-        const group = groups.get(id);
+        const group = [...groups.get(id)];
         return { slug: id, count: group.length, updatedAt: newestStamp(group.map(postStamp)) };
     });
 }
