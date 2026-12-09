@@ -3,20 +3,29 @@
  * The secret is returned only when it is created or rotated. Deliveries are signed and
  * retried on the scheduler; a second bus delivery of the same event does not send again.
  */
-import { createHmac, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { withPathLock, writeJsonAtomic } from '../atomic-write.js';
 import { EVENT_TYPE_NAMES, isEventType } from '../event-types.js';
-import { onEventBus } from '../events.js';
+import { eventCursorsPath, onEventBus } from '../events.js';
 import { completeLines, createJsonlFile } from '../jsonl-file.js';
 import { requireOwner } from '../ranks.js';
+import { cmsSecretsDir } from '../secret.js';
 import { checkOutboundUrl, guardedRequest } from './net-guard.js';
 
 /** Delays after the first attempt: 1 min, 5 min, 30 min, 2 h, 6 h. */
 export const WEBHOOK_RETRY_DELAYS_MS = Object.freeze([60_000, 5 * 60_000, 30 * 60_000, 2 * 60 * 60_000, 6 * 60 * 60_000]);
 export const WEBHOOK_MAX_ATTEMPTS = WEBHOOK_RETRY_DELAYS_MS.length + 1;
 export const WEBHOOK_LOG_DAYS = 30;
+/** Rows kept in the delivery log; older rows of the oldest deliveries are dropped past this. */
+export const WEBHOOK_LOG_MAX = 20_000;
+/** Delivery attempts one scheduler tick will start. The rest stay due. */
+export const WEBHOOK_TICK_LIMIT = 20;
+/** Wall time one scheduler tick will spend sending. The rest stay due. */
+export const WEBHOOK_TICK_BUDGET_MS = 60_000;
+/** A retry still open this long after its last attempt is failed instead of sent. */
+export const WEBHOOK_STALE_MS = 24 * 60 * 60 * 1000;
 const SNIPPET_MAX = 200;
 const URL_MAX = 2000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -33,12 +42,53 @@ const URL_ERRORS = {
     dns: 'The address could not be resolved.',
 };
 
-export function webhooksPath(dataPath) {
+function legacyWebhooksPath(dataPath) {
     return join(String(dataPath || ''), 'cms', 'private', 'webhooks.json');
 }
 
-export function deliveryLogPath(dataPath) {
+function legacyLogPath(dataPath) {
     return join(String(dataPath || ''), 'cms', 'private', 'webhook-deliveries.jsonl');
+}
+
+export function webhooksPath(dataPath) {
+    return join(cmsSecretsDir(dataPath), 'webhooks.json');
+}
+
+export function deliveryLogPath(dataPath) {
+    return join(cmsSecretsDir(dataPath), 'webhook-deliveries.jsonl');
+}
+
+function duePath(dataPath) {
+    return join(cmsSecretsDir(dataPath), 'webhook-due.json');
+}
+
+function switchPath(dataPath) {
+    return join(String(dataPath || ''), 'cms', 'private', 'state', 'webhook-switch.json');
+}
+
+/** Move a file left in cms/private into the secrets folder. Repeating it changes nothing. */
+function migrateFile(from, to) {
+    if (!existsSync(from)) return;
+    mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
+    if (!existsSync(to)) {
+        try {
+            renameSync(from, to);
+        }
+        catch {
+            writeFileSync(to, readFileSync(from));
+        }
+    }
+    try {
+        if (existsSync(to)) chmodSync(to, 0o600);
+    }
+    catch { /* the secrets folder is not served */ }
+    if (existsSync(from)) rmSync(from, { force: true });
+    rmSync(`${from}.append.lock`, { force: true });
+}
+
+function migrateStore(dataPath) {
+    migrateFile(legacyWebhooksPath(dataPath), webhooksPath(dataPath));
+    migrateFile(legacyLogPath(dataPath), deliveryLogPath(dataPath));
 }
 
 function siteOf(dataPath) {
@@ -78,12 +128,14 @@ function readJson(file, fallback) {
 }
 
 function readStore(dataPath) {
+    migrateStore(dataPath);
     const raw = readJson(webhooksPath(dataPath), { webhooks: [] });
     const rows = Array.isArray(raw) ? raw : raw.webhooks;
     return Array.isArray(rows) ? rows.filter((row) => row && typeof row.id === 'string') : [];
 }
 
 function writeStore(dataPath, rows) {
+    migrateStore(dataPath);
     const file = webhooksPath(dataPath);
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     writeJsonAtomic(file, { v: 1, webhooks: rows }, { mode: 0o600 });
@@ -94,6 +146,7 @@ function logFile(dataPath) {
 }
 
 function readLog(dataPath) {
+    migrateStore(dataPath);
     const out = [];
     for (const line of logFile(dataPath).read().split('\n')) {
         if (!line.trim()) continue;
@@ -107,13 +160,113 @@ function readLog(dataPath) {
 }
 
 function appendLog(dataPath, row) {
+    migrateStore(dataPath);
     const file = deliveryLogPath(dataPath);
     const fresh = !existsSync(file);
     logFile(dataPath).append(JSON.stringify(row));
     if (fresh) {
         try { chmodSync(file, 0o600); }
-        catch { /* the private folder is not served */ }
+        catch { /* the secrets folder is not served */ }
     }
+    noteAppend(dataPath, row);
+}
+
+const memory = new Map();
+
+function blankState() {
+    return { built: false, claims: new Set(), events: new Map(), open: new Map(), chainAt: new Map(), oldestAt: null, count: 0 };
+}
+
+function stateOf(dataPath) {
+    let state = memory.get(dataPath);
+    if (!state) {
+        state = blankState();
+        memory.set(dataPath, state);
+    }
+    return state;
+}
+
+function recomputeOldest(state) {
+    let oldest = null;
+    for (const at of state.chainAt.values()) {
+        if (oldest == null || at < oldest) oldest = at;
+    }
+    state.oldestAt = oldest;
+}
+
+function applyRow(state, row) {
+    state.count += 1;
+    const at = Date.parse(row?.at || '');
+    if (row?.id && Number.isFinite(at)) {
+        const prev = state.chainAt.get(row.id) || 0;
+        if (at > prev) state.chainAt.set(row.id, at);
+    }
+    if (row?.eventId && row?.webhookId) state.claims.add(`${row.eventId}:${row.webhookId}`);
+    if (row?.event && row.id) state.events.set(row.id, row.event);
+    if (row?.id && (row.status === 'pending' || row.status === 'retrying')) {
+        const event = row.event || state.events.get(row.id);
+        state.open.set(row.id, event && !row.event ? { ...row, event } : row);
+    }
+    else if (row?.id) state.open.delete(row.id);
+}
+
+function writeDue(dataPath, state) {
+    const open = [];
+    for (const row of state.open.values()) {
+        open.push({
+            id: row.id,
+            webhookId: row.webhookId,
+            status: row.status,
+            nextAt: row.nextAt || null,
+            at: row.at || '',
+            hasEvent: Boolean(row.event || state.events.has(row.id)),
+        });
+    }
+    const file = duePath(dataPath);
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeJsonAtomic(file, { v: 1, oldestAt: state.oldestAt, count: state.count, open }, { mode: 0o600 });
+}
+
+function rebuildMemory(dataPath) {
+    const state = stateOf(dataPath);
+    state.claims = new Set();
+    state.events = new Map();
+    state.open = new Map();
+    state.chainAt = new Map();
+    state.oldestAt = null;
+    state.count = 0;
+    state.built = true;
+    for (const row of readLog(dataPath)) applyRow(state, row);
+    recomputeOldest(state);
+    writeDue(dataPath, state);
+    return state;
+}
+
+// shortcut: the claim index is this process's memory, rebuilt from the log at first use; a second process can claim the same event until it restarts.
+function ensureMemory(dataPath) {
+    const state = stateOf(dataPath);
+    if (!state.built) return rebuildMemory(dataPath);
+    return state;
+}
+
+function noteAppend(dataPath, row) {
+    const state = stateOf(dataPath);
+    if (!state.built) {
+        rebuildMemory(dataPath);
+        return;
+    }
+    applyRow(state, row);
+    recomputeOldest(state);
+    writeDue(dataPath, state);
+}
+
+function loadDue(dataPath) {
+    migrateStore(dataPath);
+    const file = duePath(dataPath);
+    if (!existsSync(file)) rebuildMemory(dataPath);
+    const raw = readJson(file, null);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { count: 0, oldestAt: null, open: [] };
+    return raw;
 }
 
 function latestById(rows) {
@@ -292,8 +445,8 @@ function snapshotEvent(evt) {
 }
 
 function claimDelivery(dataPath, hook, evt, { force = false } = {}) {
-    if (!force && readLog(dataPath).some((row) => row.eventId === evt.id && row.webhookId === hook.id))
-        return null;
+    const state = ensureMemory(dataPath);
+    if (!force && state.claims.has(`${evt.id}:${hook.id}`)) return null;
     const row = {
         id: newId('dlv'),
         webhookId: hook.id,
@@ -384,7 +537,7 @@ async function sendAttempt(dataPath, hook, delivery, evt, { once = false } = {})
             snippet: result.snippet,
             at: new Date(now).toISOString(),
             nextAt,
-            event: snapshotEvent(evt),
+            bodyHash: createHash('sha256').update(eventBody(evt)).digest('hex'),
         };
         appendLog(dataPath, row);
         return row;
@@ -395,7 +548,7 @@ async function sendAttempt(dataPath, hook, delivery, evt, { once = false } = {})
 }
 
 async function deliverBusEvent(dataPath, evt) {
-    if (!featureOn(dataPath) || !evt?.id) return;
+    if (!featureOn(dataPath) || !evt?.id || eventDuringOff(dataPath, evt)) return;
     const hooks = readStore(dataPath).filter((hook) => hook.enabled === true && Array.isArray(hook.events) && hook.events.includes(evt.type));
     for (const hook of hooks) {
         const claimed = claimDelivery(dataPath, hook, evt);
@@ -412,8 +565,15 @@ export function listDeliveries(dataPath, webhookId = '') {
         .sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
 }
 
+function hydrate(rows) {
+    const events = new Map();
+    for (const row of rows) if (row?.event && row.id) events.set(row.id, row.event);
+    if (!events.size) return rows;
+    return rows.map((row) => (row.event || !events.has(row.id) ? row : { ...row, event: events.get(row.id) }));
+}
+
 function findDelivery(dataPath, id) {
-    return [...readLog(dataPath)].reverse().find((row) => row.id === id && row.event) || null;
+    return hydrate(readLog(dataPath)).reverse().find((row) => row.id === id && row.event) || null;
 }
 
 export async function redeliverWebhook(dataPath, deliveryId) {
@@ -447,25 +607,54 @@ function openDelivery(row, now) {
 }
 
 /** A due row whose webhook is still on, or a due row whose webhook was removed (closed once). */
-function actionable(dataPath, row, now) {
+function actionableCached(byId, row, now) {
     if (!openDelivery(row, now)) return false;
-    const hook = readStore(dataPath).find((item) => item.id === row.webhookId);
+    const hook = byId.get(row.webhookId);
     if (!hook) return true;
-    return hook.enabled === true && Boolean(row.event);
+    const hasEvent = Boolean(row.event) || row.hasEvent === true;
+    return hook.enabled === true && hasEvent;
 }
 
-function staleLine(row, now) {
-    const at = Date.parse(row?.at || '');
-    return Number.isFinite(at) && now - at > WEBHOOK_LOG_DAYS * DAY_MS;
+function followUp(row, extra) {
+    return {
+        id: row.id,
+        webhookId: row.webhookId,
+        eventId: row.eventId,
+        eventType: row.eventType,
+        attempt: Number(row.attempt) || 0,
+        status: extra.status,
+        statusCode: row.statusCode ?? null,
+        errorCode: extra.errorCode || '',
+        duration: Number(row.duration) || 0,
+        snippet: row.snippet || '',
+        at: extra.at,
+        nextAt: null,
+        ...(row.bodyHash ? { bodyHash: row.bodyHash } : {}),
+    };
+}
+
+function chainNewest(rows) {
+    const newest = new Map();
+    const order = [];
+    for (const row of rows) {
+        if (!newest.has(row.id)) order.push(row.id);
+        const at = Date.parse(row.at || '');
+        const prev = newest.get(row.id);
+        if (!Number.isFinite(prev) || (Number.isFinite(at) && at > prev)) newest.set(row.id, Number.isFinite(at) ? at : prev);
+    }
+    return { newest, order };
 }
 
 export function webhookMaintenanceDue(dataPath) {
-    const rows = readLog(dataPath);
-    if (!rows.length) return false;
+    const due = loadDue(dataPath);
     const now = nowOf(dataPath);
-    if (rows.some((row) => staleLine(row, now))) return true;
+    if ((Number(due.count) || 0) > WEBHOOK_LOG_MAX) return true;
+    if (Number.isFinite(due.oldestAt) && now - due.oldestAt > WEBHOOK_LOG_DAYS * DAY_MS) return true;
     if (!featureOn(dataPath)) return false;
-    return latestById(rows).some((row) => actionable(dataPath, row, now));
+    const open = Array.isArray(due.open) ? due.open : [];
+    if (!open.length) return false;
+    const byId = new Map(readStore(dataPath).map((hook) => [hook.id, hook]));
+    return open.some((row) => actionableCached(byId, row, now));
 }
 
 function compactLog(dataPath, now) {
@@ -473,45 +662,81 @@ function compactLog(dataPath, now) {
     const seen = file.read();
     const text = completeLines(seen);
     if (!text) return;
-    const kept = [];
-    let dropped = 0;
+    const parsed = [];
     for (const line of text.split('\n')) {
         if (!line.trim()) continue;
-        let row;
-        try { row = JSON.parse(line); }
-        catch { continue; }
-        if (staleLine(row, now)) {
-            dropped += 1;
-            continue;
+        try {
+            const row = JSON.parse(line);
+            if (row && typeof row.id === 'string') parsed.push({ line, row });
         }
-        kept.push(line);
+        catch { /* a torn line is skipped */ }
     }
-    if (!dropped) return;
+    if (!parsed.length) return;
+    const { newest, order } = chainNewest(parsed.map((item) => item.row));
+    const aged = new Set();
+    for (const [id, at] of newest) {
+        if (Number.isFinite(at) && now - at > WEBHOOK_LOG_DAYS * DAY_MS) aged.add(id);
+    }
+    let kept = parsed.filter((item) => !aged.has(item.row.id));
+    if (kept.length > WEBHOOK_LOG_MAX) {
+        const groups = new Map();
+        for (const item of kept) {
+            if (!groups.has(item.row.id)) groups.set(item.row.id, []);
+            groups.get(item.row.id).push(item);
+        }
+        let count = kept.length;
+        const drop = new Set();
+        for (const id of order) {
+            if (count <= WEBHOOK_LOG_MAX) break;
+            const group = groups.get(id);
+            if (!group) continue;
+            drop.add(id);
+            count -= group.length;
+        }
+        kept = kept.filter((item) => !drop.has(item.row.id));
+    }
+    if (kept.length === parsed.length) return;
     try {
-        file.rewrite(text, kept.length ? `${kept.join('\n')}\n` : '');
+        file.rewrite(text, kept.length ? `${kept.map((item) => item.line).join('\n')}\n` : '');
+        rebuildMemory(dataPath);
     }
     catch { /* the next tick tries again */ }
 }
 
-/** Retry due deliveries and drop log lines older than 30 days. The scheduler calls this. */
-export async function runWebhookMaintenance(dataPath) {
-    const now = nowOf(dataPath);
-    compactLog(dataPath, now);
+/** Retry due deliveries and drop old log rows. One tick sends at most 20 or works for 60 seconds. */
+export async function runWebhookMaintenance(dataPath, ctx = {}) {
+    const started = nowOf(dataPath);
+    compactLog(dataPath, started);
     if (!featureOn(dataPath)) return;
-    const due = latestById(readLog(dataPath)).filter((row) => actionable(dataPath, row, now));
+    const hooks = readStore(dataPath);
+    const byId = new Map(hooks.map((hook) => [hook.id, hook]));
+    const due = latestById(hydrate(readLog(dataPath))).filter((row) => actionableCached(byId, row, started));
+    let handled = 0;
     for (const row of due) {
-        const hook = readStore(dataPath).find((item) => item.id === row.webhookId);
+        if (handled >= WEBHOOK_TICK_LIMIT || nowOf(dataPath) - started >= WEBHOOK_TICK_BUDGET_MS) break;
+        if (typeof ctx.refresh === 'function' && ctx.refresh() === false) break;
+        const hook = byId.get(row.webhookId);
+        const at = new Date(nowOf(dataPath)).toISOString();
         if (!hook) {
-            appendLog(dataPath, { ...row, status: 'failed', errorCode: 'gone', nextAt: null, at: new Date(now).toISOString() });
+            appendLog(dataPath, followUp(row, { status: 'failed', errorCode: 'gone', at }));
+            handled += 1;
             continue;
         }
         if (hook.enabled !== true || !row.event) continue;
+        const rowAt = Date.parse(row.at || '');
+        if (Number.isFinite(rowAt) && nowOf(dataPath) - rowAt > WEBHOOK_STALE_MS) {
+            appendLog(dataPath, followUp(row, { status: 'failed', errorCode: 'stale', at }));
+            handled += 1;
+            continue;
+        }
         await sendAttempt(dataPath, hook, row, row.event);
+        handled += 1;
     }
 }
 
 export function configureWebhooks({ dataPath, featureOn: featureOnOption = () => false, clock = () => Date.now(), scheduler = null, resolve = null, request = null, allowInsecureForTests = false } = {}) {
     if (!dataPath) return;
+    migrateStore(dataPath);
     const previous = sites.get(dataPath) || {};
     sites.set(dataPath, {
         featureOn: featureOnOption,
@@ -523,7 +748,7 @@ export function configureWebhooks({ dataPath, featureOn: featureOnOption = () =>
     syncWebhooks(dataPath);
     if (scheduler && !jobs.has(dataPath)) {
         jobs.add(dataPath);
-        scheduler.register({ id: 'webhooks.retry', everyMs: 60_000 }, () => runWebhookMaintenance(dataPath), {
+        scheduler.register({ id: 'webhooks.retry', everyMs: 60_000 }, (ctx) => runWebhookMaintenance(dataPath, ctx), {
             when: () => webhookMaintenanceDue(dataPath),
         });
     }
@@ -538,11 +763,66 @@ export function setWebhookTransport(dataPath, { resolve, request, allowInsecureF
     if (allowInsecureForTests != null) site.allowInsecureForTests = allowInsecureForTests === true;
 }
 
-/** Subscribe while the feature is on. A new subscriber starts after the events already stored. */
+function readSwitch(dataPath) {
+    const state = readJson(switchPath(dataPath), {});
+    return state && typeof state === 'object' && !Array.isArray(state) ? state : {};
+}
+
+function switchOpen(state) {
+    const offAt = Date.parse(state?.offAt || '');
+    if (!Number.isFinite(offAt)) return false;
+    return !Number.isFinite(Date.parse(state?.onAt || ''));
+}
+
+/** True when the event falls in the off window, including the millisecond the feature is turned on. */
+function eventDuringOff(dataPath, evt) {
+    const at = Date.parse(evt?.at || '');
+    if (!Number.isFinite(at)) return false;
+    const state = readSwitch(dataPath);
+    const offAt = Date.parse(state?.offAt || '');
+    if (!Number.isFinite(offAt) || at < offAt) return false;
+    const onAt = Date.parse(state?.onAt || '');
+    if (!Number.isFinite(onAt)) return true;
+    return at <= onAt;
+}
+
+/**
+ * Remember an off window in webhook-switch.json. The dispatcher owns the cursor file, so the
+ * window lives beside it. Turning the feature back on moves the cursor to the newest event.
+ */
+function parkCursor(dataPath, bus, mode) {
+    try {
+        const file = switchPath(dataPath);
+        const now = new Date(nowOf(dataPath)).toISOString();
+        if (mode === 'off') {
+            writeJsonAtomic(file, { offAt: now });
+            return;
+        }
+        const state = readSwitch(dataPath);
+        if (!switchOpen(state)) return;
+        const cursors = bus.readCursors();
+        const row = cursors?.subscribers?.webhooks;
+        if (row) {
+            const last = bus.readEvents().at(-1);
+            if (last) row.cursor = last.id;
+            row.failing = null;
+            writeJsonAtomic(eventCursorsPath(dataPath), cursors);
+        }
+        const offMs = Date.parse(state.offAt);
+        const onAt = offMs > Date.parse(now) ? state.offAt : now;
+        writeJsonAtomic(file, { offAt: state.offAt, onAt });
+    }
+    catch (error) {
+        buses.get(dataPath)?.log?.warn?.(`[cms] The webhook window could not be saved (${error?.code || 'error'}).`);
+    }
+}
+
+/** Subscribe while the feature is on. Turning it back on skips the events from while it was off. */
 export function syncWebhooks(dataPath, config) {
     const entry = buses.get(dataPath);
     if (!entry || !sites.has(dataPath)) return;
     if (featureOn(dataPath, config)) {
+        parkCursor(dataPath, entry.bus, 'resume');
         if (entry.stop) return;
         entry.stop = entry.bus.subscribe('webhooks', {
             durable: true,
@@ -562,6 +842,7 @@ export function syncWebhooks(dataPath, config) {
     if (!entry.stop) return;
     entry.stop();
     entry.stop = null;
+    parkCursor(dataPath, entry.bus, 'off');
 }
 
 onEventBus((bus, ctx) => {
@@ -616,4 +897,97 @@ export function mountWebhookAdmin(router, { allow, dataPath }) {
         if (!owner(req, res)) return;
         send(res, await sendWebhookTest(dataPath, req.params.id));
     });
+}
+
+function containsEmail(value, email) {
+    if (typeof value === 'string') return value.trim().toLowerCase() === email;
+    if (Array.isArray(value)) return value.some((item) => containsEmail(item, email));
+    if (value && typeof value === 'object') return Object.values(value).some((item) => containsEmail(item, email));
+    return false;
+}
+
+function blankEmail(value, email) {
+    if (typeof value === 'string') return value.trim().toLowerCase() === email ? ['', true] : [value, false];
+    if (Array.isArray(value)) {
+        let changed = false;
+        const next = value.map((item) => {
+            const [out, hit] = blankEmail(item, email);
+            changed = changed || hit;
+            return out;
+        });
+        return [next, changed];
+    }
+    if (value && typeof value === 'object') {
+        let changed = false;
+        const next = {};
+        for (const [key, item] of Object.entries(value)) {
+            const [out, hit] = blankEmail(item, email);
+            changed = changed || hit;
+            next[key] = out;
+        }
+        return [next, changed];
+    }
+    return [value, false];
+}
+
+/** Delivery snapshots for the personal-data registry. Later attempt rows hold a hash, not the event. */
+export function webhookPersonalStores(dataPath) {
+    return [{
+        id: 'webhook-deliveries',
+        owner: 'integrations',
+        path: 'cms/private/secrets/webhook-deliveries.jsonl',
+        fields: ['e-mail addresses in the first snapshot of a delivery'],
+        retention: { days: WEBHOOK_LOG_DAYS, action: 'delete', max: WEBHOOK_LOG_MAX },
+        export(email) {
+            const target = String(email || '').trim().toLowerCase();
+            if (!target.includes('@')) return [];
+            const out = [];
+            for (const row of readLog(dataPath)) {
+                if (!row.event || !containsEmail(row.event, target)) continue;
+                out.push({ id: row.id, at: row.at || '', type: row.eventType || row.event.type || '', event: row.event });
+            }
+            return out;
+        },
+        erase(email) {
+            const target = String(email || '').trim().toLowerCase();
+            if (!target.includes('@')) return { action: 'redact', changed: 0 };
+            const file = logFile(dataPath);
+            const seen = file.read();
+            const text = completeLines(seen);
+            if (!text) return { action: 'redact', changed: 0 };
+            let changed = 0;
+            const kept = [];
+            for (const line of text.split('\n')) {
+                if (!line.trim()) continue;
+                let row;
+                try { row = JSON.parse(line); }
+                catch { kept.push(line); continue; }
+                if (!row?.event) { kept.push(line); continue; }
+                const [event, hit] = blankEmail(row.event, target);
+                if (!hit) { kept.push(line); continue; }
+                changed += 1;
+                kept.push(JSON.stringify({ ...row, event }));
+            }
+            if (changed) {
+                file.rewrite(text, kept.length ? `${kept.join('\n')}\n` : '');
+                rebuildMemory(dataPath);
+            }
+            return { action: 'redact', changed };
+        },
+        retentionCandidates(now) {
+            const at = Number(now) || Date.now();
+            const rows = readLog(dataPath);
+            const { newest } = chainNewest(rows);
+            return rows.filter((row) => {
+                const last = newest.get(row.id);
+                return Number.isFinite(last) && at - last > WEBHOOK_LOG_DAYS * DAY_MS;
+            }).map((row) => ({ ref: row.id || '', email: '' }));
+        },
+        applyRetention(now) {
+            const at = Number(now) || Date.now();
+            const before = readLog(dataPath).length;
+            compactLog(dataPath, at);
+            return { action: 'delete', removed: Math.max(0, before - readLog(dataPath).length) };
+        },
+    }];
 }

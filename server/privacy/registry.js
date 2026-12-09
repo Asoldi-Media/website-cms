@@ -39,6 +39,7 @@ import { addressMatcher } from './match.js';
 import { readPrivacySettings } from './settings.js';
 import { changeRequestOutboxStore } from '../change-requests.js';
 import { capiPersonalStores } from '../integrations/meta-capi.js';
+import { webhookPersonalStores } from '../integrations/webhooks.js';
 import { waitlistPersonalStore } from '../waitlist.js';
 
 /** At most this many address tombstones go into one retention audit row. */
@@ -403,6 +404,8 @@ export function createPrivacyRegistry({ dataPath, clock = () => Date.now(), log 
     register(changeRequestOutboxStore(dataPath));
     register(waitlistPersonalStore(dataPath));
     for (const store of capiPersonalStores(dataPath))
+        register(store);
+    for (const store of webhookPersonalStores(dataPath))
         register(store);
     return { register, list, exportFor, erase, applyRetention, retentionReport, retentionHeartbeat, retentionMode: currentMode, auditRows, noteExport, accessLog, has: (id) => stores.has(id) };
 }

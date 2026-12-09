@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Webhooks (`integrations.webhooks`): an owner can register an https address and the events it should receive. Each delivery is signed. A delivery can arrive more than once; the receiver should ignore a repeat of the same `X-Cms-Delivery` or body `id`. One that is still waiting 24 hours after its last attempt is marked failed and is not sent. The delivery log keeps 30 days and at most 20,000 rows. See [docs/webhooks.md](docs/webhooks.md).
+
 ## 2.4.0 (2026-12-06)
 
 - Release 2.4.0. The feature keys are already in the registry since 2.3.0; this release gives them their code. On a site that already has data, `changeRequests`, `site.consent`, `site.legalPages`, `email.automations.backInStock` and `seo.productFeed` are pinned off. A new site gets the registry default unless the Maker seed's `setup.featureSpec.defaults` says otherwise. `forms.wizard` and `integrations.metaCapi` default off. `reviews`, `reviews.onsite`, `reviews.google`, `site.media` and `integrations.scripts` default on and do nothing without their own data. `email.campaigns` stays true (2.3.1 reads it). The key tables are in [docs/release-trains.md](docs/release-trains.md). `node scripts/release-train.mjs check 2.4.0` lists the keys and fails when one is missing from the registry.

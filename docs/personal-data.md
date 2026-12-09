@@ -10,8 +10,9 @@ for the site's privacy page.
 `server/privacy/registry.js` is the one implementation of a person's export and erase. Every store
 that holds personal data registers `{ id, owner, path, fields, retention: { days, action },
 export(email), erase(email), retentionCandidates?(now), applyRetention?(now) }`; `server/privacy/stores.js` registers the
-built-in ones, the email engine's store comes with the engine, and the Conversions API pending file
-and send log register from `server/integrations/meta-capi.js`. A test
+built-in ones, the email engine's store comes with the engine, the Conversions API pending file
+and send log register from `server/integrations/meta-capi.js`, and webhook delivery snapshots
+register from `server/integrations/webhooks.js`. A test
 (`test/privacy-erase.test.js`) runs every flow that stores an address, erases it, and then scans
 every JSON and JSON-lines file of the data folder: a new store file that holds an address and is not
 registered fails it.
@@ -58,6 +59,7 @@ registered fails it.
 | `analytics-events` (`cms/analytics-events/*.jsonl`) | daily visitor and session keys (made on the server, new every day), device class, page path with its query string, link target, referrer, host | 26 months after the day of the visit, whole day files (the daily `privacy.retention` job) | the address is replaced in the rows that hold it, as written or percent-encoded in a page address (`an%40example.no`, also encoded twice), judged as a whole address after decoding |
 | `capi-pending` (`cms/private/capi-pending.json`) | client address, browser and Meta browser and click ids, held only until a purchase is reported and only when the cookie banner granted marketing | 7 days, and at most 500 rows (the module deletes them on every write and when the daily job counts them, in either retention mode) | delete the rows |
 | `capi-log` (`cms/private/capi-log.json`) | event id and the checkout ref of a reported purchase. No access key, no e-mail address and no hash of one, no raw address | 30 days, the last 200 rows (the daily `privacy.retention` job) | delete the rows |
+| `webhook-deliveries` (`cms/private/secrets/webhook-deliveries.jsonl`) | e-mail addresses in the first snapshot of a delivery. Later attempts store a hash of the body, not the snapshot | 30 days and at most 20,000 rows | the address is blanked in the snapshot |
 | `blog-queue-tombstones` (`cms/blog-queue-tombstones.json`) | none (a queue item id, its content hash, when it was pulled, a fingerprint of the post, and a refused hash when a later delivery was blocked) | 365 days after the pull | nothing to erase; an export is empty |
 
 Not personal data: the feature block log keeps routes and keys, and settings hold the business's

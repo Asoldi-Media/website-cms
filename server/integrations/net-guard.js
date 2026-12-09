@@ -1,7 +1,10 @@
 /**
- * SSRF-safe outbound HTTP. The host is resolved once, private and local addresses are refused,
- * and the connection is pinned to the vetted address. The original Host header and TLS SNI stay.
- * Redirects are not followed. The response body is read up to 64 KB. http is refused unless
+ * SSRF-safe outbound HTTP. The host is resolved to every address, and any private or local one
+ * refuses the call. The connection is pinned to the first vetted address that accepts it.
+ * The original Host header stays. TLS SNI stays for a name and is omitted for an IP literal.
+ * Redirects are not followed. The response body is read up to 64 KB. One deadline covers the
+ * whole call, including the body, and is not reset when a byte arrives. A timeout after the
+ * first response byte is still a response. http, and loopback, are refused unless
  * `allowInsecureForTests` is set.
  */
 import http from 'node:http';
@@ -57,6 +60,11 @@ function classifyV4(ip) {
     if (inCidr(n, ipv4ToInt('169.254.0.0'), 16)) return 'link-local';
     if (inCidr(n, ipv4ToInt('172.16.0.0'), 12)) return 'private';
     if (inCidr(n, ipv4ToInt('192.168.0.0'), 16)) return 'private';
+    if (inCidr(n, ipv4ToInt('192.0.0.0'), 24)) return 'reserved';
+    if (inCidr(n, ipv4ToInt('192.0.2.0'), 24)) return 'reserved';
+    if (inCidr(n, ipv4ToInt('198.18.0.0'), 15)) return 'reserved';
+    if (inCidr(n, ipv4ToInt('198.51.100.0'), 24)) return 'reserved';
+    if (inCidr(n, ipv4ToInt('203.0.113.0'), 24)) return 'reserved';
     if (inCidr(n, ipv4ToInt('224.0.0.0'), 4)) return 'multicast';
     if (inCidr(n, ipv4ToInt('240.0.0.0'), 4)) return 'invalid';
     return 'public';
@@ -112,6 +120,16 @@ function classifyV6(ip) {
     if ((a & 0xfe00) === 0xfc00) return 'private';
     if ((a & 0xffc0) === 0xfec0) return 'private';
     if ((a & 0xff00) === 0xff00) return 'multicast';
+    // Teredo (2001::/32) and the documentation prefix (2001:db8::/32).
+    if (a === 0x2001 && b === 0) return 'reserved';
+    if (a === 0x2001 && b === 0xdb8) return 'reserved';
+    // Local-use NAT64 (64:ff9b:1::/48). The well-known /96 is handled above.
+    if (a === 0x64 && b === 0xff9b && c === 0x0001) return 'reserved';
+    // Discard-only (100::/64).
+    if (a === 0x0100 && b === 0 && c === 0 && d === 0) return 'reserved';
+    // SIIT IPv4-translated (0:0:0:0:ffff:0::/96), written ::ffff:0:x:y. IPv4-mapped is the
+    // sixth group and is handled above.
+    if (a === 0 && b === 0 && c === 0 && d === 0 && e === 0xffff && f === 0) return 'reserved';
     return 'public';
 }
 
@@ -124,13 +142,20 @@ function addressesFrom(value) {
 
 async function defaultResolve(hostname) {
     try {
-        const result = await lookup(hostname, { verbatim: true });
-        return result.address;
+        const records = await lookup(hostname, { all: true, verbatim: true });
+        const addresses = (Array.isArray(records) ? records : [records]).map((row) => row?.address).filter(Boolean);
+        if (!addresses.length) {
+            const error = new Error('dns');
+            error.code = 'dns';
+            throw error;
+        }
+        return addresses;
     }
-    catch {
-        const error = new Error('dns');
-        error.code = 'dns';
-        throw error;
+    catch (error) {
+        if (error?.code === 'dns') throw error;
+        const dns = new Error('dns');
+        dns.code = 'dns';
+        throw dns;
     }
 }
 
@@ -174,9 +199,11 @@ export async function checkOutboundUrl(raw, { resolve = defaultResolve, allowIns
     }
     for (const address of addresses) {
         const kind = classifyAddress(address);
-        if (kind !== 'public') return { ok: false, code: 'blocked_address', kind, address };
+        // Loopback is reachable only from a test, and only together with http.
+        const testLoopback = allowInsecureForTests === true && kind === 'loopback';
+        if (kind !== 'public' && !testLoopback) return { ok: false, code: 'blocked_address', kind, address };
     }
-    return { ok: true, address: addresses[0], url };
+    return { ok: true, address: addresses[0], addresses, url };
 }
 
 function cappedText(body) {
@@ -185,31 +212,41 @@ function cappedText(body) {
     return buf.subarray(0, OUTBOUND_BODY_CAP).toString('utf8');
 }
 
-function defaultRequest({ protocol, ip, port, method, path, headers, servername, body, timeoutMs }) {
+const CONNECT_CODES = new Set(['ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'EADDRNOTAVAIL', 'ECONNRESET', 'EPIPE']);
+
+function defaultRequest({ protocol, ip, port, method, path, headers, servername, body, timeoutMs, armTimer, clearTimer }) {
     const lib = protocol === 'http:' ? http : https;
     const limit = Number(timeoutMs) > 0 ? Number(timeoutMs) : OUTBOUND_TIMEOUT_MS;
+    const arm = typeof armTimer === 'function' ? armTimer : setTimeout;
+    const clear = typeof clearTimer === 'function' ? clearTimer : clearTimeout;
     return new Promise((resolve, reject) => {
         let settled = false;
         let statusCode = 0;
         const chunks = [];
         let size = 0;
+        let timer = null;
         const finish = (error) => {
             if (settled) return;
             settled = true;
+            if (timer != null) clear(timer);
+            timer = null;
             if (error && size === 0) {
                 reject(error);
                 return;
             }
             resolve({ status: statusCode, body: Buffer.concat(chunks).toString('utf8') });
         };
-        const req = lib.request({
+        const options = {
             host: ip,
             port,
             method: method || 'POST',
             path: path || '/',
-            headers,
-            servername,
-        }, (res) => {
+            headers: { ...headers, connection: 'close' },
+            agent: false,
+        };
+        // An IP literal as SNI makes Node warn and is not a name.
+        if (servername && !isIP(servername)) options.servername = servername;
+        const req = lib.request(options, (res) => {
             statusCode = res.statusCode || 0;
             res.on('data', (chunk) => {
                 if (size >= OUTBOUND_BODY_CAP) return;
@@ -221,11 +258,14 @@ function defaultRequest({ protocol, ip, port, method, path, headers, servername,
             res.on('end', () => finish());
             res.on('error', () => finish());
         });
-        req.setTimeout(limit, () => {
+        // One deadline for the socket and the body. It is not reset when a byte arrives, so a
+        // slow drip cannot hold the call open. After the first byte the partial body is a response.
+        timer = arm(() => {
             const error = new Error('timeout');
             error.code = 'timeout';
             req.destroy(error);
-        });
+        }, limit);
+        timer?.unref?.();
         req.on('error', (error) => finish(error?.code ? error : Object.assign(error instanceof Error ? error : new Error('network'), { code: 'network' })));
         if (body) req.write(body);
         req.end();
@@ -235,8 +275,9 @@ function defaultRequest({ protocol, ip, port, method, path, headers, servername,
 /**
  * One outbound call to a vetted address. `resolve` and `request` are injectable.
  * A 3xx is returned as-is and is not followed. Throws with `code` when the URL is refused.
+ * Every resolved address is vetted; a connect error tries the next vetted address.
  */
-export async function guardedRequest({ url, method = 'POST', headers = {}, body = '', resolve = defaultResolve, request = defaultRequest, timeoutMs = OUTBOUND_TIMEOUT_MS, allowInsecureForTests = false } = {}) {
+export async function guardedRequest({ url, method = 'POST', headers = {}, body = '', resolve = defaultResolve, request = defaultRequest, timeoutMs = OUTBOUND_TIMEOUT_MS, allowInsecureForTests = false, armTimer, clearTimer } = {}) {
     const checked = await checkOutboundUrl(url, { resolve, allowInsecureForTests });
     if (!checked.ok) {
         const error = new Error(checked.code || 'blocked');
@@ -244,22 +285,36 @@ export async function guardedRequest({ url, method = 'POST', headers = {}, body 
         error.kind = checked.kind;
         throw error;
     }
+    const targets = checked.addresses?.length ? checked.addresses : [checked.address];
     const port = checked.url.port ? Number(checked.url.port) : (checked.url.protocol === 'https:' ? 443 : 80);
-    const result = await request({
-        protocol: checked.url.protocol,
-        ip: checked.address,
-        port,
-        method,
-        path: `${checked.url.pathname}${checked.url.search}`,
-        headers: { ...headers, host: checked.url.host },
-        servername: hostOf(checked.url),
-        body,
-        timeoutMs,
-    });
-    const status = Number(result?.status ?? result?.statusCode ?? 0);
-    return {
-        status,
-        body: cappedText(result?.body),
-        redirected: status >= 300 && status < 400,
-    };
+    const host = hostOf(checked.url);
+    let lastError = null;
+    for (let i = 0; i < targets.length; i += 1) {
+        try {
+            const result = await request({
+                protocol: checked.url.protocol,
+                ip: targets[i],
+                port,
+                method,
+                path: `${checked.url.pathname}${checked.url.search}`,
+                headers: { ...headers, host: checked.url.host, connection: 'close' },
+                servername: isIP(host) ? undefined : host,
+                body,
+                timeoutMs,
+                armTimer,
+                clearTimer,
+            });
+            const status = Number(result?.status ?? result?.statusCode ?? 0);
+            return {
+                status,
+                body: cappedText(result?.body),
+                redirected: status >= 300 && status < 400,
+            };
+        }
+        catch (error) {
+            lastError = error;
+            if (!CONNECT_CODES.has(error?.code) || i === targets.length - 1) throw error;
+        }
+    }
+    throw lastError || Object.assign(new Error('network'), { code: 'network' });
 }
