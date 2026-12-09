@@ -4,8 +4,9 @@
  * A test is a draft, then running, then finished. Only a draft can be edited.
  * Starting needs a non-empty name, a goal and two to four variants. Finishing
  * with one of those variant ids emits `experiment.finished` once through the
- * injected event bus. The bus runs after the save; if it throws, the finish
- * still succeeds, because the result is already on disk.
+ * injected event bus. The bus runs after the save; if it throws, or returns a
+ * promise that rejects, the finish still succeeds, because the result is
+ * already on disk.
  * Views and goals are counts per variant while it is running. Rate is goals
  * divided by views and is never above 1: a goal is refused when that variant
  * has no view left to match ({ ok: false, reason: 'no-exposure' }). The caller
@@ -69,8 +70,10 @@ function weightRejected(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.variants)) return false;
     return raw.variants.some((row) => {
         if (!row || typeof row !== 'object' || Array.isArray(row) || !Object.hasOwn(row, 'weight')) return false;
-        const n = Math.round(Number(row.weight));
-        return Number.isFinite(n) && n > WEIGHT_MAX;
+        const n = Number(row.weight);
+        // Non-finite weights are refused. Blank, zero and negatives stay for positiveInt.
+        if (!Number.isFinite(n)) return true;
+        return Math.round(n) > WEIGHT_MAX;
     });
 }
 
@@ -312,7 +315,11 @@ export function createExperimentStore({ dataPath, clock = () => Date.now(), even
                 if (out.save) write(state);
                 if (out.emit && typeof events?.emit === 'function') {
                     try {
-                        events.emit('experiment.finished', out.emit);
+                        const emitted = events.emit('experiment.finished', out.emit);
+                        // Do not await. The finish is already saved, so a later rejection is ignored.
+                        if (emitted && typeof emitted.then === 'function' && typeof emitted.catch === 'function') {
+                            emitted.catch(() => {});
+                        }
                     } catch {
                         // The finish is already saved. A bus error must not fail the caller.
                     }

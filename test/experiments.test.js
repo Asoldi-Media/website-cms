@@ -440,6 +440,72 @@ test('a throwing event bus still finishes the experiment', async () => {
   }
 });
 
+test('a weight that is not a finite number is refused on create and on update', async () => {
+  const { store, cleanup } = setup();
+  try {
+    const made = await store.create(twoWays({ id: 'keep' }));
+    assert.equal(made.ok, true);
+    const before = store.get('keep');
+    const badWeights = ['abc', NaN, Infinity, '1e400', {}];
+    for (const weight of badWeights) {
+      const created = await store.create({
+        id: 'refused',
+        name: 'Refused',
+        variants: [{ id: 'only', label: 'Only', weight }],
+        goal: { type: 'click', key: 'only' },
+      });
+      assert.equal(created.ok, false);
+      assert.equal(created.code, 'invalid');
+      assert.equal(store.get('refused'), null);
+      const updated = await store.update('keep', {
+        variants: [{ id: 'only', label: 'Only', weight }],
+      });
+      assert.equal(updated.ok, false);
+      assert.equal(updated.code, 'invalid');
+      assert.deepEqual(store.get('keep'), before);
+    }
+    const accepted = [['blank', null], ['empty', ''], ['zero', 0]];
+    for (const [id, weight] of accepted) {
+      const created = await store.create({
+        id,
+        name: 'Unset',
+        variants: [{ id: 'only', label: 'Only', weight }],
+        goal: { type: 'click', key: 'only' },
+      });
+      assert.equal(created.ok, true);
+      assert.equal(created.experiment.variants[0].weight, 1);
+      assert.equal(store.get(id).variants[0].weight, 1);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('a finish listener that rejects does not raise an unhandled rejection', async () => {
+  const { store, cleanup } = setup({
+    emit() {
+      return Promise.reject(new Error('x'));
+    },
+  });
+  let fired = false;
+  const probe = () => { fired = true; };
+  process.once('unhandledRejection', probe);
+  try {
+    await store.create(twoWays({ id: 'headline' }));
+    await store.start('headline');
+    const done = await store.finish('headline', 'bold');
+    assert.equal(done.ok, true);
+    assert.equal(done.experiment.winnerId, 'bold');
+    assert.equal(store.get('headline').status, 'finished');
+    assert.equal(store.get('headline').winnerId, 'bold');
+    await new Promise((resolve) => { setImmediate(resolve); });
+    assert.equal(fired, false);
+  } finally {
+    process.removeListener('unhandledRejection', probe);
+    cleanup();
+  }
+});
+
 test('start needs a name and a goal, a weight above one million is refused, and the list stops at 200', async () => {
   const { store, file, cleanup } = setup();
   try {
