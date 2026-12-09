@@ -45,12 +45,15 @@ export function publishDuePost(post, now = new Date(), { hold = null } = {}) {
 /**
  * Post fields the public site is allowed to read. No revisions, approval note, stored copy
  * or translation map. `locale` lays one usable translation over the post and adds `language`.
+ * A null options argument is the post itself. The site's own language is never overlaid.
  */
-export function publicPost(post, { locale } = {}) {
+export function publicPost(post, opts) {
     if (!post)
         return null;
+    const locale = opts?.locale;
+    const defaultLocale = opts?.defaultLocale;
     const asked = locale != null && String(locale).trim() !== '';
-    const source = asked ? localizedPost(post, locale) : post;
+    const source = asked ? localizedPost(post, locale, defaultLocale) : post;
     const view = {
         id: source.id,
         title: source.title,

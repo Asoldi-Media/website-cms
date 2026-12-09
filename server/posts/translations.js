@@ -1,7 +1,7 @@
 /** Per-language title, excerpt, slug and blocks for one blog post. */
 import { isPostPublic, slugify } from '../blog.js';
-import { normalizeBlockV2 } from './model.js';
-import { buildPath, defaultRoutes, normalizeRouteLanguage } from '../routes-map.js';
+import { normalizeBlockV2, readingMinutes } from './model.js';
+import { buildPath, DEFAULT_ROUTES, defaultRoutes, normalizeRouteLanguage } from '../routes-map.js';
 
 /** Language codes a post translation may use. Same five as the route table. */
 export const POST_LANGUAGES = Object.freeze(['nb', 'en', 'sv', 'da', 'de']);
@@ -39,13 +39,21 @@ function isPlainObject(value) {
     return proto === Object.prototype || proto === null;
 }
 
+/** slugify turns text with no word characters into one fallback word. An explicit "post" is kept. */
+function collapsedFallback(source, slug) {
+    return slug === slugify('') && !/\w/.test(source);
+}
+
 function entrySlug(rawSlug, title) {
     const provided = String(rawSlug ?? '').trim();
-    if (provided)
-        return slugify(provided).slice(0, SLUG_MAX);
+    if (provided) {
+        const slug = slugify(provided).slice(0, SLUG_MAX);
+        return collapsedFallback(provided, slug) ? '' : slug;
+    }
     if (!title)
         return '';
-    return slugify(title).slice(0, SLUG_MAX);
+    const slug = slugify(title).slice(0, SLUG_MAX);
+    return collapsedFallback(title, slug) ? '' : slug;
 }
 
 function normalizeEntry(raw, sanitizer) {
@@ -69,19 +77,22 @@ function normalizeEntry(raw, sanitizer) {
 
 /**
  * Known language entries only. Unknown keys, prototype names and empty entries are dropped.
- * Anything that is not a plain object becomes `{}`.
+ * Anything that is not a plain object becomes `{}`. The site's own language is dropped when it is known.
  * @param {unknown} raw
- * @param {{sanitizer?: (html: string) => string}} [options]
+ * @param {{sanitizer?: (html: string) => string, defaultLocale?: unknown}} [options]
  * @returns {Record<string, {title: string, excerpt: string, slug: string, blocks: object[]}>}
  */
-export function normalizeTranslations(raw, { sanitizer } = {}) {
+export function normalizeTranslations(raw, { sanitizer, defaultLocale } = {}) {
     if (!isPlainObject(raw))
         return {};
+    const own = normalizeRouteLanguage(defaultLocale);
     const out = {};
     let count = 0;
     for (const code of POST_LANGUAGES) {
         if (count >= ENTRY_MAX)
             break;
+        if (own && code === own)
+            continue;
         if (!Object.hasOwn(raw, code))
             continue;
         const entry = normalizeEntry(raw[code], sanitizer);
@@ -105,14 +116,18 @@ function usable(entry) {
 
 /**
  * The translation for `locale`, when it is a known language and has a title and a block.
- * `en-GB` is `en` and `no` is `nb`. Missing maps return null.
+ * `en-GB` is `en` and `no` is `nb`. The site's own language returns null: the post's text wins.
+ * Missing maps return null.
  * @param {object|null|undefined} post
  * @param {unknown} locale
+ * @param {unknown} [defaultLocale]
  * @returns {object|null}
  */
-export function pickTranslation(post, locale) {
+export function pickTranslation(post, locale, defaultLocale) {
     const code = normalizeRouteLanguage(locale);
     if (!code || !post || typeof post !== 'object')
+        return null;
+    if (code === normalizeRouteLanguage(defaultLocale))
         return null;
     const map = post.translations;
     if (!isPlainObject(map) || !Object.hasOwn(map, code))
@@ -125,15 +140,17 @@ export function pickTranslation(post, locale) {
 
 /**
  * A copy of `post` with the translation laid over title, excerpt, blocks and slug.
- * Excerpt falls back to the post excerpt. The same object is returned when nothing usable exists.
+ * Excerpt falls back to the post excerpt. Reading time is recomputed from the translation blocks.
+ * The same object is returned when nothing usable exists, including the site's own language.
  * @param {object|null|undefined} post
  * @param {unknown} locale
+ * @param {unknown} [defaultLocale]
  * @returns {object|null|undefined}
  */
-export function localizedPost(post, locale) {
+export function localizedPost(post, locale, defaultLocale) {
     if (!post || typeof post !== 'object')
         return post;
-    const entry = pickTranslation(post, locale);
+    const entry = pickTranslation(post, locale, defaultLocale);
     if (!entry)
         return post;
     const excerpt = String(entry.excerpt ?? '').trim() ? entry.excerpt : post.excerpt;
@@ -145,6 +162,7 @@ export function localizedPost(post, locale) {
         blocks: entry.blocks.slice(),
         slug,
         language: normalizeRouteLanguage(locale),
+        readingMinutes: readingMinutes(entry.blocks),
     };
 }
 
@@ -162,35 +180,58 @@ function translationSlug(post, code) {
     return String(entry.slug ?? '').trim().toLowerCase();
 }
 
+/** Blog-post path for a language column. Inactive languages still have their own pattern. */
+function blogPostPattern(language) {
+    const code = normalizeRouteLanguage(language);
+    const pattern = code ? DEFAULT_ROUTES[code]?.blogPost : '';
+    return typeof pattern === 'string' ? pattern : '';
+}
+
+function blogPostPatterns() {
+    const patterns = [];
+    for (const code of POST_LANGUAGES) {
+        const pattern = DEFAULT_ROUTES[code]?.blogPost;
+        if (typeof pattern === 'string' && !patterns.includes(pattern))
+            patterns.push(pattern);
+    }
+    return patterns;
+}
+
 /**
- * slug -> post id, per language. The default language owns the post's own slug.
- * The first post to claim a slug keeps it. Lookup tables have no prototype.
+ * slug -> post id, per blog-post path (`/blogg/:slug` is shared by nb and sv, `/blog/:slug` by en, da and de).
+ * The default language owns the post's own slug. Without a default language the own slug is claimed on every
+ * path, so a collision is not missed. The first post to claim a slug keeps it. Lookup tables have no prototype.
  * @param {unknown} posts
  * @param {{defaultLocale?: unknown}} [options]
  * @returns {Record<string, Record<string, string>>}
  */
 export function localeSlugOwners(posts, { defaultLocale } = {}) {
     const owners = Object.create(null);
-    for (const code of POST_LANGUAGES)
-        owners[code] = Object.create(null);
+    for (const pattern of blogPostPatterns())
+        owners[pattern] = Object.create(null);
     const locale = normalizeRouteLanguage(defaultLocale);
     const list = Array.isArray(posts) ? posts : [];
     for (const post of list) {
         if (!post || typeof post !== 'object')
             continue;
         const id = String(post.id ?? '');
-        if (locale) {
-            const slug = ownSlug(post);
-            if (slug && !Object.hasOwn(owners[locale], slug))
-                owners[locale][slug] = id;
+        const own = ownSlug(post);
+        if (own) {
+            const patterns = locale ? [blogPostPattern(locale)] : blogPostPatterns();
+            for (const pattern of patterns) {
+                if (!pattern || !owners[pattern] || Object.hasOwn(owners[pattern], own))
+                    continue;
+                owners[pattern][own] = id;
+            }
         }
         for (const code of POST_LANGUAGES) {
             if (code === locale)
                 continue;
             const slug = translationSlug(post, code);
-            if (!slug || Object.hasOwn(owners[code], slug))
+            const pattern = blogPostPattern(code);
+            if (!slug || !pattern || !owners[pattern] || Object.hasOwn(owners[pattern], slug))
                 continue;
-            owners[code][slug] = id;
+            owners[pattern][slug] = id;
         }
     }
     return owners;
@@ -201,24 +242,27 @@ function claimsFor(post, defaultLocale) {
     if (!post || typeof post !== 'object')
         return claims;
     const locale = normalizeRouteLanguage(defaultLocale);
-    if (locale) {
-        const slug = ownSlug(post);
-        if (slug)
-            claims.push({ language: locale, slug });
+    const slug = ownSlug(post);
+    if (slug) {
+        if (!locale)
+            claims.push({ language: '', slug, pattern: '', unplaced: true });
+        else
+            claims.push({ language: locale, slug, pattern: blogPostPattern(locale) });
     }
     for (const code of POST_LANGUAGES) {
         if (code === locale)
             continue;
-        const slug = translationSlug(post, code);
-        if (slug)
-            claims.push({ language: code, slug });
+        const translated = translationSlug(post, code);
+        if (translated)
+            claims.push({ language: code, slug: translated, pattern: blogPostPattern(code) });
     }
     return claims;
 }
 
 /**
  * Whether `post` can keep its slugs beside `others`. Reports the first reserved word
- * or the first other post that already owns that slug in that language. Writes nothing.
+ * or the first other post that already owns that slug on the same blog-post path. Writes nothing.
+ * An own slug with no default language is a conflict: the path it would take is not known.
  * @param {object|null|undefined} post
  * @param {unknown} others
  * @param {{defaultLocale?: unknown}} [options]
@@ -230,10 +274,13 @@ export function checkLocaleSlugs(post, others, { defaultLocale } = {}) {
         if (RESERVED_POST_SLUGS.includes(claim.slug))
             return { ok: false, language: claim.language, slug: claim.slug, conflictId: null };
     }
+    const unplaced = claims.find((claim) => claim.unplaced);
+    if (unplaced)
+        return { ok: false, language: unplaced.language, slug: unplaced.slug, conflictId: null };
     const owners = localeSlugOwners(others, { defaultLocale });
     const self = String(post?.id ?? '');
     for (const claim of claims) {
-        const table = owners[claim.language];
+        const table = owners[claim.pattern];
         if (!table || !Object.hasOwn(table, claim.slug))
             continue;
         const conflictId = table[claim.slug];
@@ -248,7 +295,9 @@ function defaultPathFor(language, slug) {
 }
 
 function httpOrigin(value) {
-    const text = String(value ?? '').trim();
+    let text = String(value ?? '').trim();
+    if (text.endsWith('/'))
+        text = text.slice(0, -1);
     if (!text || /[\s\\]/.test(text))
         return '';
     let url;
@@ -264,7 +313,7 @@ function httpOrigin(value) {
         return '';
     if (url.pathname !== '/' || url.search || url.hash)
         return '';
-    if (text !== url.origin)
+    if (text.toLowerCase() !== url.origin)
         return '';
     return url.origin;
 }
@@ -313,7 +362,7 @@ export function postAlternates(post, options = {}) {
         if (code === locale)
             slug = String(post.slug ?? '').trim();
         else {
-            const entry = pickTranslation(post, code);
+            const entry = pickTranslation(post, code, locale);
             if (!entry)
                 continue;
             slug = String(entry.slug ?? '').trim() || String(post.slug ?? '').trim();

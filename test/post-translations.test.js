@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isPostPublic, publicPost } from '../server/blog.js';
 import { normalizePostV2 } from '../server/posts/model.js';
+import { createRegulated, postFingerprint } from '../server/regulated.js';
 import { buildPath, defaultRoutes, ROUTE_LANGUAGES } from '../server/routes-map.js';
 import {
     POST_LANGUAGES,
@@ -275,7 +276,7 @@ test('localizedPost does not mutate its input', () => {
     assert.equal(localizedPost(post, 'fr'), post);
 });
 
-test('checkLocaleSlugs rejects a duplicate slug in the same language and allows the same slug in another language', () => {
+test('checkLocaleSlugs rejects a duplicate slug on the same blog path and allows it on another path', () => {
     const rye = {
         id: 'post-rye',
         slug: 'rye-loaf',
@@ -300,7 +301,17 @@ test('checkLocaleSlugs rejects a duplicate slug in the same language and allows 
         slug: 'rye-loaf',
         conflictId: 'post-rye',
     });
-    assert.deepEqual(checkLocaleSlugs(bun, [rye], { defaultLocale: 'nb' }), { ok: true });
+    assert.deepEqual(checkLocaleSlugs(bun, [rye], { defaultLocale: 'nb' }), {
+        ok: false,
+        language: 'sv',
+        slug: 'rye-loaf',
+        conflictId: 'post-rye',
+    });
+    assert.deepEqual(checkLocaleSlugs({
+        id: 'post-de',
+        slug: 'other-loaf',
+        translations: { de: { title: 'Brot', slug: 'roggen', blocks: [textBlock('x')] } },
+    }, [rye], { defaultLocale: 'nb' }), { ok: true });
     assert.deepEqual(checkLocaleSlugs({ id: 'post-other', slug: 'Rye-Loaf' }, [rye], { defaultLocale: 'nb' }), {
         ok: false,
         language: 'nb',
@@ -311,13 +322,13 @@ test('checkLocaleSlugs rejects a duplicate slug in the same language and allows 
     assert.deepEqual(checkLocaleSlugs(oat, [rye, oat], { defaultLocale: 'nb' }).conflictId, 'post-rye');
 
     const owners = localeSlugOwners([rye, oat], { defaultLocale: 'nb' });
-    assert.equal(owners.nb['rye-loaf'], 'post-rye');
-    assert.equal(Object.hasOwn(owners.nb, 'other-slug'), false);
-    assert.equal(owners.en['rye-loaf'], 'post-rye');
-    assert.equal(owners.nb['oat-loaf'], 'post-oat');
+    assert.equal(owners['/blogg/:slug']['rye-loaf'], 'post-rye');
+    assert.equal(Object.hasOwn(owners['/blogg/:slug'], 'other-slug'), false);
+    assert.equal(owners['/blog/:slug']['rye-loaf'], 'post-rye');
+    assert.equal(owners['/blogg/:slug']['oat-loaf'], 'post-oat');
     const nasty = localeSlugOwners([{ id: 'post-proto', slug: '__proto__' }], { defaultLocale: 'nb' });
-    assert.equal(Object.hasOwn(nasty.nb, '__proto__'), true);
-    assert.equal(nasty.nb['__proto__'], 'post-proto');
+    assert.equal(Object.hasOwn(nasty['/blogg/:slug'], '__proto__'), true);
+    assert.equal(nasty['/blogg/:slug']['__proto__'], 'post-proto');
     assert.equal({}.polluted, undefined);
 });
 
@@ -389,7 +400,6 @@ test('postAlternates refuses an origin with credentials, a path or a non-http sc
         'https://baker@example.invalid',
         'https://example.invalid/oven',
         'https://example.invalid/oven/',
-        'https://example.invalid/',
         'https://example.invalid?oven=1',
         'https://example.invalid#loaf',
         'ftp://example.invalid',
@@ -454,4 +464,227 @@ test('alternates are stable in order and skip a language with no usable translat
     });
     assert.equal(skipping.some((row) => row.hreflang === 'de'), false);
     assert.equal(skipping.at(-1).hreflang, 'x-default');
+});
+
+/** Hash of a post with no translations, from the fingerprint shape before translations were included. */
+const BARE_FINGERPRINT = '86ddd5f5f389ecddcef0a01659399f30350b83e73372a576cb9379b1849b0b63';
+
+const FINGERPRINT_POST = Object.freeze({
+    title: 'Rye loaf',
+    excerpt: 'A dark loaf',
+    blocks: Object.freeze([Object.freeze({ type: 'text', text: '<p>Warm from the oven.</p>' })]),
+    categories: Object.freeze(['bread']),
+    tags: Object.freeze(['rye']),
+});
+
+function regulatedGate() {
+    return createRegulated({
+        sections: () => ({ compliance: { regulated: true } }),
+        compliance: {},
+        store: {},
+    });
+}
+
+test('a post without translations keeps the previous fingerprint, and a translation edit is a new one', () => {
+    assert.equal(postFingerprint(FINGERPRINT_POST), BARE_FINGERPRINT);
+    assert.equal(postFingerprint({ ...FINGERPRINT_POST, id: 'post-rye', status: 'published' }), BARE_FINGERPRINT);
+    assert.equal(postFingerprint({ ...FINGERPRINT_POST, translations: {} }), BARE_FINGERPRINT);
+    assert.equal(postFingerprint({ ...FINGERPRINT_POST, translations: null }), BARE_FINGERPRINT);
+
+    const approved = {
+        ...FINGERPRINT_POST,
+        status: 'published',
+        approval: { state: 'approved' },
+        translations: {
+            en: { title: 'Rye bread', excerpt: 'A note', slug: 'rye-bread', blocks: [{ type: 'text', text: '<p>Warm.</p>' }] },
+        },
+    };
+    assert.notEqual(postFingerprint(approved), BARE_FINGERPRINT);
+    const edited = {
+        ...approved,
+        translations: { en: { ...approved.translations.en, title: 'Rye bread edited' } },
+    };
+    assert.notEqual(postFingerprint(edited), postFingerprint(approved));
+    const gate = regulatedGate();
+    assert.equal(gate.postGate(approved, approved).post.status, 'published');
+    const demoted = gate.postGate(edited, approved);
+    assert.equal(demoted.ok, true);
+    assert.equal(demoted.post.status, 'pending');
+});
+
+test('a disease word in a translation is refused like the same word in the post', () => {
+    const gate = regulatedGate();
+    const sentence = 'This cures cancer';
+    const main = gate.postGate({ title: sentence, status: 'pending', blocks: [] }, null);
+    const viaTitle = gate.postGate({
+        title: 'Oven notes',
+        status: 'pending',
+        blocks: [{ type: 'text', text: 'Warm bread.' }],
+        translations: { en: { title: sentence, excerpt: '', slug: 'oven-notes', blocks: [{ type: 'text', text: 'Warm bread.' }] } },
+    }, null);
+    assert.equal(main.ok, false);
+    assert.equal(main.code, 'claims-blocked');
+    assert.equal(viaTitle.ok, false);
+    assert.equal(viaTitle.code, 'claims-blocked');
+    assert.deepEqual(viaTitle.terms.sort(), main.terms.sort());
+
+    const viaExcerpt = gate.postGate({
+        title: 'Oven notes',
+        status: 'pending',
+        blocks: [],
+        translations: { en: { title: 'Oven notes', excerpt: sentence, slug: 'oven-notes', blocks: [{ type: 'text', text: 'Warm.' }] } },
+    }, null);
+    assert.equal(viaExcerpt.ok, false);
+    assert.deepEqual(viaExcerpt.terms.sort(), main.terms.sort());
+
+    const viaBlock = gate.postGate({
+        title: 'Oven notes',
+        status: 'pending',
+        blocks: [],
+        translations: { sv: { title: 'Ugn', excerpt: '', slug: 'ugn', blocks: [{ type: 'text', text: `<p>${sentence}.</p>` }] } },
+    }, null);
+    assert.equal(viaBlock.ok, false);
+    assert.deepEqual(viaBlock.terms.sort(), main.terms.sort());
+
+    const viaSlug = gate.postGate({
+        title: 'Oven notes',
+        status: 'pending',
+        blocks: [],
+        translations: { da: { title: 'Ovn', excerpt: '', slug: 'cancer', blocks: [{ type: 'text', text: 'Warm.' }] } },
+    }, null);
+    assert.equal(viaSlug.ok, false);
+    assert.ok(viaSlug.terms.includes('cancer'));
+
+    const draft = gate.postGate({
+        title: 'Oven notes',
+        status: 'draft',
+        blocks: [],
+        translations: { en: { title: sentence, excerpt: '', slug: 'oven', blocks: [{ type: 'text', text: 'x' }] } },
+    }, null);
+    assert.equal(draft.ok, true);
+    assert.equal(draft.post.status, 'draft');
+});
+
+test('a default-language translation is not served, and is dropped when the language is known', () => {
+    const post = {
+        id: 'post-rye',
+        title: 'Rye loaf',
+        slug: 'rye-loaf',
+        excerpt: 'A dark loaf',
+        status: 'published',
+        blocks: [textBlock('<p>Warm from the oven.</p>')],
+        translations: {
+            nb: { title: 'Rugbrod', slug: 'rugbrod', excerpt: 'Grovt', blocks: [textBlock('<p>Norsk</p>')] },
+            en: { title: 'Rye bread', slug: 'rye-bread', excerpt: '', blocks: [textBlock('<p>English</p>')] },
+        },
+    };
+    const own = publicPost(post, { locale: 'nb', defaultLocale: 'nb' });
+    assert.equal(own.title, 'Rye loaf');
+    assert.equal(own.slug, 'rye-loaf');
+    assert.equal('language' in own, false);
+    assert.equal(pickTranslation(post, 'no', 'nb'), null);
+    assert.equal(pickTranslation(post, 'nn', 'no'), null);
+    assert.equal(localizedPost(post, 'nb', 'nb'), post);
+    const english = publicPost(post, { locale: 'en', defaultLocale: 'no' });
+    assert.equal(english.title, 'Rye bread');
+    assert.equal(english.slug, 'rye-bread');
+    assert.equal(english.language, 'en');
+
+    const map = normalizeTranslations({
+        nb: { title: 'Rugbrod', slug: 'rugbrod', blocks: [textBlock('<p>Norsk</p>')] },
+        en: { title: 'Rye bread', slug: 'rye-bread', blocks: [textBlock('<p>English</p>')] },
+    }, { defaultLocale: 'no' });
+    assert.deepEqual(Object.keys(map), ['en']);
+    assert.equal(normalizeTranslations({
+        en: { title: 'Rye bread', blocks: [textBlock('<p>English</p>')] },
+    }, { defaultLocale: 'fr' }).en.title, 'Rye bread');
+});
+
+test('nb and sv slugs collide on /blogg, and en and da slugs collide on /blog', () => {
+    const rye = { id: 'post-rye', slug: 'rye-loaf' };
+    const swedish = {
+        id: 'post-sv',
+        slug: 'knekkebrod',
+        translations: { sv: { title: 'Knekke', slug: 'rye-loaf', blocks: [textBlock('x')] } },
+    };
+    assert.deepEqual(checkLocaleSlugs(swedish, [rye], { defaultLocale: 'nb' }), {
+        ok: false,
+        language: 'sv',
+        slug: 'rye-loaf',
+        conflictId: 'post-rye',
+    });
+    const english = { id: 'post-en', slug: 'cardamom-bun' };
+    const danish = {
+        id: 'post-da',
+        slug: 'kanel',
+        translations: { da: { title: 'Kanel', slug: 'cardamom-bun', blocks: [textBlock('x')] } },
+    };
+    assert.deepEqual(checkLocaleSlugs(danish, [english], { defaultLocale: 'en' }), {
+        ok: false,
+        language: 'da',
+        slug: 'cardamom-bun',
+        conflictId: 'post-en',
+    });
+    assert.deepEqual(checkLocaleSlugs(swedish, [english], { defaultLocale: 'en' }), { ok: true });
+    assert.deepEqual(checkLocaleSlugs({ id: 'post-new', slug: 'fresh-loaf' }, [], {}), {
+        ok: false,
+        language: '',
+        slug: 'fresh-loaf',
+        conflictId: null,
+    });
+    const wide = localeSlugOwners([{ id: 'post-a', slug: 'rye-loaf' }], {});
+    assert.equal(wide['/blogg/:slug']['rye-loaf'], 'post-a');
+    assert.equal(wide['/blog/:slug']['rye-loaf'], 'post-a');
+});
+
+test('a punctuation-only translation slug is dropped and an explicit post slug is kept', () => {
+    const dropped = normalizeTranslations({
+        en: { title: 'Rye bread', slug: '!!!', blocks: [textBlock('<p>Warm</p>')] },
+    });
+    assert.equal(dropped.en.slug, '');
+    const fromTitle = normalizeTranslations({
+        en: { title: '???', blocks: [textBlock('<p>Warm</p>')] },
+    });
+    assert.equal(fromTitle.en.slug, '');
+    const explicit = normalizeTranslations({
+        en: { title: 'Rye bread', slug: ' post ', blocks: [textBlock('<p>Warm</p>')] },
+    });
+    assert.equal(explicit.en.slug, 'post');
+    const titled = normalizeTranslations({
+        sv: { title: 'Post', blocks: [textBlock('<p>Warm</p>')] },
+    });
+    assert.equal(titled.sv.slug, 'post');
+});
+
+test('localizedPost recomputes reading time from the translation blocks', () => {
+    const words = Array.from({ length: 201 }, () => 'loaf').join(' ');
+    const post = {
+        title: 'Rye loaf',
+        slug: 'rye-loaf',
+        excerpt: 'A dark loaf',
+        readingMinutes: 1,
+        blocks: [textBlock('<p>Short.</p>')],
+        translations: {
+            en: { title: 'Rye bread', excerpt: '', slug: 'rye-bread', blocks: [textBlock(`<p>${words}</p>`)] },
+        },
+    };
+    const next = localizedPost(post, 'en');
+    assert.equal(next.readingMinutes, 2);
+    assert.equal(post.readingMinutes, 1);
+    assert.equal(publicPost(post, { locale: 'en' }).readingMinutes, 2);
+});
+
+test('publicPost accepts a null options argument', () => {
+    const post = normalizePostV2(BARE_POST);
+    assert.equal(JSON.stringify(publicPost(post, null)), BARE_PUBLIC_JSON);
+    assert.equal(JSON.stringify(publicPost(post, undefined)), BARE_PUBLIC_JSON);
+});
+
+test('postAlternates accepts one trailing slash and a capitalised host', () => {
+    const post = publishedLoaf();
+    assert.equal(postAlternates(post, { origin: 'https://example.invalid/', defaultLocale: 'nb' })[0].href, 'https://example.invalid/blogg/rugbr%C3%B8d');
+    assert.equal(postAlternates(post, { origin: 'https://Example.Invalid', defaultLocale: 'nb' })[0].href, 'https://example.invalid/blogg/rugbr%C3%B8d');
+    assert.equal(postAlternates(post, { origin: 'HTTPS://Example.Invalid/', defaultLocale: 'nb' })[0].href, 'https://example.invalid/blogg/rugbr%C3%B8d');
+    assert.deepEqual(postAlternates(post, { origin: 'https://example.invalid//', defaultLocale: 'nb' }), []);
+    assert.deepEqual(postAlternates(post, { origin: 'https://example.invalid/oven/', defaultLocale: 'nb' }), []);
 });

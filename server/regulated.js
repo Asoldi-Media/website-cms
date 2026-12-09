@@ -422,19 +422,51 @@ function refusal(result) {
     return { ok: false, code: 'claims-blocked', error: `The text uses wording a regulated site may not publish: ${result.terms.join(', ')}`, terms: result.terms, hits: result.hits };
 }
 
+/** Title, excerpt, slug and block text of each translation. Empty when the post has none, so older fingerprints stay put. */
+function translationRows(post) {
+    const map = post?.translations;
+    if (!map || typeof map !== 'object' || Array.isArray(map))
+        return [];
+    const rows = [];
+    for (const code of Object.keys(map)) {
+        const entry = map[code];
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+            continue;
+        rows.push({
+            code,
+            title: entry.title || '',
+            excerpt: entry.excerpt || '',
+            slug: entry.slug || '',
+            blocks: (Array.isArray(entry.blocks) ? entry.blocks : []).map((block) => (block && typeof block === 'object' ? String(block.text ?? '') : '')),
+        });
+    }
+    return rows;
+}
+
 /** Fingerprint of what a reader sees in a post. Used to tell an edit from a plain save. */
 export function postFingerprint(post) {
-    return sha(stable({
+    const input = {
         title: post?.title || '',
         excerpt: post?.excerpt || '',
         blocks: (post?.blocks || []).map((b) => ({ type: b.type, text: b.text ?? '', url: b.url ?? '', alt: b.alt ?? '', level: b.level ?? null })),
         categories: post?.categories || [],
         tags: post?.tags || [],
-    }));
+    };
+    const rows = translationRows(post);
+    if (rows.length) {
+        const translations = Object.create(null);
+        for (const row of rows)
+            translations[row.code] = { title: row.title, excerpt: row.excerpt, slug: row.slug, blocks: row.blocks };
+        input.translations = translations;
+    }
+    return sha(stable(input));
 }
 
 function postTexts(post) {
-    return [post?.title, post?.excerpt, ...(post?.categories || []), ...(post?.tags || []), ...(post?.blocks || []).flatMap((b) => [b.text, b.alt])];
+    const texts = [post?.title, post?.excerpt, ...(post?.categories || []), ...(post?.tags || []), ...(post?.blocks || []).flatMap((b) => [b.text, b.alt])];
+    for (const row of translationRows(post))
+        texts.push(row.title, row.excerpt, row.slug, ...row.blocks);
+    return texts;
 }
 
 /**
