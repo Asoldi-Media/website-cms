@@ -824,8 +824,9 @@ function eventDuringOff(dataPath, evt) {
 /**
  * Remember an off window in webhook-switch.json. The dispatcher owns the cursor file, so the
  * window lives beside it. Turning the feature back on writes the end of the window first.
- * The cursor moves to the newest event only after that write. If the write fails, the cursor
- * stays and the next sync tries the same end again, so events after the turn-on are still sent.
+ * The cursor then moves only across events inside that window, and stops at the first event
+ * outside it. If the write fails, the cursor stays and the next sync tries the same end again,
+ * so events after the turn-on are still sent.
  */
 function parkCursor(dataPath, bus, mode) {
     const file = switchPath(dataPath);
@@ -848,8 +849,12 @@ function parkCursor(dataPath, bus, mode) {
         const cursors = bus.readCursors();
         const row = cursors?.subscribers?.webhooks;
         if (!row) return;
-        const last = bus.readEvents().at(-1);
-        if (last) row.cursor = last.id;
+        const events = bus.readEvents();
+        const found = row.cursor ? events.findIndex((evt) => evt.id === row.cursor) : -1;
+        for (let i = found === -1 ? 0 : found + 1; i < events.length; i += 1) {
+            if (!eventDuringOff(dataPath, events[i])) break;
+            row.cursor = events[i].id;
+        }
         row.failing = null;
         writeJsonAtomic(eventCursorsPath(dataPath), cursors);
     }

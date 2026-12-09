@@ -797,6 +797,168 @@ test('a turn-on that cannot record the window keeps delivering and the next sync
   }
 });
 
+test('an event from before the switch-off that was never delivered is still sent after a turn-on', async () => {
+  const root = tempData();
+  const clock = clockAt();
+  const seen = [];
+  let on = true;
+  const base = clock.t;
+  try {
+    const bus = start(root, {
+      clock,
+      featureOn: () => on,
+      request: async (options) => {
+        seen.push(JSON.parse(options.body).data.orderId);
+        return { status: 200, body: 'ok' };
+      },
+    });
+    await createWebhook(root, { url: 'https://hooks.example.invalid/hook', events: ['order.paid'] });
+    bus.emit('order.paid', { orderId: 'ord_before', number: '1001' });
+    clock.t = base + 1000;
+    on = false;
+    bus.emit('features.changed', { rev: 2, set: { 'integrations.webhooks': false }, by: 'owner' });
+    clock.t = base + 2000;
+    bus.emit('order.paid', { orderId: 'ord_off_1', number: '1002' });
+    clock.t = base + 3000;
+    bus.emit('order.paid', { orderId: 'ord_off_2', number: '1003' });
+    // Already on the bus, stamped after the turn-on below.
+    clock.t = base + 5000;
+    bus.emit('order.paid', { orderId: 'ord_after', number: '1004' });
+    clock.t = base + 4000;
+    on = true;
+    bus.emit('features.changed', { rev: 3, set: { 'integrations.webhooks': true }, by: 'owner' });
+    await bus.dispatch();
+    assert.deepEqual(seen, ['ord_before', 'ord_after']);
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a turn-on with no cursor row or an empty event list moves nothing and does not throw', async () => {
+  const missing = tempData();
+  const missingClock = clockAt();
+  const missingSeen = [];
+  const missingWarnings = [];
+  let missingOn = true;
+  try {
+    const bus = start(missing, {
+      clock: missingClock,
+      featureOn: () => missingOn,
+      log: { warn: (message) => missingWarnings.push(String(message)), log() {}, error() {} },
+      request: async (options) => {
+        missingSeen.push(JSON.parse(options.body).data.orderId);
+        return { status: 200, body: 'ok' };
+      },
+    });
+    await createWebhook(missing, { url: 'https://hooks.example.invalid/hook', events: ['order.paid'] });
+    missingOn = false;
+    bus.emit('features.changed', { rev: 2, set: { 'integrations.webhooks': false }, by: 'owner' });
+    bus.emit('order.paid', { orderId: 'ord_while_off', number: '1002' });
+    const cursors = JSON.parse(readFileSync(eventCursorsPath(missing), 'utf8'));
+    delete cursors.subscribers.webhooks;
+    writeFileSync(eventCursorsPath(missing), JSON.stringify(cursors));
+    missingWarnings.length = 0;
+    missingOn = true;
+    missingClock.t += 1000;
+    bus.emit('features.changed', { rev: 3, set: { 'integrations.webhooks': true }, by: 'owner' });
+    assert.equal(missingWarnings.length, 0);
+    const row = bus.readCursors().subscribers.webhooks;
+    assert.equal(row.cursor, bus.readEvents().at(-1).id);
+    missingClock.t += 1000;
+    bus.emit('order.paid', { orderId: 'ord_next', number: '1003' });
+    await bus.dispatch();
+    assert.deepEqual(missingSeen, ['ord_next']);
+  }
+  finally {
+    rmSync(missing, { recursive: true, force: true });
+  }
+
+  const empty = tempData();
+  const offAt = '2026-06-01T00:00:00.000Z';
+  const emptyClock = clockAt(offAt);
+  const emptySeen = [];
+  const emptyWarnings = [];
+  const kept = 'evt_kept';
+  try {
+    const stateDir = path.join(empty, 'cms', 'private', 'state');
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(path.join(stateDir, 'webhook-switch.json'), JSON.stringify({ offAt }));
+    writeFileSync(eventCursorsPath(empty), JSON.stringify({
+      v: 1,
+      subscribers: {
+        webhooks: { cursor: kept, failing: { id: 'evt_old', attempts: 1 }, parked: [], delivered: 0 },
+      },
+    }));
+    const bus = start(empty, {
+      clock: emptyClock,
+      featureOn: () => true,
+      log: { warn: (message) => emptyWarnings.push(String(message)), log() {}, error() {} },
+      request: async (options) => {
+        emptySeen.push(JSON.parse(options.body).data.orderId);
+        return { status: 200, body: 'ok' };
+      },
+    });
+    assert.equal(emptyWarnings.length, 0);
+    assert.equal(bus.readEvents().length, 0);
+    const row = bus.readCursors().subscribers.webhooks;
+    assert.equal(row.cursor, kept);
+    assert.equal(row.failing, null);
+    const closed = JSON.parse(readFileSync(path.join(stateDir, 'webhook-switch.json'), 'utf8'));
+    assert.equal(typeof closed.onAt, 'string');
+    await createWebhook(empty, { url: 'https://hooks.example.invalid/hook', events: ['order.paid'] });
+    emptyClock.t += 1000;
+    bus.emit('order.paid', { orderId: 'ord_next', number: '1001' });
+    await bus.dispatch();
+    assert.deepEqual(emptySeen, ['ord_next']);
+  }
+  finally {
+    rmSync(empty, { recursive: true, force: true });
+  }
+});
+
+test('events inside the window at the head of the unread list are skipped without a delivery', async () => {
+  const root = tempData();
+  const clock = clockAt();
+  const seen = [];
+  let on = true;
+  const base = clock.t;
+  try {
+    const bus = start(root, {
+      clock,
+      featureOn: () => on,
+      request: async (options) => {
+        seen.push(JSON.parse(options.body).data.orderId);
+        return { status: 200, body: 'ok' };
+      },
+    });
+    await createWebhook(root, { url: 'https://hooks.example.invalid/hook', events: ['order.paid'] });
+    bus.emit('order.paid', { orderId: 'ord_old', number: '1001' });
+    await bus.dispatch();
+    assert.deepEqual(seen, ['ord_old']);
+    clock.t = base + 1000;
+    on = false;
+    bus.emit('features.changed', { rev: 2, set: { 'integrations.webhooks': false }, by: 'owner' });
+    clock.t = base + 2000;
+    bus.emit('order.paid', { orderId: 'ord_off_1', number: '1002' });
+    clock.t = base + 4000;
+    const lastInside = bus.emit('order.paid', { orderId: 'ord_off_2', number: '1003' });
+    // Already on the bus, stamped after the turn-on below, so the walk stops on the line before it.
+    clock.t = base + 5000;
+    bus.emit('order.paid', { orderId: 'ord_after', number: '1004' });
+    clock.t = base + 4000;
+    on = true;
+    bus.emit('features.changed', { rev: 3, set: { 'integrations.webhooks': true }, by: 'owner' });
+    assert.equal(bus.readCursors().subscribers.webhooks.cursor, lastInside.id);
+    assert.deepEqual(seen, ['ord_old']);
+    await bus.dispatch();
+    assert.deepEqual(seen, ['ord_old', 'ord_after']);
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('an address inside a longer string is exported and blanked', async () => {
   const root = tempData();
   const clock = clockAt();
