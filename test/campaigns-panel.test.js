@@ -463,14 +463,15 @@ test('create, preview, test send, schedule and cancel, and a wording hit is show
 
   await click(button('Neste'));
   await later();
-  typeInto(field('Dato'), '2026-12-20');
+  const planDate = futureOsloDate();
+  typeInto(field('Dato'), planDate);
   typeInto(field('Klokkeslett'), '09:30');
   await later();
   await click(button('Planlegg'));
   await later();
   await later();
   const scheduled = calls.find((call) => call.method === 'POST' && call.url.endsWith('/send'));
-  assert.equal(scheduled.body.at, '2026-12-20T09:30');
+  assert.equal(scheduled.body.at, `${planDate}T09:30`);
   assert.equal(/Z|[+-]\d{2}:?\d{2}$/.test(scheduled.body.at), false);
   assert.match(pageText(), /Planlagt/);
   assert.equal(pageText().includes('ase.fjord@example.invalid'), false);
@@ -564,14 +565,15 @@ test('an expired campaign is shown and can be scheduled again', async () => {
   await click(button('Planlegg på nytt'));
   await later();
   await later();
-  typeInto(field('Dato'), '2026-12-20');
+  const planDate = futureOsloDate();
+  typeInto(field('Dato'), planDate);
   typeInto(field('Klokkeslett'), '09:30');
   await later();
   await click(button('Planlegg på nytt'));
   await later();
   await later();
   const scheduled = calls.find((call) => call.method === 'POST' && call.url.endsWith('/send'));
-  assert.equal(scheduled.body.at, '2026-12-20T09:30');
+  assert.equal(scheduled.body.at, `${planDate}T09:30`);
   assert.match(pageText(), /Planlagt/);
 });
 
@@ -654,6 +656,10 @@ function osloParts(now = new Date()) {
   return { date: `${get('year')}-${get('month')}-${get('day')}`, time: `${hour}:${get('minute')}` };
 }
 
+function futureOsloDate(days = 30) {
+  return osloParts(new Date(Date.now() + days * 86400000)).date;
+}
+
 function labelled(label) {
   return [...document.querySelectorAll('button')].find((el) => el.getAttribute('aria-label') === label) || null;
 }
@@ -676,7 +682,7 @@ test('Planlegg refuses a time that is not later than now in Oslo, including on a
   typeInto(field('Klokkeslett'), now.time);
   await later();
   assert.equal(button('Planlegg').disabled, true);
-  typeInto(field('Dato'), '2027-06-01');
+  typeInto(field('Dato'), futureOsloDate());
   typeInto(field('Klokkeslett'), '10:00');
   await later();
   assert.equal(button('Planlegg').disabled, false);
