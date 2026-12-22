@@ -481,6 +481,65 @@ test('a weight that is not a finite number is refused on create and on update', 
   }
 });
 
+test('an explicit undefined weight is read as no weight on create and on update', async () => {
+  const { store, cleanup } = setup();
+  try {
+    const created = await store.create({
+      name: 'Open',
+      variants: [
+        { id: 'only', label: 'Only', weight: undefined },
+        { id: 'other', label: 'Other' },
+      ],
+      goal: { type: 'click', key: 'only' },
+    });
+    assert.equal(created.ok, true);
+    assert.deepEqual(created.experiment.variants.map((variant) => variant.weight), [1, 1]);
+    assert.deepEqual(store.get(created.experiment.id).variants.map((variant) => variant.weight), [1, 1]);
+
+    const draft = await store.create(twoWays({ id: 'draft' }));
+    assert.equal(draft.ok, true);
+    const updated = await store.update('draft', {
+      variants: [
+        { id: 'only', label: 'Only', weight: undefined },
+        { id: 'other', label: 'Other' },
+      ],
+    });
+    assert.equal(updated.ok, true);
+    assert.deepEqual(updated.experiment.variants.map((variant) => variant.weight), [1, 1]);
+    assert.deepEqual(store.get('draft').variants.map((variant) => variant.weight), [1, 1]);
+  } finally {
+    cleanup();
+  }
+});
+
+test('an undefined weight beside a refused weight still refuses the experiment', async () => {
+  const { store, cleanup } = setup();
+  try {
+    const made = await store.create(twoWays({ id: 'keep' }));
+    assert.equal(made.ok, true);
+    const before = store.get('keep');
+    const variants = [
+      { id: 'only', label: 'Only', weight: undefined },
+      { id: 'other', label: 'Other', weight: 'abc' },
+    ];
+    const created = await store.create({
+      id: 'refused',
+      name: 'Refused',
+      variants,
+      goal: { type: 'click', key: 'only' },
+    });
+    assert.equal(created.ok, false);
+    assert.equal(created.code, 'invalid');
+    assert.equal(store.get('refused'), null);
+    const updated = await store.update('keep', { variants });
+    assert.equal(updated.ok, false);
+    assert.equal(updated.code, 'invalid');
+    assert.deepEqual(store.get('keep'), before);
+  } finally {
+    cleanup();
+  }
+});
+
 test('a finish listener that rejects does not raise an unhandled rejection', async () => {
   const { store, cleanup } = setup({
     emit() {

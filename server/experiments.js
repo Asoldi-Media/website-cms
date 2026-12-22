@@ -70,6 +70,8 @@ function weightRejected(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.variants)) return false;
     return raw.variants.some((row) => {
         if (!row || typeof row !== 'object' || Array.isArray(row) || !Object.hasOwn(row, 'weight')) return false;
+        // Callers write { weight: input.weight } when the input has none. That is not a weight.
+        if (row.weight === undefined) return false;
         const n = Number(row.weight);
         // Non-finite weights are refused. Blank, zero and negatives stay for positiveInt.
         if (!Number.isFinite(n)) return true;
