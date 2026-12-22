@@ -350,7 +350,7 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
   /** The head of a template page when no seo block builds one: entity title and text replace the demo tags. */
   function plainHead(kind, entity, copy, name) {
     const heading = entityTitle(kind, entity, copy);
-    const text = String(entity.excerpt || entity.shortDescription || '').replace(/s+/g, ' ').trim().slice(0, 200) || heading;
+    const text = String(entity.excerpt || entity.shortDescription || '').replace(/\s+/g, ' ').trim().slice(0, 200) || heading;
     return {
       title: `${heading} – ${name}`,
       description: text,
