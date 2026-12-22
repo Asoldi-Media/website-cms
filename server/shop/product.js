@@ -234,11 +234,18 @@ export function variantStockQty(product, variant) {
   return variant.stockQty;
 }
 
-/** Can this product be put in the cart at all (ignores live holds)? `allowPreorder` false treats preorder like coming soon. A plan product is buyable only when it is offered (`allowPlans` exactly true). */
+/** Kinds a buy plan may be sold as. A gift card, booking, or shipped or downloaded good keeps its own fulfilment. */
+function planKindAllowed(product) {
+  const stored = product.kind || '';
+  return stored === 'subscription' || stored === 'service' || stored === '';
+}
+
+/** Can this product be put in the cart at all (ignores live holds)? `allowPreorder` false treats preorder like coming soon. A plan product is buyable only when it is offered (`allowPlans` exactly true) and its stored kind may carry a buy plan. */
 export function isBuyable(product, { allowPreorder = true, allowPlans = false } = {}) {
   if (!product) return false;
   const offer = planOffer(product, { subscriptions: allowPlans === true, checkout: true });
   if (offer && !offer.buyable) return false;
+  if (offer?.buyable && !planKindAllowed(product)) return false;
   if (product.status && product.status !== 'active') return false;
   if (product.availability === 'coming_soon') return false;
   if (product.availability === 'preorder' && allowPreorder === false) return false;

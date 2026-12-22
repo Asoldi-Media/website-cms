@@ -1039,6 +1039,84 @@ test('a buy plan is priced only for a subscription or a service, and the quantit
   assert.deepEqual(open.lines[0].recurring, { interval: 'month', intervalCount: 1, trialDays: 7 });
 });
 
+test('isBuyable is false for a physical, digital, giftcard or booking product that carries a buy plan', () => {
+  const plan = { interval: 'month', ctaMode: 'buy', trialDays: 7 };
+  const stored = (kind) => normalizeProduct({
+    id: kind,
+    name: 'Nordlys Kontor',
+    productType: 'tiers',
+    price: 100,
+    kind,
+    digitalFiles: kind === 'digital' ? [{ id: 'file', name: 'handbok.pdf', file: 'handbok.pdf' }] : undefined,
+    giftcard: kind === 'giftcard' ? { amounts: [500] } : undefined,
+    plan,
+  });
+  for (const kind of ['physical', 'digital', 'giftcard', 'booking']) {
+    const product = stored(kind);
+    assert.equal(product.kind, kind);
+    assert.equal(isBuyable(product, { allowPlans: true }), false, kind);
+    const item = { productId: product.id, quantity: 3 };
+    if (kind === 'giftcard') item.giftcard = { amount: 500, recipientName: 'Kari Nord', recipientEmail: 'kari@example.invalid' };
+    if (kind === 'booking') item.booking = { start: '2026-10-20T10:00:00.000Z', staffId: '' };
+    const priced = priceOf(product, item, { allowPlans: true });
+    const cart = priceCart({
+      items: [item],
+      settings: settings(),
+      getProduct: () => product,
+      now: NOW,
+      methodId: 'pickup',
+      allowPlans: true,
+    });
+    assert.equal(priced.ok, false, kind);
+    assert.equal(cart.ok, false, kind);
+    assert.equal(priced.lines.length, 0, kind);
+    assert.equal(cart.lines.length, 0, kind);
+    assert.equal(priced.errors[0].message, 'Nordlys Kontor kan ikke kjøpes nå.', kind);
+    assert.equal(cart.errors[0].message, priced.errors[0].message, kind);
+  }
+});
+
+test('isBuyable stays true for a subscription, a service and an unset kind with a valid buy plan', () => {
+  const plan = { interval: 'month', ctaMode: 'buy', trialDays: 7 };
+  const stored = (kind) => normalizeProduct({
+    id: kind,
+    name: 'Nordlys Kontor',
+    productType: 'tiers',
+    price: 100,
+    kind,
+    digitalFiles: kind === 'digital' ? [{ id: 'file', name: 'handbok.pdf', file: 'handbok.pdf' }] : undefined,
+    giftcard: kind === 'giftcard' ? { amounts: [500] } : undefined,
+    plan,
+  });
+  for (const kind of ['subscription', 'service']) {
+    const product = stored(kind);
+    assert.equal(product.kind, kind);
+    assert.equal(isBuyable(product, { allowPlans: true }), true, kind);
+    assert.equal(isBuyable(product), false, kind);
+  }
+  const blankKind = {
+    id: 'blank',
+    name: 'Nordlys Kontor',
+    price: 100,
+    kind: '',
+    plan: { interval: 'month', ctaMode: 'buy', trialDays: 7 },
+  };
+  assert.equal(blankKind.kind, '');
+  assert.equal(isBuyable(blankKind, { allowPlans: true }), true);
+  assert.equal(isBuyable(blankKind), false);
+});
+
+test('a plain physical product without a plan is still buyable', () => {
+  const product = normalizeProduct({ id: 'shelf', name: 'Lagerhylle', price: 100, kind: 'physical', stockQty: 4 });
+  assert.equal(product.plan, null);
+  assert.equal(product.kind, 'physical');
+  assert.equal(product.price, 100);
+  assert.equal(product.stockQty, 4);
+  assert.equal(isBuyable(product), true);
+  assert.equal(isBuyable(product, { allowPlans: false }), true);
+  assert.equal(isBuyable(product, { allowPlans: true }), true);
+});
+
 test('a buy plan with no month or year interval is never buyable, even when allowPlans is true', () => {
   for (const interval of [undefined, '', 'week', 'day']) {
     const loose = {
