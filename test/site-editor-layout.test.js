@@ -214,6 +214,7 @@ if (!globalThis.navigator) globalThis.navigator = { userAgent: 'test' };
 
 const ui = await importJsx(`
   export { SiteEditorInspector } from './client/panels/site/SiteEditorInspector.jsx';
+  export { SiteEditorPanel } from './client/panels/site/SiteEditorPanel.jsx';
   export { Popover } from './client/ui/Overlay.jsx';
   export { setLang } from './client/i18n/index.js';
   export { createElement as h } from 'react';
@@ -552,6 +553,37 @@ test('a value that is not a string never throws while the same element resyncs',
   assert.equal(await waitFor(() => document.querySelector('#inspector-product-price')?.value === '130'), true);
 });
 
+test('an object or array value shows as empty text in the text, link and price fields', async () => {
+  const text = { key: 'copy/1', kind: 'text', value: { odd: true }, chip: 'Tekst', route: '/om' };
+  renderInspector({ presentation: 'drawer', selected: text });
+  assert.equal(await waitFor(() => document.querySelector('#inspector-text')), true);
+  assert.equal(document.querySelector('#inspector-text').value, '');
+  assert.equal(document.querySelector('#inspector-text').value.includes('object'), false);
+
+  updateInspector({ presentation: 'drawer', selected: { ...text, value: 7 } });
+  assert.equal(await waitFor(() => document.querySelector('#inspector-text')?.value === '7'), true);
+
+  const link = { key: 'cta/1', kind: 'link', href: ['a'], chip: 'Lenke', route: '/om' };
+  renderInspector({ presentation: 'drawer', selected: link });
+  assert.equal(await waitFor(() => document.querySelector('#inspector-href')), true);
+  assert.equal(document.querySelector('#inspector-text').value, '');
+  assert.equal(document.querySelector('#inspector-href').value, '');
+  assert.equal(document.querySelector('#inspector-href').value.includes('object'), false);
+
+  const lockedPrice = {
+    key: 'price/obj',
+    kind: 'text',
+    value: { n: 1 },
+    chip: 'Pris',
+    route: '/butikk',
+    lock: { locked: true, reason: 'cms-slot', slot: 'price', productId: 'p-1', tab: 'ecommerce' },
+  };
+  renderInspector({ presentation: 'drawer', selected: lockedPrice });
+  assert.equal(await waitFor(() => document.querySelector('#inspector-product-price')), true);
+  assert.equal(document.querySelector('#inspector-product-price').value, '');
+  assert.equal(document.querySelector('#inspector-product-price').value.includes('object'), false);
+});
+
 test('a price entry that is not saved yet survives a new value for the same element, and a save releases it', async () => {
   const locked = { key: 'p/1', kind: 'text', value: '120 kr', chip: 'Pris', route: '/b', lock: { locked: true, reason: 'cms-slot', slot: 'price', productId: 'p-1', tab: 'ecommerce' } };
   const saved = [];
@@ -579,11 +611,60 @@ test('escape tells the panel it was a keyboard close, and the panel moves focus 
   assert.equal(await waitFor(() => document.querySelector('#inspector-text')), true);
   keydown(document.querySelector('#inspector-text'), 'Escape');
   assert.deepEqual(how, [{ keyboard: true }]);
-  const panel = read('client/panels/site/SiteEditorPanel.jsx');
-  assert.match(panel, /onInspectorClose\(how\)/);
-  assert.match(panel, /Boolean\(how\?\.keyboard\) && next\.panelHidden/);
-  assert.match(panel, /<Button ref=\{reopenRef\}[^>]*icon=\{PanelRightOpen\}/);
-  assert.match(panel, /reopenRef\.current\?\.focus\?\.\(\)/);
+
+  // The harness window has no innerWidth and does not track which element has focus.
+  const previousFetch = globalThis.fetch;
+  const elementProto = dom.window.Element.prototype;
+  const origFocus = elementProto.focus;
+  let focused = null;
+  let viewport = 390;
+  const openLabel = JSON.parse(read('client/i18n/nb.json'))['siteEditor.inspector.open'];
+  const reopen = () => [...document.querySelectorAll('button')].find((el) => el.textContent.includes(openLabel));
+  const postSelect = (selection) => {
+    dom.window.dispatchEvent(new dom.window.MessageEvent('message', {
+      origin: dom.window.location.origin,
+      data: { source: 'asoldi-editor', type: 'asoldi-editor-select', selection },
+    }));
+  };
+  try {
+    globalThis.fetch = async () => ({
+      ok: true,
+      json: async () => ({ pages: [], items: [], draft: { patches: [] }, published: { patches: [] } }),
+    });
+    elementProto.focus = function focus() {
+      focused = this;
+      return origFocus.call(this);
+    };
+    Object.defineProperty(document, 'activeElement', { configurable: true, get: () => focused });
+    Object.defineProperty(dom.window, 'innerWidth', { configurable: true, get: () => viewport });
+    Object.defineProperty(dom.window, 'innerHeight', { configurable: true, get: () => 800 });
+    mount(ui.h(ui.SiteEditorPanel, { authHeaders: () => ({}), actor: { rank: 'admin' } }));
+    // Side never hides the panel, so only the sheet and the drawer have a reopen button.
+    for (const [nextWidth, presentation] of [[390, 'sheet'], [1279, 'drawer']]) {
+      viewport = nextWidth;
+      dom.window.dispatchEvent(new dom.window.Event('resize'));
+      const selected = { ...TEXT, sectionKey: 'sec-a' };
+      const opened = await waitFor(() => {
+        postSelect(selected);
+        const dialog = document.querySelector('[role="dialog"]');
+        if (!dialog || !document.querySelector('#inspector-text')) return false;
+        return presentation === 'sheet'
+          ? dialog.className.includes('max-h-[60%]')
+          : dialog.className.includes('absolute');
+      });
+      assert.equal(opened, true, presentation);
+      await later();
+      keydown(document.querySelector('#inspector-text'), 'Escape');
+      const moved = await waitFor(() => document.activeElement === reopen());
+      assert.equal(moved, true, presentation);
+      assert.equal(document.querySelector('#inspector-text'), null, presentation);
+    }
+  } finally {
+    elementProto.focus = origFocus;
+    delete document.activeElement;
+    mount(ui.h('div'));
+    globalThis.fetch = previousFetch;
+  }
 });
 
 test('escape and the close button commit the pending text before the panel closes', async () => {

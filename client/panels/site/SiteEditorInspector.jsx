@@ -31,7 +31,11 @@ function focusAttr(selected, id) {
 
 /** Field values arrive from the preview and may not be strings. */
 function asText(value) {
-  return String(value ?? '');
+  const type = typeof value;
+  if (type === 'string') return value;
+  if (type === 'bigint' || type === 'boolean') return String(value);
+  if (type === 'number' && Number.isFinite(value)) return String(value);
+  return '';
 }
 const PRICE_CHARS = /[^0-9.,-]/g;
 
