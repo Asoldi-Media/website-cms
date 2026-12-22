@@ -600,19 +600,14 @@ test('a default-language translation is not served, and is dropped when the lang
     }, { defaultLocale: 'fr' }).en.title, 'Rye bread');
 });
 
-test('nb and sv slugs collide on /blogg, and en and da slugs collide on /blog', () => {
+test('nb own slugs stay on /blogg, and sv, en and da slugs share /blog', () => {
     const rye = { id: 'post-rye', slug: 'rye-loaf' };
     const swedish = {
         id: 'post-sv',
         slug: 'knekkebrod',
         translations: { sv: { title: 'Knekke', slug: 'rye-loaf', blocks: [textBlock('x')] } },
     };
-    assert.deepEqual(checkLocaleSlugs(swedish, [rye], { defaultLocale: 'nb' }), {
-        ok: false,
-        language: 'sv',
-        slug: 'rye-loaf',
-        conflictId: 'post-rye',
-    });
+    assert.deepEqual(checkLocaleSlugs(swedish, [rye], { defaultLocale: 'nb' }), { ok: true });
     const english = { id: 'post-en', slug: 'cardamom-bun' };
     const danish = {
         id: 'post-da',
@@ -626,6 +621,17 @@ test('nb and sv slugs collide on /blogg, and en and da slugs collide on /blog', 
         conflictId: 'post-en',
     });
     assert.deepEqual(checkLocaleSlugs(swedish, [english], { defaultLocale: 'en' }), { ok: true });
+    const swedishBun = {
+        id: 'post-sv-bun',
+        slug: 'kanelbulle',
+        translations: { sv: { title: 'Bulle', slug: 'cardamom-bun', blocks: [textBlock('x')] } },
+    };
+    assert.deepEqual(checkLocaleSlugs(swedishBun, [english], { defaultLocale: 'en' }), {
+        ok: false,
+        language: 'sv',
+        slug: 'cardamom-bun',
+        conflictId: 'post-en',
+    });
     assert.deepEqual(checkLocaleSlugs({ id: 'post-new', slug: 'fresh-loaf' }, [], {}), {
         ok: false,
         language: '',
@@ -710,4 +716,88 @@ test('a translated image url, alt text and block type count for approval and for
         translations: { en: { title: 'Oven notes', excerpt: '', slug: 'oven-notes', blocks: [{ ...image, alt: 'This cures cancer' }] } },
     }, null);
     assert.equal(claim.ok, false, 'a claim in a translated image alt text is refused like one in the post');
+});
+
+test('a Swedish and an English translation slug on different posts collide on the path the link builder gives both', () => {
+    const published = (id, translations) => ({
+        id,
+        status: 'published',
+        title: id,
+        slug: `${id}-own`,
+        blocks: [textBlock('<p>x</p>')],
+        translations,
+    });
+    const swedish = published('post-b', { sv: { title: 'Svenska', slug: 'foo', blocks: [textBlock('<p>x</p>')] } });
+    const english = published('post-c', { en: { title: 'English', slug: 'foo', blocks: [textBlock('<p>x</p>')] } });
+    const opts = { origin: ORIGIN, defaultLocale: 'nb' };
+    const svHref = postAlternates(swedish, opts).find((row) => row.hreflang === 'sv').href;
+    const enHref = postAlternates(english, opts).find((row) => row.hreflang === 'en').href;
+    assert.equal(svHref, 'https://example.invalid/blog/foo');
+    assert.equal(svHref, enHref);
+    assert.deepEqual(checkLocaleSlugs(english, [swedish], { defaultLocale: 'nb' }), {
+        ok: false,
+        language: 'en',
+        slug: 'foo',
+        conflictId: 'post-b',
+    });
+    assert.deepEqual(checkLocaleSlugs(swedish, [english], { defaultLocale: 'nb' }), {
+        ok: false,
+        language: 'sv',
+        slug: 'foo',
+        conflictId: 'post-c',
+    });
+    const owners = localeSlugOwners([swedish, english], { defaultLocale: 'nb' });
+    assert.equal(owners['/blog/:slug'].foo, 'post-b');
+    assert.equal(Object.hasOwn(owners['/blogg/:slug'], 'foo'), false);
+});
+
+test('a site whose own language is sv keeps its own slugs on /blog beside English translation slugs', () => {
+    const own = { id: 'post-own', status: 'published', title: 'Eget', slug: 'foo', blocks: [textBlock('<p>x</p>')] };
+    const english = {
+        id: 'post-en',
+        status: 'published',
+        title: 'Other',
+        slug: 'other',
+        blocks: [textBlock('<p>x</p>')],
+        translations: { en: { title: 'English', slug: 'foo', blocks: [textBlock('<p>x</p>')] } },
+    };
+    const opts = { origin: ORIGIN, defaultLocale: 'sv' };
+    assert.equal(postAlternates(own, opts)[0].href, 'https://example.invalid/blog/foo');
+    assert.equal(postAlternates(english, opts).find((row) => row.hreflang === 'en').href, 'https://example.invalid/blog/foo');
+    assert.deepEqual(checkLocaleSlugs(english, [own], { defaultLocale: 'sv' }), {
+        ok: false,
+        language: 'en',
+        slug: 'foo',
+        conflictId: 'post-own',
+    });
+    assert.deepEqual(checkLocaleSlugs(own, [english], { defaultLocale: 'sv' }), {
+        ok: false,
+        language: 'sv',
+        slug: 'foo',
+        conflictId: 'post-en',
+    });
+    const owners = localeSlugOwners([own], { defaultLocale: 'sv' });
+    assert.equal(owners['/blog/:slug'].foo, 'post-own');
+    assert.equal(Object.hasOwn(owners['/blogg/:slug'], 'foo'), false);
+});
+
+test('an nb slug and an sv slug on different posts sit on different paths, and the check agrees with the link builder', () => {
+    const published = (id, language) => ({
+        id,
+        status: 'published',
+        title: id,
+        slug: `${id}-own`,
+        blocks: [textBlock('<p>x</p>')],
+        translations: { [language]: { title: id, slug: 'foo', blocks: [textBlock('<p>x</p>')] } },
+    });
+    const norwegian = published('post-nb', 'nb');
+    const swedish = published('post-sv', 'sv');
+    const opts = { origin: ORIGIN, defaultLocale: 'en' };
+    const nbHref = postAlternates(norwegian, opts).find((row) => row.hreflang === 'nb').href;
+    const svHref = postAlternates(swedish, opts).find((row) => row.hreflang === 'sv').href;
+    assert.equal(nbHref, 'https://example.invalid/blogg/foo');
+    assert.equal(svHref, 'https://example.invalid/blog/foo');
+    assert.notEqual(nbHref, svHref);
+    assert.deepEqual(checkLocaleSlugs(swedish, [norwegian], { defaultLocale: 'en' }), { ok: true });
+    assert.deepEqual(checkLocaleSlugs(norwegian, [swedish], { defaultLocale: 'en' }), { ok: true });
 });

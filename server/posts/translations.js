@@ -1,7 +1,7 @@
 /** Per-language title, excerpt, slug and blocks for one blog post. */
 import { isPostPublic, slugify } from '../blog.js';
 import { normalizeBlockV2, readingMinutes } from './model.js';
-import { buildPath, DEFAULT_ROUTES, defaultRoutes, normalizeRouteLanguage } from '../routes-map.js';
+import { buildPath, defaultRoutes, normalizeRouteLanguage } from '../routes-map.js';
 
 /** Language codes a post translation may use. Same five as the route table. */
 export const POST_LANGUAGES = Object.freeze(['nb', 'en', 'sv', 'da', 'de']);
@@ -180,25 +180,25 @@ function translationSlug(post, code) {
     return String(entry.slug ?? '').trim().toLowerCase();
 }
 
-/** Blog-post path for a language column. Inactive languages still have their own pattern. */
+/** Blog-post path for a language. Read through the same route table the link builder uses, so the two cannot drift apart. */
 function blogPostPattern(language) {
     const code = normalizeRouteLanguage(language);
-    const pattern = code ? DEFAULT_ROUTES[code]?.blogPost : '';
+    const pattern = code ? defaultRoutes(code).blogPost : '';
     return typeof pattern === 'string' ? pattern : '';
 }
 
 function blogPostPatterns() {
     const patterns = [];
     for (const code of POST_LANGUAGES) {
-        const pattern = DEFAULT_ROUTES[code]?.blogPost;
-        if (typeof pattern === 'string' && !patterns.includes(pattern))
+        const pattern = blogPostPattern(code);
+        if (pattern && !patterns.includes(pattern))
             patterns.push(pattern);
     }
     return patterns;
 }
 
 /**
- * slug -> post id, per blog-post path (`/blogg/:slug` is shared by nb and sv, `/blog/:slug` by en, da and de).
+ * slug -> post id, per blog-post path (`/blogg/:slug` belongs to nb, `/blog/:slug` is shared by every other language, as in the link builder).
  * The default language owns the post's own slug. Without a default language the own slug is claimed on every
  * path, so a collision is not missed. The first post to claim a slug keeps it. Lookup tables have no prototype.
  * @param {unknown} posts
