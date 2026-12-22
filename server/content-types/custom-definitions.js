@@ -19,8 +19,9 @@
  * must be given, and a change to an existing type without them is refused. An omitted
  * parameter counts as zero only for a key that is not already a stored custom type. With the
  * stored fields named, a field removal or a type change is refused, and so is a select that
- * drops an option. A stored field given as a plain key string carries no type: its type is
- * unknown, so a submitted field with that key is refused too.
+ * drops an option. Removal messages name five fields at most, each key clipped to 40
+ * characters, then one count for the rest. A stored field given as a plain key string carries
+ * no type: its type is unknown, so a submitted field with that key is refused too.
  *
  * `existingKeys`, when omitted or null, means no stored types. When it is present and is not
  * an array of non-empty strings, the definition is refused. A number, a string, an object or
@@ -33,7 +34,8 @@
  *
  * Stored select options are cleaned the same way as submitted options (markup dropped, inner
  * spaces collapsed) before they are compared, so an option kept in that cleaned form is not
- * treated as removed.
+ * treated as removed. A stored option that cleans to an empty string is ignored: a submitted
+ * list drops those, so they are not a narrowing.
  */
 import { FIELD_TYPES, validateFieldDefinition } from '../field-types.js';
 import { htmlToText } from '../sanitize.js';
@@ -355,6 +357,8 @@ function applyEntryGuard(fields, existingEntries, isStored, errors) {
     for (let index = 0; index < fields.length; index += 1)
         byKey.set(fields[index].key, { field: fields[index], index });
     const storedKeys = new Set();
+    // Five named removals, keys clipped to 40 characters; one count covers the rest.
+    let removed = 0;
     for (const stored of guard.fields) {
         const key = storedKey(stored);
         if (!key)
@@ -362,7 +366,11 @@ function applyEntryGuard(fields, existingEntries, isStored, errors) {
         storedKeys.add(key);
         const found = byKey.get(key);
         if (!found) {
-            errors.push({ path: 'fields', reason: `Cannot remove field ${key} while entries exist` });
+            removed += 1;
+            if (removed <= 5) {
+                const shown = key.length > 40 ? `${key.slice(0, 40)}…` : key;
+                errors.push({ path: 'fields', reason: `Cannot remove field ${shown} while entries exist` });
+            }
             continue;
         }
         // Missing, false, or a plain key (no flag) cannot become required.
@@ -385,10 +393,18 @@ function applyEntryGuard(fields, existingEntries, isStored, errors) {
             continue;
         }
         const next = new Set(Array.isArray(found.field.options) ? found.field.options : []);
-        const narrowed = stored.options.some((option) => typeof option === 'string' && !next.has(cleanOptionText(option.trim())));
+        const narrowed = stored.options.some((option) => {
+            if (typeof option !== 'string')
+                return false;
+            const cleaned = cleanOptionText(option.trim());
+            // Empty after cleaning was never a value an entry can keep.
+            return cleaned !== '' && !next.has(cleaned);
+        });
         if (narrowed)
             errors.push({ path: `fields[${found.index}].options`, reason: 'Cannot narrow select options while entries exist' });
     }
+    if (removed > 5)
+        errors.push({ path: 'fields', reason: `Cannot remove ${removed - 5} more fields while entries exist` });
     for (const { field, index } of byKey.values()) {
         if (!storedKeys.has(field.key) && field.required === true)
             errors.push({ path: `fields[${index}].required`, reason: NEED_REQUIRED });

@@ -761,3 +761,83 @@ test('a stored option kept in its cleaned form is not seen as removed', () => {
   assert.equal(result.ok, true);
   assert.deepEqual(result.definition.fields[1].options, ['North shore', 'East bay']);
 });
+
+test('a stored list of many removed fields gives a bounded error list with clipped keys', () => {
+  const longKey = 'k'.repeat(500);
+  const named = Array.from({ length: 300 }, (_, index) => `f${index + 1}`);
+  const stored = [
+    { key: longKey, type: 'text' },
+    ...named.map((key) => ({ key, type: 'text' })),
+  ];
+  const result = validateDefinition(definition({
+    fields: [{ key: 'f300', type: 'text', label: 'Kept' }],
+  }), { existingEntries: { count: 4, fields: stored } });
+  assert.equal(result.ok, false);
+  assert.ok(result.errors.length <= 7);
+  const prefix = 'Cannot remove field ';
+  const suffix = ' while entries exist';
+  for (const error of result.errors.slice(0, 5)) {
+    assert.equal(error.path, 'fields');
+    assert.equal(error.reason.startsWith(prefix), true);
+    assert.equal(error.reason.endsWith(suffix), true);
+    const key = error.reason.slice(prefix.length, error.reason.length - suffix.length);
+    assert.ok(key.length <= 41);
+  }
+  assert.equal(result.errors[0].reason, `Cannot remove field ${longKey.slice(0, 40)}… while entries exist`);
+  const more = stored.length - 1 - 5;
+  assert.equal(result.errors.at(-1).path, 'fields');
+  assert.equal(result.errors.at(-1).reason, `Cannot remove ${more} more fields while entries exist`);
+
+  const few = validateDefinition(definition({
+    fields: [{ key: 'title', type: 'text', label: 'Title' }],
+  }), {
+    existingEntries: {
+      count: 1,
+      fields: [
+        { key: 'title', type: 'text' },
+        { key: 'size', type: 'text' },
+        { key: 'note', type: 'text' },
+        { key: 'color', type: 'text' },
+      ],
+    },
+  });
+  assert.equal(few.ok, false);
+  assert.deepEqual(few.errors, [
+    { path: 'fields', reason: 'Cannot remove field size while entries exist' },
+    { path: 'fields', reason: 'Cannot remove field note while entries exist' },
+    { path: 'fields', reason: 'Cannot remove field color while entries exist' },
+  ]);
+});
+
+test('a stored select option that cleans to empty does not block saving the type', () => {
+  const fields = [{ key: 'size', type: 'select', options: ['s', '<b></b>', '   '] }];
+  const saved = validateDefinition(definition({
+    fields: [{ key: 'size', type: 'select', label: 'Size', options: ['s', 'm'] }],
+  }), { existingEntries: { count: 1, fields } });
+  assert.equal(saved.ok, true);
+  assert.deepEqual(saved.definition.fields[0].options, ['s', 'm']);
+
+  const narrowed = validateDefinition(definition({
+    fields: [{ key: 'size', type: 'select', label: 'Size', options: ['m'] }],
+  }), { existingEntries: { count: 1, fields } });
+  assert.equal(narrowed.ok, false);
+  assert.equal(narrowed.errors.some((error) => error.path === 'fields[0].options' && error.reason === 'Cannot narrow select options while entries exist'), true);
+});
+
+test('a stored field named like an object prototype member is guarded', () => {
+  const fields = [{ key: 'constructor', type: 'text' }, { key: 'title', type: 'text' }];
+  const removed = validateDefinition(definition({
+    fields: [{ key: 'title', type: 'text', label: 'Title' }],
+  }), { existingEntries: { count: 2, fields } });
+  assert.equal(removed.ok, false);
+  assert.equal(removed.errors.some((error) => error.reason === 'Cannot remove field constructor while entries exist'), true);
+
+  const required = validateDefinition(definition({
+    fields: [
+      { key: 'title', type: 'text', label: 'Title' },
+      { key: 'notes', type: 'text', label: 'Notes', required: true },
+    ],
+  }), { existingEntries: { count: 2, fields } });
+  assert.equal(required.ok, false);
+  assert.equal(required.errors.some((error) => error.path === 'fields[1].required' && error.reason === 'Cannot add a required field while entries exist'), true);
+});
