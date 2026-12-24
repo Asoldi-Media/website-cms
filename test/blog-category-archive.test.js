@@ -279,6 +279,77 @@ test('the archive answers only the stored category slug', async () => {
   }, { seed: trackerSeed(), posts: rows });
 });
 
+test('a trailing slash on a category archive path is handled like the other blog paths', async () => {
+  await withTrackerSite(async ({ get }) => {
+    const index = await get('/blogg');
+    const indexSlash = await get('/blogg/');
+    assert.equal(index.status, 200);
+    assert.equal(indexSlash.status, index.status);
+    assert.equal(indexSlash.headers.get('location'), null);
+    const plain = await get('/blogg/kategori/workshop');
+    const slash = await get('/blogg/kategori/workshop/');
+    assert.notEqual(slash.status, 500);
+    assert.equal(slash.status, plain.status);
+    assert.equal(slash.headers.get('location'), null);
+    assert.deepEqual(titles(slash.text), titles(plain.text));
+    assert.deepEqual(titles(slash.text), ['Harbor notes']);
+  }, { seed: trackerSeed(), posts });
+});
+
+test('an empty category segment is not an archive', async () => {
+  await withTrackerSite(async ({ get }) => {
+    for (const path of ['/blogg/kategori/', '/blogg/kategori//']) {
+      const res = await get(path);
+      assert.equal(res.status, 404, path);
+      assert.match(res.text, /Siden ble ikke funnet/, path);
+      assert.equal(res.text.includes('Harbor notes'), false, path);
+    }
+  }, { seed: trackerSeed(), posts });
+});
+
+test('a prototype-style category slug is not found', async () => {
+  await withTrackerSite(async ({ get }) => {
+    for (const slug of ['__proto__', 'constructor', 'toString']) {
+      const res = await get(`/blogg/kategori/${slug}`);
+      assert.equal(res.status, 404, slug);
+      assert.match(res.text, /Siden ble ikke funnet/, slug);
+      assert.equal(res.text.includes('Harbor notes'), false, slug);
+    }
+  }, { seed: trackerSeed(), posts });
+
+  const stored = [
+    ...posts,
+    { title: 'Proto post', slug: 'proto-post', categories: ['constructor'], status: 'published', publishedAt: '2026-03-05T08:00:00.000Z' },
+  ];
+  await withTrackerSite(async ({ get }) => {
+    const res = await get('/blogg/kategori/constructor');
+    assert.equal(res.status, 200);
+    assert.deepEqual(titles(res.text), ['Proto post']);
+    assert.equal((await get('/blogg/kategori/__proto__')).status, 404);
+  }, { seed: trackerSeed(), posts: stored });
+});
+
+test('a very long category segment answers 404 quickly', async () => {
+  await withTrackerSite(async ({ get }) => {
+    const started = Date.now();
+    const res = await get(`/blogg/kategori/${'abcdefghij'.repeat(400)}`);
+    assert.equal(res.status, 404);
+    assert.match(res.text, /Siden ble ikke funnet/);
+    assert.ok(Date.now() - started < 5000, 'a 4000-letter segment took more than 5 seconds');
+  }, { seed: trackerSeed(), posts });
+});
+
+test('a percent-encoded slash in the segment is not an archive', async () => {
+  await withTrackerSite(async ({ get }) => {
+    for (const path of ['/blogg/kategori/workshop%2Fextra', '/blogg/kategori/workshop%2F']) {
+      const res = await get(path);
+      assert.equal(res.status, 404, path);
+      assert.match(res.text, /Siden ble ikke funnet/, path);
+      assert.equal(res.text.includes('Harbor notes'), false, path);
+    }
+  }, { seed: trackerSeed(), posts });
+});
+
 test('a category archive without an seo block noindexes one public post and indexes two', async () => {
   const rows = [
     { title: 'Harbor notes', slug: 'harbor-notes', categories: ['workshop'], status: 'published', publishedAt: '2026-03-02T08:00:00.000Z' },
