@@ -272,7 +272,7 @@ export function isBuyable(product, { allowPreorder = true, allowPlans = false } 
 export function subscriptionTerms(product) {
   if (!product) return null;
   const stored = product.kind || '';
-  if (stored === 'service' || stored === 'subscription' || stored === '') {
+  if (planKindAllowed(product)) {
     const offer = planOffer(product, { subscriptions: true, checkout: true });
     if (offer?.buyable) return { ...offer.subscription };
   }

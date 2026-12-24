@@ -5,7 +5,7 @@ import { normalizeShopSettings } from '../server/shop/settings.js';
 import { priceCart } from '../server/shop/pricing.js';
 import { productFragment } from '../server/shop/fragments.js';
 import { productPage } from '../server/shop/pages.js';
-import { findVariant, isBuyable, isSubscription, variantPricing } from '../server/shop/product.js';
+import { findVariant, isBuyable, isSubscription, subscriptionTerms, variantPricing } from '../server/shop/product.js';
 import { clampTrialDays, planIncludedItems, planOffer, renderPlanIncludedHtml } from '../server/view-models/plans.js';
 
 const NOW = Date.parse('2026-10-18T12:00:00Z');
@@ -1094,16 +1094,37 @@ test('isBuyable stays true for a subscription, a service and an unset kind with 
     assert.equal(isBuyable(product, { allowPlans: true }), true, kind);
     assert.equal(isBuyable(product), false, kind);
   }
-  const blankKind = {
-    id: 'blank',
-    name: 'Nordlys Kontor',
-    price: 100,
-    kind: '',
-    plan: { interval: 'month', ctaMode: 'buy', trialDays: 7 },
-  };
-  assert.equal(blankKind.kind, '');
-  assert.equal(isBuyable(blankKind, { allowPlans: true }), true);
-  assert.equal(isBuyable(blankKind), false);
+  const blank = normalizeProduct({ id: 'blank', name: 'Nordlys Kontor', price: 100, plan: { interval: 'month', ctaMode: 'buy', trialDays: 7 } });
+  assert.equal(blank.kind, 'service');
+  assert.equal(isBuyable(blank, { allowPlans: true }), true);
+  assert.equal(isBuyable(blank), false);
+  // normalizeProduct never stores an empty kind, so the empty stored kind is checked on a raw object.
+  const rawEmptyKind = { id: 'raw-blank', name: 'Nordlys Kontor', price: 100, kind: '', plan: { interval: 'month', ctaMode: 'buy', trialDays: 7 } };
+  assert.equal(isBuyable(rawEmptyKind, { allowPlans: true }), true);
+  assert.equal(isBuyable(rawEmptyKind), false);
+  assert.notEqual(subscriptionTerms(rawEmptyKind), null);
+});
+
+test('subscriptionTerms and isBuyable accept the same stored kinds', () => {
+  const plan = { interval: 'month', ctaMode: 'buy', trialDays: 7 };
+  const offered = new Set(['subscription', 'service']);
+  // An empty stored kind is left out: normalizeProduct never stores one (see the test above).
+  for (const kind of ['subscription', 'service', 'physical', 'digital', 'giftcard', 'booking']) {
+    const product = normalizeProduct({
+      id: kind,
+      name: 'Nordlys Kontor',
+      productType: 'tiers',
+      price: 100,
+      kind,
+      digitalFiles: kind === 'digital' ? [{ id: 'file', name: 'handbok.pdf', file: 'handbok.pdf' }] : undefined,
+      giftcard: kind === 'giftcard' ? { amounts: [500] } : undefined,
+      plan,
+    });
+    assert.equal(product.kind, kind);
+    const terms = subscriptionTerms(product);
+    assert.equal(terms !== null, offered.has(kind), kind);
+    assert.equal(isBuyable(product, { allowPlans: true }), terms !== null, kind);
+  }
 });
 
 test('a plain physical product without a plan is still buyable', () => {
