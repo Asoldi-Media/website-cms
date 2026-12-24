@@ -2982,7 +2982,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
                 toldFeatureOff = true;
                 console.log(`[local-blog] ${siteKey} skipped: the feature blog.autoPosts is not on for this site, so no automatic posts are written.`);
             }
-            else if (result?.skipped && !['not-due', 'feature-off', 'queue-pull'].includes(result.skipped))
+            else if (result?.skipped && !['not-due', 'feature-off', 'queue-pull', 'legacy-off'].includes(result.skipped))
                 console.log(`[local-blog] ${siteKey} skipped: ${result.skipped}`);
         });
     }
