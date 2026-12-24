@@ -805,3 +805,72 @@ test('a segment name strips bidi overrides and line separators', async () => {
     assert.equal(text.includes('\u200B'), false);
   });
 });
+
+const EMOJI = String.fromCodePoint(0x1F600);
+
+test('a segment name cut at the limit never splits an emoji', async () => {
+  await withDir((dir) => {
+    const store = createSegmentStore({ dataPath: dir, clock: () => NOW });
+    const file = emailSegmentsPath(dir);
+    mkdirSync(path.dirname(file), { recursive: true });
+    const stored = `${'A'.repeat(79)}${EMOJI}bc`;
+    writeFileSync(file, JSON.stringify({ version: 1, items: [{ id: 'seg_emoji', name: stored, filters: {}, createdAt: AT, updatedAt: AT }] }));
+    const expected = `${'A'.repeat(79)}${EMOJI}`;
+    const got = store.get('seg_emoji');
+    assert.equal(got.ok, true, JSON.stringify(got));
+    assert.equal(got.segment.name.isWellFormed(), true);
+    assert.equal(got.segment.name, expected);
+    const listed = store.list();
+    assert.equal(listed.items[0].name.isWellFormed(), true);
+    assert.equal(listed.items[0].name, expected);
+  });
+});
+
+test('a name of exactly the limit in emoji is kept whole', async () => {
+  await withDir((dir) => {
+    const store = createSegmentStore({ dataPath: dir, clock: () => NOW });
+    const limit = EMOJI.repeat(80);
+    const made = store.create({ name: limit, filters: {} });
+    assert.equal(made.ok, true, JSON.stringify(made));
+    assert.equal(made.segment.name, limit);
+    assert.equal(store.get(made.segment.id).segment.name, limit);
+    const over = store.create({ name: EMOJI.repeat(81), filters: {} });
+    assert.equal(over.ok, false);
+    assert.equal(over.code, 'bad_value');
+    assert.equal(over.field, 'name');
+  });
+});
+
+test('a dropped filter key is clipped by whole characters', () => {
+  const inside = `${'k'.repeat(39)}${EMOJI}tail`;
+  const after = `${'k'.repeat(40)}${EMOJI}`;
+  const refused = normalizeFilters({ [inside]: 1, [after]: 1 });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, 'unknown_keys');
+  assert.deepEqual(refused.dropped, [`${'k'.repeat(39)}${EMOJI}`, 'k'.repeat(40)]);
+  for (const key of refused.dropped) {
+    assert.equal(key.isWellFormed(), true, key);
+    assert.equal(Array.from(key).length <= 40, true, key);
+  }
+});
+
+test('plain text keeps its old cut', async () => {
+  await withDir((dir) => {
+    const store = createSegmentStore({ dataPath: dir, clock: () => NOW });
+    const file = emailSegmentsPath(dir);
+    mkdirSync(path.dirname(file), { recursive: true });
+    const row = (id, name) => ({ id, name, filters: {}, createdAt: AT, updatedAt: AT });
+    writeFileSync(file, JSON.stringify({
+      version: 1,
+      items: [
+        row('seg_ascii', 'B'.repeat(90)),
+        row('seg_bmp', '\u00F8'.repeat(90)),
+        row('seg_padded', `  ${'C'.repeat(80)}  `),
+      ],
+    }));
+    assert.equal(store.get('seg_ascii').segment.name, 'B'.repeat(80));
+    assert.equal(store.get('seg_bmp').segment.name, '\u00F8'.repeat(80));
+    assert.equal(store.get('seg_padded').segment.name, 'C'.repeat(80));
+    assert.deepEqual(store.list().items.map((item) => item.name), ['B'.repeat(80), '\u00F8'.repeat(80), 'C'.repeat(80)]);
+  });
+});

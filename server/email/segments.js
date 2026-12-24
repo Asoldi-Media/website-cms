@@ -42,8 +42,14 @@ const FILTER_KEYS = new Set(['orders', 'lastOrder', 'tags', 'listIds']);
 /** Lower-cased tag text that is never a match, so a prototype name cannot hit a contact. */
 const NEVER_TAG = new Set(['__proto__', 'constructor', 'tostring']);
 
+/** The first `max` characters (code points), so a cut never splits a surrogate pair. */
+function clip(text, max) {
+    // max code points never need more than 2 * max UTF-16 units, so a long input is not copied whole.
+    return Array.from(text.slice(0, max * 2)).slice(0, max).join('');
+}
+
 function clean(value, max = 80) {
-    return String(value ?? '').trim().slice(0, max);
+    return clip(String(value ?? '').trim(), max);
 }
 
 function cleanName(value) {
@@ -52,7 +58,7 @@ function cleanName(value) {
 
 /** A key named in an error: no controls or bidi overrides, and short enough to print. */
 function droppedKey(key) {
-    return key.replace(/[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu, '').slice(0, DROPPED_LEN);
+    return clip(key.replace(/[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu, ''), DROPPED_LEN);
 }
 
 function plain(value) {
@@ -386,7 +392,7 @@ function toStored(row) {
         return null;
     return {
         id,
-        name: name.slice(0, NAME_MAX),
+        name: clip(name, NAME_MAX),
         filters: normalized.filters,
         createdAt: clean(row.createdAt, 40),
         updatedAt: clean(row.updatedAt, 40),
@@ -484,7 +490,7 @@ export function createSegmentStore({ dataPath, clock = () => Date.now() } = {}) 
             const name = cleanName(has(body, 'name') ? body.name : '');
             if (!name)
                 return { ok: false, code: 'missing_name', field: 'name' };
-            if (name.length > NAME_MAX)
+            if (Array.from(name).length > NAME_MAX)
                 return bad('name');
             out.name = name;
         }
