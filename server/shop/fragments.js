@@ -4,7 +4,7 @@
  */
 import { formatLocal } from './bookings.js';
 import { minorFactor } from './money.js';
-import { productVariants, variantLabel, variantPricing, variantStockQty } from './product.js';
+import { productVariants, subscriptionTerms, variantLabel, variantPricing, variantStockQty } from './product.js';
 import { isPublicProduct } from '../catalog.js';
 import { descriptionText } from '../description.js';
 import { fmt, formatMinor, localizeSetting, storefrontStrings } from '../i18n/index.js';
@@ -178,7 +178,8 @@ function priceHtml(product, variant, currency, strings, now) {
   const s = table(strings);
   const pricing = variantPricing(product, variant, now);
   if (pricing.price == null) return '';
-  const suffix = product.kind === 'subscription' ? ` / ${esc(s.common.intervals[product.subscription.interval] || s.common.intervals.month)}` : '';
+  const terms = subscriptionTerms(product);
+  const suffix = terms ? ` / ${esc(s.common.intervals[terms.interval] || s.common.intervals.month)}` : '';
   const current = majorText(pricing.price, currency, s);
   if (!pricing.onSale) return `<p class="price">${current}${suffix}</p>`;
   const until = product.saleTo ? ` \u00b7 ${esc(fmt(s.product.saleUntil, { date: new Date(product.saleTo).toLocaleDateString(s.locale.intl) }))}` : '';
@@ -270,7 +271,7 @@ export function productBuyFragment({ product, settings, providers = [], strings,
     controls.push(`<p>${esc(slotLabel)}</p>${slotHtml}`);
     if (staff.length > 1) controls.push(`<label for="staff">${esc(s.product.staff)}</label><select id="staff" name="staffId"><option value="">${esc(s.product.firstAvailable)}</option>${staff.map((person) => `<option value="${esc(person.id)}">${esc(person.name)}</option>`).join('')}</select>`);
   }
-  if (product.kind !== 'giftcard' && product.kind !== 'subscription' && !(product.kind === 'booking' && product.booking.capacity <= 1)) {
+  if (product.kind !== 'giftcard' && !subscriptionTerms(product) && !(product.kind === 'booking' && product.booking.capacity <= 1)) {
     const stock = variantStockQty(product, chosen);
     const max = Math.min(settings.checkout.maxQuantity, product.maxPerOrder || Infinity, product.backorders !== 'yes' && typeof stock === 'number' ? Math.max(1, stock) : Infinity);
     const label = product.kind === 'booking' ? s.product.seats : s.product.quantity;
@@ -341,8 +342,9 @@ export function productFragment({ product, products = [], settings, providers = 
     ? `<section><h2>${esc(s.product.reviews)}${stars}</h2>${reviews.map((review) => `<article><span>${esc(s.product.star.repeat(review.rating))}${esc(s.product.starEmpty.repeat(5 - review.rating))}</span> <strong>${esc(review.name)}</strong>${review.verified ? ` <span>${esc(s.product.verified)}</span>` : ''}<p>${esc(review.text)}</p>${review.reply ? `<p>${esc(fmt(s.product.shopReply, { reply: review.reply }))}</p>` : ''}</article>`).join('') || `<p>${esc(s.product.noReviews)}</p>`}<details><summary>${esc(s.product.writeReview)}</summary><form method="post" action="/api/cms/reviews">${hiddenInput('product', product.id)}<label for="rv-r">${esc(s.product.rating)}</label><select id="rv-r" name="rating">${[5, 4, 3, 2, 1].map((n) => `<option value="${n}">${n} ${esc(s.product.star)}</option>`).join('')}</select><label for="rv-n">${esc(s.product.name)}</label><input id="rv-n" name="name" maxlength="80" required autocomplete="name"><label for="rv-e">${esc(s.product.emailHidden)}</label><input id="rv-e" type="email" name="email" maxlength="160" required autocomplete="email"><label for="rv-t">${esc(s.product.review)}</label><textarea id="rv-t" name="text" maxlength="2000" required autocomplete="off"></textarea><p>${esc(s.product.reviewModeration)}</p><button class="${btnClass(seed)}" type="submit">${esc(s.product.sendReview)}</button></form></details></section>`
     : '';
   const related = relatedProducts(product, products).slice(0, 4);
-  const subscription = product.kind === 'subscription'
-    ? `<p>${product.subscription.trialDays ? esc(fmt(s.product.trial, { days: product.subscription.trialDays })) : esc(s.product.renews)}</p>`
+  const terms = subscriptionTerms(product);
+  const subscription = terms
+    ? `<p>${terms.trialDays ? esc(fmt(s.product.trial, { days: terms.trialDays })) : esc(s.product.renews)}</p>`
     : '';
   return `${testNotice(settings, s)}${error ? noticeFragment(error, { tone: 'error' }) : ''}${image ? `<img src="${esc(image)}" alt="${esc(product.name)}">` : ''}<h1>${esc(product.name)}</h1>${product.subtitle ? `<p>${esc(product.subtitle)}</p>` : ''}${subscription}${productBuyFragment({ product, settings, providers, strings: s, routes, shopMode, variantId, date, slots, now, seed, notify, notified })}${product.description ? richText(product.description) : ''}${product.included?.length ? `<ul>${product.included.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>` : ''}${product.allergens ? `<p>${esc(fmt(s.product.allergens, { text: product.allergens }))}</p>` : ''}<p>${esc(s.product.vatIncluded)}</p>${reviewList}${productList(s.product.related, related, routes)}`;
 }

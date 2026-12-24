@@ -10,6 +10,8 @@ export function contentKindFromPath(urlPath) {
     const pathOnly = String(urlPath || '/').split('?')[0];
     if (/^\/products\/[^/]+\/?$/.test(pathOnly))
         return 'product-page';
+    if (/^\/(?:blog\/category|blogg\/kategori|blog\/kategori|blog\/kategorie)\/[^/]+\/?$/.test(pathOnly))
+        return 'blog-category';
     if (/^\/blog\/[^/]+\/?$/.test(pathOnly))
         return 'blog-post';
     if (/^\/products\/?$/.test(pathOnly))

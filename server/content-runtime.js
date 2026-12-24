@@ -129,11 +129,13 @@ function kindOf(){
   var p=location.pathname.replace(/\\/+$/,'')||'/';
   if (V2){
     if (ROUTES.product && patternRe(ROUTES.product).test(p)) return 'product-page';
+    if (ROUTES.blogCategory && patternRe(ROUTES.blogCategory).test(p)) return 'blog-category';
     if (ROUTES.blogPost && patternRe(ROUTES.blogPost).test(p)) return 'blog-post';
     if (ROUTES.productIndex && p===ROUTES.productIndex.replace(/\\/+$/,'')) return 'product-index';
     if (ROUTES.blogIndex && p===ROUTES.blogIndex.replace(/\\/+$/,'')) return 'blog-index';
   }
   if (/^\\/products\\/[^/]+$/.test(p)) return 'product-page';
+  if (/^\\/(?:blog\\/category|blogg\\/kategori|blog\\/kategori|blog\\/kategorie)\\/[^/]+$/.test(p)) return 'blog-category';
   if (/^\\/blog\\/[^/]+$/.test(p)) return 'blog-post';
   if (p==='/products') return 'product-index';
   if (p==='/blog') return 'blog-index';
@@ -481,6 +483,16 @@ function run(mode){
       var tpl2=document.querySelector('['+SLOT+'="listing.item"]');
       if (tpl2) hideExtra(tpl2.parentNode);
       cloneListing(posts, fillPostItem);
+    } else if (kind==='blog-category' && !(V2 && document.querySelector('[data-cms-listing]'))){
+      var tpl3=document.querySelector('['+SLOT+'="listing.item"]');
+      if (tpl3) hideExtra(tpl3.parentNode);
+      var want=lastSeg().toLowerCase();
+      cloneListing(posts.filter(function(post){
+        var list=post && post.categories;
+        if (!list || !list.length) return false;
+        for (var i=0;i<list.length;i++) if (String(list[i]).toLowerCase()===want) return true;
+        return false;
+      }), fillPostItem);
     }
   });
 }

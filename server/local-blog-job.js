@@ -5,6 +5,15 @@ import { dirname, join } from 'path';
 import { MONTHLY_QUOTA, SIX_HOURS_MS, acceptDraft, buildLocalBlogPrompt, emptyLedger, extractJsonObject, isPostDue, localBlogEnabled, monthKey, parseDraft, postsForMonth, topicKey, } from './local-blog.js';
 const DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions';
 const started = new Set();
+const LEGACY_OFF_VALUES = new Set(['off', '0', 'false', 'no']);
+/**
+ * True when LOCAL_BLOG_LEGACY_JOB is `off`, `0`, `false` or `no` (any case, spaces trimmed). Unset, empty and
+ * any other value keep the job on. The value is never logged or returned.
+ */
+export function legacyBlogJobOff(env = process.env) {
+    const value = String(env?.LOCAL_BLOG_LEGACY_JOB ?? '').trim().toLowerCase();
+    return LEGACY_OFF_VALUES.has(value);
+}
 function ledgerPath(dataPath) {
     return join(dataPath, 'cms', 'local-blog.json');
 }
@@ -88,9 +97,12 @@ async function writeWithDeepSeek({ env, brief, usedTopics, fetchImpl }) {
  * Write at most one due local-blog post, or skip with a reason. `featureOn()` (optional) says
  * whether automatic posts are an effective feature of this site; when it answers false nothing
  * is written ('feature-off'). `pullServes()` true means this site pulls posts instead, so this
- * writer does not run and does not call out ('queue-pull').
+ * writer does not run and does not call out ('queue-pull'). `legacyBlogJobOff(env)` is checked first ('legacy-off'):
+ * nothing is read, written or called.
  */
 export async function runLocalBlogOnce({ store, dataPath, hubUrl, siteKey, env = process.env, fetchImpl = fetch, now = new Date(), featureOn = null, pullServes = null, } = {}) {
+    if (legacyBlogJobOff(env))
+        return { ok: false, skipped: 'legacy-off' };
     if (!localBlogEnabled(env))
         return { ok: false, skipped: 'disabled' };
     // A site the queue pull serves does not also write local posts. Checked before any hub or model call.
@@ -145,6 +157,8 @@ export async function runLocalBlogOnce({ store, dataPath, hubUrl, siteKey, env =
 }
 /** Wait, then check the local-blog quota about every six hours. */
 export function startLocalBlogScheduler(options = {}) {
+    if (legacyBlogJobOff(options.env || process.env))
+        return { started: false, skipped: 'legacy-off' };
     if (!localBlogEnabled(options.env || process.env))
         return { started: false };
     const key = String(options.siteKey || '');

@@ -434,6 +434,8 @@ export function createEventBus({ dataPath, clock = () => Date.now(), log = conso
         running: () => dispatching,
         /** Whether a durable subscriber is registered in this process (the dispatch job runs only then). */
         hasDurable: () => [...subscribers.values()].some((s) => s.durable),
+        /** Keep the dispatch lock fresh during a long handler. False when this process does not hold it. */
+        refreshLock: () => lock.refresh(),
     };
     for (const plugin of busPlugins) {
         try {

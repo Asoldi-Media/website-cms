@@ -22,6 +22,7 @@ const load = Object.freeze({
   orders: () => import('../panels/orders/screens.jsx'),
   products: () => import('../panels/products/screens.jsx'),
   shop: () => import('../panels/shop/screens.jsx'),
+  bookings: () => import('../panels/bookings/screens.jsx'),
   customers: () => import('../panels/customers/screens.jsx'),
   blog: () => import('../panels/blog/screens.jsx'),
   marketing: () => import('../panels/marketing/screens.jsx'),
@@ -72,7 +73,9 @@ export const ROUTES = Object.freeze([
   route('/customers', { id: 'customers', group: 'customers', label: 'nav.customers', feature: 'shop', tab: 'customers', nav: true, load: load.customers, screen: 'CustomersScreen' }),
   route('/customers/:id', { id: 'customers.item', group: 'customers', label: 'nav.customers', feature: 'shop', tab: 'customers', load: load.customers, screen: 'CustomersScreen' }),
 
-  route('/bookings', { id: 'bookings', group: 'bookings', label: 'nav.bookings', feature: 'shop.bookings', tab: 'bookings', nav: true, load: load.shop, screen: 'BookingsScreen' }),
+  // The older list (create, reschedule, paid, finished statuses) stays beside the calendar.
+  route('/bookings/legacy', { id: 'bookings-legacy', group: 'bookings', label: 'nav.bookings', feature: 'shop.bookings', tab: 'bookings', load: load.shop, screen: 'BookingsScreen' }),
+  route('/bookings', { id: 'bookings', group: 'bookings', label: 'nav.bookings', feature: 'shop.bookings', tab: 'bookings', nav: true, load: load.bookings, screen: 'BookingsScreen' }),
 
   route('/blog', { id: 'blog', group: 'content', label: 'nav.blog', feature: 'blog', tab: 'blog', nav: true, load: load.blog, screen: 'BlogScreen' }),
   route('/blog/:id', { id: 'blog.item', group: 'content', label: 'nav.blog', feature: 'blog', tab: 'blog', load: load.blog, screen: 'BlogScreen' }),
@@ -112,6 +115,8 @@ export const ROUTES = Object.freeze([
   route('/settings/email', { id: 'settings.email', group: 'settings', label: 'settings.email', feature: 'email', tab: 'settings', owner: true, nav: true, load: load.email, screen: 'EmailSettingsScreen' }),
   route('/settings/integrations', { id: 'settings.integrations', group: 'settings', label: 'settings.integrations', feature: 'integrations.scripts', tab: 'settings', nav: true, load: load.settings, screen: 'IntegrationsScreen' }),
   route('/settings/integrations/meta', { id: 'settings.integrations.meta', group: 'settings', label: 'settings.meta', feature: 'integrations.metaCapi', tab: 'settings', nav: true, load: load.settings, screen: 'MetaScreen' }),
+  route('/settings/integrations/webhooks', { id: 'settings.integrations.webhooks', group: 'settings', label: 'settings.webhooks', feature: 'integrations.webhooks', tab: 'settings', nav: true, load: load.settings, screen: 'WebhooksScreen' }),
+  route('/settings/integrations/api-keys', { id: 'settings.integrations.apiKeys', group: 'settings', label: 'settings.apiKeys', feature: 'integrations.apiKeys', tab: 'settings', owner: true, nav: true, load: load.settings, screen: 'ApiKeysScreen' }),
   route('/settings/features', { id: 'settings.features', group: 'settings', label: 'settings.features', tab: 'settings', nav: true, load: load.settings, screen: 'FeaturesScreen' }),
   route('/settings/shop-status', { id: 'settings.shopStatus', group: 'settings', label: 'settings.shopStatus', feature: 'shop', tab: 'settings', nav: true, load: load.settings, screen: 'ShopStatusScreen' }),
   route('/settings/store', { id: 'settings.store', group: 'settings', label: 'settings.store', feature: 'shop', tab: 'settings', nav: true, load: load.settings, screen: 'ShopSettingsScreen', section: 'store' }),

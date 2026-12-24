@@ -62,26 +62,60 @@ export function pagerHtml({ page = 1, pages = 1, basePath = '/', strings } = {})
   return `<nav class="cms-pager" aria-label="${esc(s.content.pagerLabel)}">${links.join(' ')}</nav>`;
 }
 
+/** Display name of a stored category slug: hyphens become spaces, the first letter is upper case. */
+export function postCategoryLabel(slug) {
+  const text = String(slug || '').replace(/-/g, ' ');
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : '';
+}
+
+function blogCategoryHref(slug, routes) {
+  return buildPath('blogCategory', { slug }, routes) || '';
+}
+
+/** Category archive links. Empty unless category links are on, the post stores categories, and the archive route resolves. */
+function postCategoryLinks(post, ctx, routes) {
+  if (ctx?.blogCategoryLinks !== true || !Array.isArray(post?.categories)) return '';
+  const links = [];
+  for (const slug of post.categories) {
+    const href = slug ? blogCategoryHref(slug, routes) : '';
+    if (!href) continue;
+    links.push(`<a href="${esc(href)}">${esc(postCategoryLabel(slug))}</a>`);
+  }
+  return links.length ? `<p class="cms-post__categories">${links.join(', ')}</p>` : '';
+}
+
+function postListItem(post, ctx, routes) {
+  const href = buildPath('blogPost', { slug: post.slug }, routes) || '/';
+  const when = formatDate(post.publishedAt, { locale: ctx?.locale });
+  const excerpt = postExcerpt(post);
+  return `<li class="cms-post"><h2><a href="${esc(href)}">${esc(post.title)}</a></h2>${when ? `<p class="cms-post__date">${esc(when)}</p>` : ''}${excerpt ? `<p>${esc(excerpt)}</p>` : ''}${postCategoryLinks(post, ctx, routes)}</li>`;
+}
+
 /** The post listing with title, date and excerpt. `pager` is the nav html of a paged listing. */
 export function blogIndexFragment({ posts = [], ctx, routes, strings, pager = '' } = {}) {
   const s = table(strings);
-  const items = posts.map((post) => {
-    const href = buildPath('blogPost', { slug: post.slug }, routes) || '/';
-    const when = formatDate(post.publishedAt, { locale: ctx.locale });
-    const excerpt = postExcerpt(post);
-    return `<li class="cms-post"><h2><a href="${esc(href)}">${esc(post.title)}</a></h2>${when ? `<p class="cms-post__date">${esc(when)}</p>` : ''}${excerpt ? `<p>${esc(excerpt)}</p>` : ''}</li>`;
-  });
+  const items = posts.map((post) => postListItem(post, ctx, routes));
   return `<h1>${esc(s.content.postsTitle)}</h1>${items.length ? `<ul class="cms-posts">${items.join('')}</ul>${pager}` : `<p>${esc(s.content.noPosts)}</p>`}`;
 }
 
+/** One category's posts. The heading names the category. `pager` is the same nav as the blog index. */
+export function blogCategoryFragment({ category = null, posts = [], ctx, routes, strings, pager = '' } = {}) {
+  const s = table(strings);
+  if (!category) return `<h1>${esc(s.content.categoryNotFoundTitle)}</h1><p>${esc(s.content.categoryNotFoundBody)}</p>`;
+  const items = posts.map((post) => postListItem(post, ctx, routes));
+  const list = items.length ? `<ul class="cms-posts">${items.join('')}</ul>${pager}` : `<p>${esc(s.content.noPosts)}</p>`;
+  return `<h1>${esc(fmt(s.content.categoryTitle, { name: category.name }))}</h1>${list}`;
+}
+
 /** One post, or the not-found text when `post` is null. */
-export function postFragment({ post = null, ctx, strings } = {}) {
+export function postFragment({ post = null, ctx, routes, strings } = {}) {
   const s = table(strings);
   if (!post) return `<h1>${esc(s.content.postNotFoundTitle)}</h1><p>${esc(s.content.postNotFoundBody)}</p>`;
   const when = formatDate(post.publishedAt, { locale: ctx.locale });
   const meta = [when, post.authorName].filter(Boolean).map(esc).join(' · ');
   const cover = safeUrl(post.featuredImage);
-  return `<article><h1>${esc(post.title)}</h1>${meta ? `<p class="cms-post__meta">${meta}</p>` : ''}${cover ? `<img src="${esc(cover)}" alt="">` : ''}${guardNetworkLinks(renderBlocks(post.blocks, post.auto ? sanitizePulled : undefined), ctx?.departedNetworkHosts)}</article>`;
+  const categories = postCategoryLinks(post, ctx, routes);
+  return `<article><h1>${esc(post.title)}</h1>${categories}${meta ? `<p class="cms-post__meta">${meta}</p>` : ''}${cover ? `<img src="${esc(cover)}" alt="">` : ''}${guardNetworkLinks(renderBlocks(post.blocks, post.auto ? sanitizePulled : undefined), ctx?.departedNetworkHosts)}</article>`;
 }
 
 /** The text of a page that does not exist. */
