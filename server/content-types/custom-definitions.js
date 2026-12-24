@@ -69,6 +69,7 @@ analytics attribution auth capabilities catalog categories collections config co
 content-pages custom-fields email-templates features feeds forms hub-enroll-proof leads lists
 media orders pages posts settings site site-edits submissions upload
 angreskjema change-requests discount downloads email health legal payments reviews wizards
+v1
 `.trim().split(/\s+/));
 
 function isPlain(value) {

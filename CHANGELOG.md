@@ -1,14 +1,14 @@
 # Changelog
 
-## Unreleased
+## 2.4.2 (unreleased)
 
 - Existing version 2 sites that have a `blog` block and do not set `categoryLinks` start showing category links on upgrade (post cards, post pages, filter links). `categoryLinks: false` turns them off. An admin save which writes the normalized seed back stores `categoryLinks: true`. An explicit `true` stays true, and a value that is not a boolean is dropped. A version 2 seed with no `blog` object, and every version 1 seed, stay without the field. The seed file is not rewritten on its own; the default is applied when the seed is read.
 - A blog category archive with fewer than two public posts is `noindex,follow`. The sitemap lists a category only when it has at least two public posts and the path is indexable. The canonical URL is the archive itself (page 2 and later add `?page=`), not the blog index. Blog index page 2 and later canonicalise to the index path with `?page=N` (the English default is `/blog?page=N`). The page carries `CollectionPage` JSON-LD whose `mainEntity` is an `ItemList` of the public posts. See [docs/site-routes.md](docs/site-routes.md).
+- API keys (`integrations.apiKeys`): the owner can issue a key for a cash register or a stock system. The key reads products, stock, orders and customers under `/api/cms/v1`. See [docs/api-v1.md](docs/api-v1.md).
 
 ## 2.4.1 (2026-12-08)
 
 - A site now also counts as one that existed before the upgrade when it has visit statistics files in `cms/analytics-events/`, a JSON store in `cms/email/`, a file in `cms/uploads/`, a file the site made directly in `cms/private/` (change requests, download files, archived test orders), or a migration ledger run by an earlier version that did not fail (each migration asks about its own train). A 2.3.0 brochure site with no saved data therefore gets the 2.4.0 dark defaults (change requests, consent, generated legal pages, back-in-stock mail and the product feed pinned off) instead of the new-site defaults, so generated `/personvern` and `/informasjonskapsler` pages no longer appear next to the template's own privacy page. A new site stays new on its first boot and on later boots of the same version, also after a failed first boot that served: the migration ledger now records (`firstBoot`) whether the site had data when the ledger was created. A site that already ran 2.4.0 keeps what that run decided; pin its keys by hand if they are wrong.
-- API keys (`integrations.apiKeys`): the owner can issue a key for a cash register or a stock system. The key reads products, stock, orders and customers under `/api/cms/v1`. See [docs/api-v1.md](docs/api-v1.md).
 
 ## 2.4.0 (2026-12-06)
 
