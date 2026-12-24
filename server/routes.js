@@ -30,6 +30,7 @@ import { embedRuntimeScript } from './consent/embeds.js';
 import { CONSENT_COOKIE, CONSENT_MAX_AGE_SEC, readConsent, saveConsent, setVisitorCookie } from './consent/cookies.js';
 import { consentRuntimeScript } from './integrations/consent-runtime.js';
 import { configureMetaCapi, listCapiDeliveries, sendMetaTestEvent, syncMetaCapi } from './integrations/meta-capi.js';
+import { mountApiV1 } from './api-v1.js';
 import { createIntegrationSettings, integrationView, setIntegrationsProvider } from './integrations/scripts.js';
 import { clearTouch, rememberTouch } from './attribution.js';
 import { analyticsTrackerScript, rangeFromPreset as analyticsRangeFromPreset, summarizeTrafficEvents } from './analytics-tracker.js';
@@ -2811,6 +2812,15 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     const privacy = createPrivacyRegistry({ dataPath: resolvedDataPath, clock });
     privacyHeartbeat = () => privacy.retentionHeartbeat();
     registerBuiltInStores(privacy, { store, shop, events, emailEngine, analyticsEvents, clock });
+    const apiV1 = mountApiV1(router, {
+        dataPath: resolvedDataPath,
+        clock,
+        store,
+        shop,
+        ownerAuth: allow(),
+        featureOn: () => featureStore.isEffective(hubConfig.peek() || configFallback(), 'integrations.apiKeys') === true,
+        privacy,
+    });
     const supportAudit = (entry) => {
         try {
             sso.audit(entry);
@@ -2935,6 +2945,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     // Timed work (scheduler.js): heartbeat, backup prune, event delivery and compaction, the block log, the seed's
     // settings, local posts, the post pull, and the change-request outbox.
     scheduler.register({ id: 'heartbeat', everyMs: HEARTBEAT_EVERY_MS }, () => sendHeartbeat(), { atBoot: true });
+    apiV1.registerJobs(scheduler);
     scheduler.register({ id: 'blog.queuePull', everyMs: SIX_HOURS_MS }, () => blogPull.run(), { atBoot: true, when: () => blogPull.serves() });
     scheduler.register({ id: 'changeRequests.outbox', everyMs: 60 * 1000 }, () => changeRequests.flush(), { when: () => changeRequests.pending() });
     scheduler.register({ id: 'backups.prune', everyMs: 24 * 60 * 60 * 1000 }, ({ now }) => {

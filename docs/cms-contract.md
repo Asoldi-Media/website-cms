@@ -153,3 +153,20 @@ answers with `hub.checkedAt` null.
   `none`; a site without a hub link uses its local or fallback config). Health never calls the hub for it, so it stays
   `''` after a start until the CMS has read its hub config once (any `GET /api/cms/config` or admin request does, and
   so does the scheduler's first heartbeat about 10 seconds after start).
+
+## Keys for other systems
+
+From 2.4.0 a site can issue keys for a cash register or a stock system. The feature is `integrations.apiKeys`.
+While it is not effective, these routes answer the same way as any other feature that is off. The behaviour is
+described in [api-v1.md](api-v1.md).
+
+| Method | Path |
+|---|---|
+| GET | `/api/cms/v1/products` |
+| PATCH | `/api/cms/v1/products/:id/stock` |
+| GET | `/api/cms/v1/orders` |
+| GET | `/api/cms/v1/customers` |
+| GET | `/api/cms/admin/api-keys` |
+| POST | `/api/cms/admin/api-keys` |
+| DELETE | `/api/cms/admin/api-keys/:id` |
+| GET | `/api/cms/admin/api-keys/access-log` |

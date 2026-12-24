@@ -282,6 +282,7 @@
   "settings.privacy": "Privacy",
   "settings.integrations": "Scripts and tracking",
   "settings.meta": "Meta conversions",
+  "settings.apiKeys": "API keys",
   "settings.legal": "Legal pages",
   "settings.email": "Email",
 
