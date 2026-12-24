@@ -4,7 +4,8 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
@@ -633,6 +634,55 @@ test('an old kept-aside copy older than 30 days is removed and a younger one is 
     assert.equal(readFileSync(path.join(secretsDir, 'api-access-log.jsonl'), 'utf8'), liveLog);
     assert.equal(readFileSync(secretsAside, 'utf8'), 'marker-secrets-aside-quill');
     assert.equal(readFileSync(decoy, 'utf8'), 'marker-decoy-quill');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** A secrets copy holding one placeholder key, and the legacy path of the same file. The key text is invented. */
+function asideSetup(root) {
+  const legacyDir = path.join(root, 'cms', 'private');
+  const secretsDir = cmsSecretsDir(root);
+  mkdirSync(secretsDir, { recursive: true });
+  mkdirSync(legacyDir, { recursive: true });
+  const secret = 'test-key-0001-test-key-0001-test-key-0001';
+  const hash = createHash('sha256').update(secret).digest('hex');
+  const secretsKeys = JSON.stringify({ v: 1, keys: [{ id: 'testkey1', label: 'Till', scopes: ['products:read'], secretHash: hash, createdAt: '2026-01-01T00:00:00.000Z', lastUsedAt: null, revokedAt: null }] });
+  const secretsFile = path.join(secretsDir, 'api-keys.json');
+  writeFileSync(secretsFile, secretsKeys);
+  return { legacy: path.join(legacyDir, 'api-keys.json'), secretsFile, secretsKeys, key: `cmsk_testkey1_${secret}` };
+}
+
+test('a legacy file last changed over 30 days ago is removed on the same pass that sets it aside', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'asoldi-api-keys-aside-stale-'));
+  try {
+    const { legacy, secretsFile, secretsKeys, key } = asideSetup(root);
+    writeFileSync(legacy, 'marker-legacy-stale-0001');
+    const staleAt = new Date(Date.now() - 31 * DAY);
+    utimesSync(legacy, staleAt, staleAt);
+    const keys = createApiKeys({ dataPath: root, clock: () => 1_000 });
+    assert.equal(existsSync(legacy), false);
+    assert.equal(existsSync(`${legacy}.old`), false);
+    assert.equal(readFileSync(secretsFile, 'utf8'), secretsKeys);
+    assert.equal((await keys.authenticate(key))?.id, 'testkey1');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a recently changed legacy file stays as a kept-aside copy', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'asoldi-api-keys-aside-fresh-'));
+  try {
+    const { legacy, secretsFile, secretsKeys } = asideSetup(root);
+    const legacyBytes = '{"v":1,"keys":[{"id":"oldkey01","label":"Old"}]}';
+    writeFileSync(legacy, legacyBytes);
+    const freshAt = new Date(Date.now() - 3 * DAY);
+    utimesSync(legacy, freshAt, freshAt);
+    createApiKeys({ dataPath: root, clock: () => 1_000 });
+    assert.equal(existsSync(legacy), false);
+    assert.equal(readFileSync(`${legacy}.old`, 'utf8'), legacyBytes);
+    assert.ok(Math.abs(statSync(`${legacy}.old`).mtimeMs - freshAt.getTime()) < 1000, 'the rename keeps the modified time');
+    assert.equal(readFileSync(secretsFile, 'utf8'), secretsKeys);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

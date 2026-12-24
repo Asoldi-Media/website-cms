@@ -8,7 +8,9 @@
  * The key file and the access log live in cms/private/secrets (a shop file name cannot contain a
  * slash, so the shop file routes cannot reach them). A copy left in cms/private from an older
  * version is moved on read. When the secrets copy is already there, the old file is renamed
- * to <name>.old. A <name>.old older than 30 days is removed on the same pass.
+ * to <name>.old. The age is the legacy file's last-modified time, which the rename keeps (it is
+ * not the time the file was set aside): a file last changed over 30 days ago is removed on the
+ * same pass, and a recently changed one stays until 30 days after its last change.
  *
  * Customers and orders each write one row per call to the access log:
  * { keyId, at, count, ipHash }. ipHash is the site's salted HMAC of the client address
@@ -121,7 +123,12 @@ function adoptLegacyFile(dataPath, name) {
     }
 }
 
-/** A `<name>.old` in the legacy folder is removed once its modified time is older than 30 days. */
+/**
+ * A `<name>.old` in the legacy folder is removed once its modified time is older than 30 days.
+ * That time is the legacy file's last change: the rename in adoptLegacyFile keeps it. So an old
+ * file can go on the same pass that sets it aside, and a recently changed one stays until 30 days
+ * after its last change.
+ */
 function dropExpiredAside(dataPath, name) {
     const aside = `${legacyPrivatePath(dataPath, name)}.old`;
     try {
