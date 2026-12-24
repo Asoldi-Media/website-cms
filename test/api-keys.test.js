@@ -429,7 +429,9 @@ test('failed authentications are limited per address, expire, and the map stays 
 });
 
 test('shop file routes never list or send the key file or the access log', async () => {
-  await withShop(async ({ base, root, admin }) => {
+  await withShop(async ({ base, root, admin, cms }) => {
+    // The first request wakes the scheduler, whose access log trim moves a legacy key file out of this folder. Let that tick finish before the legacy files are written.
+    await cms.scheduler.tick();
     const dir = path.join(root, 'cms', 'private');
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, 'api-keys.json'), 'marker-keys-file');
