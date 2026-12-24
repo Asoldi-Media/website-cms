@@ -1169,7 +1169,8 @@
       "since": "2.5.0",
       "requester": "content",
       "implementedBy": "content",
-      "note": "Moved to 2.5.0: not shipped in 2.4.0."
+      "liveEarly": true,
+      "note": "Shipped with the category archive before 2.5.0."
     },
     {
       "name": "data-cms-field",

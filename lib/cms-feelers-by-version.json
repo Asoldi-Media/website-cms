@@ -460,7 +460,8 @@
         "legalTerms",
         "legalPrivacy",
         "legalCookies",
-        "partners"
+        "partners",
+        "blogCategory"
       ],
       "funnelModes": [
         "bind",

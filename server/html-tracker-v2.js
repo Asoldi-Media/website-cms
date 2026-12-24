@@ -7,9 +7,9 @@
 import { createHash } from 'crypto';
 import { readFileSync, statSync } from 'fs';
 import { extname, join, relative, sep } from 'path';
-import { isPostPublic } from './blog.js';
+import { isPostPublic, slugify } from './blog.js';
 import { findPublicProduct, isPublicProduct } from './catalog.js';
-import { pagerHtml, blogIndexFragment, categoryFragment, notFoundFragment, postFragment, productIndexFragment, unavailableFragment } from './content-fragments.js';
+import { pagerHtml, blogCategoryFragment, blogIndexFragment, categoryFragment, notFoundFragment, postCategoryLabel, postFragment, productIndexFragment, unavailableFragment } from './content-fragments.js';
 import { isPublicAnalyticsEnabled } from './analytics-flag.js';
 import { storefrontLanguage, storefrontStrings } from './i18n/index.js';
 import { defaultRobotsForKind, renderInShell } from './page-shell.js';
@@ -27,6 +27,7 @@ const ENTITY_KINDS = Object.freeze({
   productIndex: 'product-index',
   blogPost: 'blog-post',
   blogIndex: 'blog-index',
+  blogCategory: 'blog-category',
 });
 const FUNNEL_KEYS = Object.freeze(['cart', 'checkout', 'orderConfirmation', 'account', 'booking']);
 const INDEX_KINDS = new Set(['product-index', 'blog-index']);
@@ -258,7 +259,7 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
     return send(req, res, seed, html, { validators: true });
   }
 
-  /** The five content kinds: template page filled, or shell with a fragment. */
+  /** Content kinds: a bound template page filled, or the shell with a fragment. */
   async function renderEntity(req, res, next, seed, cms, routes, match) {
     const kind = ENTITY_KINDS[match.key];
     const slug = String(match.params.slug || '');
@@ -281,6 +282,21 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
       category = data.categories.find((row) => String(row.id) === slug) || null;
       items = category ? data.products.filter((row) => String(row.categoryId || '') === String(category.id)) : [];
       entity = category;
+    } else if (kind === 'blog-category') {
+      items = data.posts.filter((row) => Array.isArray(row.categories) && row.categories.includes(slug));
+      if (!items.length) {
+        const folded = slugify(slug);
+        // Case is the only alias: other spellings are not the stored slug.
+        if (folded !== slug && slug.toLowerCase() === folded && data.posts.some((row) => Array.isArray(row.categories) && row.categories.includes(folded))) {
+          const path = buildPath('blogCategory', { slug: folded }, routes);
+          if (path) {
+            res.redirect(301, `${path}${searchOf(req)}`);
+            return;
+          }
+        }
+      }
+      category = items.length ? { id: slug, name: postCategoryLabel(slug) } : null;
+      entity = category;
     } else if (kind === 'product-index') {
       items = data.products;
       entity = {};
@@ -288,15 +304,18 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
       items = data.posts;
       entity = {};
     }
-    // Paged blog index: only when the seed names a page size (blog.pageSize), so a seed without it renders as before.
+    // Paged blog index and category archive: only when the seed names a page size, so a seed without it renders as before.
     let pager = '';
-    if (kind === 'blog-index') {
+    let pageNumber = 1;
+    const listedCount = items.length;
+    if (kind === 'blog-index' || kind === 'blog-category') {
       const size = Math.floor(Number(seed?.blog?.pageSize));
       if (size >= 1 && size <= 100) {
         const pages = Math.max(1, Math.ceil(items.length / size));
         const raw = String(req.query?.page ?? '1');
         const page = /^[0-9]+$/.test(raw) ? Number(raw) : 0;
         if (page < 1 || page > pages) return renderNotFound(req, res, seed, cms);
+        pageNumber = page;
         items = items.slice((page - 1) * size, page * size);
         pager = pagerHtml({ page, pages, basePath: req.path.replace(/(.)\/+$/, '$1'), strings: copy });
       }
@@ -311,11 +330,13 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
     if (isSiteEditorRequest(req) && file) {
       return respond(req, res, seed, preparePublicHtml(readFileSync(file, 'utf8'), { editor: true, analytics: false, seed }), { validators: false });
     }
-    const head = contentHead(req, seed, data, kind, kindEntity(kind, entity, items, category, data));
+    // A thin archive is noindex even when no seo block builds the head.
+    const archiveRobots = kind === 'blog-category' && listedCount < 2 ? 'noindex,follow' : '';
+    const head = contentHead(req, seed, data, kind, kindEntity(kind, entity, items, category, data, { page: pageNumber, postCount: listedCount }));
     if (file) {
       const raw = readFileSync(file, 'utf8');
       const ctx = await fillContext(req, seed, cms, routes, { product, categoryId: category?.id || '', pageTitle: category?.name || '' });
-      const args = { products: data.products, posts: kind === 'blog-index' ? items : data.posts, categories: data.categories, ctx };
+      const args = { products: data.products, posts: kind === 'blog-index' || kind === 'blog-category' ? items : data.posts, categories: data.categories, ctx };
       let filled;
       if (kind === 'product-page') filled = fillProduct(raw, { product, ...args });
       else if (kind === 'blog-post') filled = fillPost(raw, { post, ...args });
@@ -324,18 +345,21 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
       // Without an seo block the template's demo title and tags must still go: a minimal head names the entity.
       let page = filled.html;
       if (pager) page = /<\/main>/i.test(page) ? page.replace(/<\/main>(?![\s\S]*<\/main>)/i, `${pager}</main>`) : page.replace(/<\/body>(?![\s\S]*<\/body>)/i, `${pager}</body>`);
-      const html = applySeoHead(page, head || plainHead(kind, entity, copy, await siteName(cms, seed)));
+      const html = applySeoHead(page, head || plainHead(kind, entity, copy, await siteName(cms, seed), archiveRobots));
       return send(req, res, seed, html, { validators: true });
     }
     const ctx = await fillContext(req, seed, cms, routes, { categoryId: category?.id || '' });
     let body;
     let title;
     if (kind === 'blog-post') {
-      body = postFragment({ post, ctx, strings: copy });
+      body = postFragment({ post, ctx, routes, strings: copy });
       title = post.title;
     } else if (kind === 'blog-index') {
       body = blogIndexFragment({ posts: items, ctx, routes, strings: copy, pager });
       title = copy.content.postsTitle;
+    } else if (kind === 'blog-category') {
+      body = blogCategoryFragment({ category, posts: items, ctx, routes, strings: copy, pager });
+      title = category.name;
     } else if (kind === 'product-category') {
       body = categoryFragment({ category, products: items, ctx, routes, strings: copy });
       title = category.name;
@@ -343,18 +367,18 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
       body = productIndexFragment({ products: items, categories: data.categories, ctx, routes, strings: copy });
       title = copy.content.productsTitle;
     }
-    const html = inShell(cms, seed, { title, body, kind, name: await siteName(cms, seed), head });
+    const html = inShell(cms, seed, { title, body, kind, name: await siteName(cms, seed), head, robots: archiveRobots });
     return send(req, res, seed, html, { validators: true });
   }
 
   /** The head of a template page when no seo block builds one: entity title and text replace the demo tags. */
-  function plainHead(kind, entity, copy, name) {
+  function plainHead(kind, entity, copy, name, robots = '') {
     const heading = entityTitle(kind, entity, copy);
     const text = String(entity.excerpt || entity.shortDescription || '').replace(/\s+/g, ' ').trim().slice(0, 200) || heading;
     return {
       title: `${heading} – ${name}`,
       description: text,
-      robots: defaultRobotsForKind(kind),
+      robots: robots || defaultRobotsForKind(kind),
       ogTags: [{ property: 'og:title', content: heading }, { property: 'og:description', content: text }],
     };
   }
@@ -362,17 +386,29 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
   function entityTitle(kind, entity, copy) {
     if (kind === 'product-page') return entity.name || entity.title || '';
     if (kind === 'blog-post') return entity.title || '';
-    if (kind === 'product-category') return entity.name || '';
+    if (kind === 'product-category' || kind === 'blog-category') return entity.name || '';
     return kind === 'blog-index' ? copy.content.postsTitle : copy.content.productsTitle;
   }
 
-  function kindEntity(kind, entity, items, category, data) {
+  function kindEntity(kind, entity, items, category, data, extra = {}) {
     if (kind === 'product-page') {
       const named = data.categories.find((row) => String(row.id) === String(entity.categoryId || ''));
       return named ? { ...entity, categoryName: named.name } : entity;
     }
     if (kind === 'blog-post') return entity;
     if (kind === 'product-category') return { ...entity, items, category: { id: category.id, name: category.name } };
+    if (kind === 'blog-category') {
+      return {
+        id: category.id,
+        slug: category.id,
+        name: category.name,
+        items,
+        postCount: extra.postCount,
+        page: extra.page || 1,
+        category: { id: category.id, name: category.name },
+      };
+    }
+    if (kind === 'blog-index') return { items, page: extra.page || 1 };
     return { items };
   }
 

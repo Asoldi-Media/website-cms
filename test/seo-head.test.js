@@ -321,6 +321,91 @@ test('applyHead rewrites ten head shapes once and leaves every other byte alone'
   assert.equal(noBodyOnce.includes('<p>x</p><svg><title>icon</title></svg>'), true);
 });
 
+test('a blog category archive uses its own title, canonical and CollectionPage, and a thin list is noindex', () => {
+  const posts = [
+    { title: 'Harbor notes', slug: 'harbor-notes', status: 'published' },
+    { title: 'Cedar bench', slug: 'cedar-bench', status: 'published' },
+    { title: 'Secret glaze', slug: 'secret-glaze', status: 'draft' },
+  ];
+  const category = { id: 'workshop', slug: 'workshop', name: 'Workshop', items: posts };
+  const head = buildContentHead({ kind: 'blog-category', entity: category, seed: seed() });
+  const index = buildContentHead({ kind: 'blog-index', entity: { title: 'Journal', items: posts }, seed: seed() });
+  assert.equal(head.title, `Workshop | ${BRAND}`);
+  assert.equal(head.description, 'Innlegg i Workshop');
+  assert.equal(head.canonical, 'https://example.com/blogg/kategori/workshop');
+  assert.equal(head.robots, 'index,follow');
+  assert.notEqual(head.canonical, index.canonical);
+  assert.equal((head.jsonLd.filter((row) => row['@type'] === 'ItemList')).length, 0);
+  const page = head.jsonLd.find((row) => row['@type'] === 'CollectionPage');
+  assert.equal(page.name, 'Workshop');
+  assert.equal(page.url, head.canonical);
+  assert.equal(page.mainEntity['@type'], 'ItemList');
+  assert.deepEqual(page.mainEntity.itemListElement.map((row) => ({ position: row.position, name: row.name, url: row.url })), [
+    { position: 1, name: 'Harbor notes', url: 'https://example.com/blogg/harbor-notes' },
+    { position: 2, name: 'Cedar bench', url: 'https://example.com/blogg/cedar-bench' },
+  ]);
+  const crumbs = head.jsonLd.find((row) => row['@type'] === 'BreadcrumbList');
+  assert.deepEqual(crumbs.itemListElement.map((row) => row.name), ['Hjem', 'Blogg', 'Workshop']);
+  assert.equal(crumbs.itemListElement[1].item, index.canonical);
+  assert.equal(crumbs.itemListElement[2].item, head.canonical);
+
+  const named = seed({
+    content: {
+      blogPost: { titleTemplate: '{title} | {brand}' },
+      productPage: { titleTemplate: '{name} | {brand}' },
+      blogCategory: { titleTemplate: '{brand}: {name}' },
+    },
+  });
+  const custom = buildContentHead({ kind: 'blog-category', entity: category, seed: named });
+  assert.equal(custom.title, `${BRAND}: Workshop`);
+  assert.equal(custom.description, 'Innlegg i Workshop');
+  const englishSeed = seed();
+  englishSeed.seo.language = 'en';
+  englishSeed.site.language = 'en';
+  assert.equal(buildContentHead({ kind: 'blog-category', entity: category, seed: englishSeed }).description, 'Posts in Workshop');
+
+  const thin = buildContentHead({ kind: 'blog-category', entity: { ...category, items: [posts[0]] }, seed: seed() });
+  assert.equal(thin.robots, 'noindex,follow');
+  assert.equal(thin.canonical, 'https://example.com/blogg/kategori/workshop');
+  const empty = buildContentHead({ kind: 'blog-category', entity: { ...category, items: [] }, seed: seed() });
+  assert.equal(empty.robots, 'noindex,follow');
+  assert.equal(empty.jsonLd.find((row) => row['@type'] === 'CollectionPage').mainEntity, undefined);
+  const later = new Date(Date.now() + 86400000).toISOString();
+  const waiting = buildContentHead({
+    kind: 'blog-category',
+    entity: {
+      ...category,
+      items: [posts[0], { title: 'Later note', slug: 'later-note', status: 'scheduled', scheduledAt: later }],
+    },
+    seed: seed(),
+  });
+  assert.equal(waiting.robots, 'noindex,follow');
+
+  const paged = buildContentHead({
+    kind: 'blog-category',
+    entity: { ...category, page: 2, postCount: 2, items: [posts[1]] },
+    seed: seed(),
+  });
+  assert.equal(paged.canonical, 'https://example.com/blogg/kategori/workshop?page=2');
+  assert.notEqual(paged.canonical, index.canonical);
+  assert.equal(paged.robots, 'index,follow');
+  assert.equal(paged.jsonLd.find((row) => row['@type'] === 'CollectionPage').mainEntity.itemListElement.length, 1);
+  assert.equal(paged.jsonLd.find((row) => row['@type'] === 'BreadcrumbList').itemListElement[1].item, 'https://example.com/blogg');
+  const indexPaged = buildContentHead({ kind: 'blog-index', entity: { items: posts, page: 2 }, seed: seed() });
+  assert.equal(indexPaged.canonical, 'https://example.com/blogg?page=2');
+
+  const forced = buildContentHead({ kind: 'blog-category', entity: category, seed: seed(), path: '/blogg' });
+  assert.equal(forced.canonical, 'https://example.com/blogg/kategori/workshop');
+  const described = buildContentHead({
+    kind: 'blog-category',
+    entity: { ...category, seo: { description: 'Notes from the bench.' } },
+    seed: seed(),
+  });
+  assert.equal(described.description, 'Notes from the bench.');
+  const hidden = buildContentHead({ kind: 'blog-category', entity: { ...category, items: [] }, seed: seed(), hostIndexable: false });
+  assert.equal(hidden.robots, 'noindex');
+});
+
 test('applyHead works as the page shell head writer: one set of head tags on the neutral shell', () => {
   const site = normalizeSiteSeed(seed());
   const head = buildContentHead({ kind: 'blog-post', entity: post, seed: site });

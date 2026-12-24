@@ -255,12 +255,16 @@ test('the 2.4.0 rows are live or moved, and the partner route ships beside them'
     }
   }
   assert.equal(live + moved, decided.length);
-  assert.equal(decided.length, 27);
+  assert.equal(decided.length, 26, 'blogCategory shipped early and is checked on its own');
+  const blogCategory = REGISTRY.find((row) => row.kind === 'routeKey' && row.name === 'blogCategory');
+  assert.equal(blogCategory.since, '2.5.0');
+  assert.equal(blogCategory.liveEarly, true);
+  assert.equal(liveNames(caps, 'routeKeys').includes('blogCategory'), true);
   const partners = REGISTRY.find((row) => row.kind === 'routeKey' && row.name === 'partners');
   assert.equal(partners.since, '2.4.0');
   assert.equal(partners.liveEarly, undefined);
   assert.equal(liveNames(caps, 'routeKeys').includes('partners'), true);
-  t.diagnostic(`${lines.join('\n')}\nlive ${live} + moved ${moved} = 27\n+1 partners`);
+  t.diagnostic(`${lines.join('\n')}\nlive ${live} + moved ${moved} = ${decided.length}\n+1 partners`);
 });
 
 test('review slot names stay reserved for 2.5.0 and are not in the live slot list', () => {
