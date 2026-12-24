@@ -809,6 +809,57 @@ test('a stored list of many removed fields gives a bounded error list with clipp
   ]);
 });
 
+test('exactly one field over the listed five reads as one more field', () => {
+  const stored = keys(6).map((key) => ({ key, type: 'text' }));
+  const result = validateDefinition(definition({
+    fields: [{ key: 'title', type: 'text', label: 'Title' }],
+  }), { existingEntries: { count: 3, fields: stored } });
+  assert.equal(result.ok, false);
+  assert.equal(result.errors.length, 6);
+  assert.equal(result.errors.at(-1).reason, 'Cannot remove 1 more field while entries exist');
+});
+
+test('two fields over the listed five read as more fields', () => {
+  const stored = keys(7).map((key) => ({ key, type: 'text' }));
+  const result = validateDefinition(definition({
+    fields: [{ key: 'title', type: 'text', label: 'Title' }],
+  }), { existingEntries: { count: 3, fields: stored } });
+  assert.equal(result.ok, false);
+  assert.equal(result.errors.length, 6);
+  assert.equal(result.errors.at(-1).reason, 'Cannot remove 2 more fields while entries exist');
+});
+
+test('a removed key with an emoji on the clip boundary is shown well formed', () => {
+  const emoji = '\u{1F642}';
+  const key = `${'k'.repeat(39)}${emoji}tail`;
+  const result = validateDefinition(definition({
+    fields: [{ key: 'title', type: 'text', label: 'Title' }],
+  }), { existingEntries: { count: 1, fields: [{ key: 'title', type: 'text' }, { key, type: 'text' }] } });
+  assert.equal(result.ok, false);
+  assert.equal(result.errors.length, 1);
+  const { reason } = result.errors[0];
+  assert.equal(reason.isWellFormed(), true);
+  assert.equal(reason, `Cannot remove field ${'k'.repeat(39)}${emoji}… while entries exist`);
+  const shown = reason.slice('Cannot remove field '.length, -' while entries exist'.length);
+  assert.equal(shown.endsWith('…'), true);
+  assert.ok(Array.from(shown.slice(0, -1)).length <= 40);
+});
+
+test('a removed key of exactly 40 characters is shown whole with no ellipsis', () => {
+  const key = 'a'.repeat(40);
+  const result = validateDefinition(definition({
+    fields: [{ key: 'title', type: 'text', label: 'Title' }],
+  }), { existingEntries: { count: 1, fields: [{ key: 'title', type: 'text' }, { key, type: 'text' }] } });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.errors, [{ path: 'fields', reason: `Cannot remove field ${key} while entries exist` }]);
+  // Forty emoji are forty code points (eighty UTF-16 units): still shown whole.
+  const emojiKey = '\u{1F642}'.repeat(40);
+  const emojiResult = validateDefinition(definition({
+    fields: [{ key: 'title', type: 'text', label: 'Title' }],
+  }), { existingEntries: { count: 1, fields: [{ key: 'title', type: 'text' }, { key: emojiKey, type: 'text' }] } });
+  assert.deepEqual(emojiResult.errors, [{ path: 'fields', reason: `Cannot remove field ${emojiKey} while entries exist` }]);
+});
+
 test('a stored select option that cleans to empty does not block saving the type', () => {
   const fields = [{ key: 'size', type: 'select', options: ['s', '<b></b>', '   '] }];
   const saved = validateDefinition(definition({

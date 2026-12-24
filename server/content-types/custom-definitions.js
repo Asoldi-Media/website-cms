@@ -20,7 +20,7 @@
  * parameter counts as zero only for a key that is not already a stored custom type. With the
  * stored fields named, a field removal or a type change is refused, and so is a select that
  * drops an option. Removal messages name five fields at most, each key clipped to 40
- * characters, then one count for the rest. A stored field given as a plain key string carries
+ * code points, then one count for the rest. A stored field given as a plain key string carries
  * no type: its type is unknown, so a submitted field with that key is refused too.
  *
  * `existingKeys`, when omitted or null, means no stored types. When it is present and is not
@@ -48,6 +48,9 @@ const FIELD_LABEL_MAX = 200;
 const OPTION_MAX = 200;
 const KEY_RE = /^[a-z0-9-]{2,40}$/;
 const TAG_LIKE = /<[a-z!/?]/i;
+/** Removal guard: how many removed fields are named, and the most code points of each key shown. */
+const GUARD_LISTED = 5;
+const GUARD_KEY_SHOWN = 40;
 
 /** Object keys a name must not use. Route words are checked on the type key. */
 const OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -357,7 +360,7 @@ function applyEntryGuard(fields, existingEntries, isStored, errors) {
     for (let index = 0; index < fields.length; index += 1)
         byKey.set(fields[index].key, { field: fields[index], index });
     const storedKeys = new Set();
-    // Five named removals, keys clipped to 40 characters; one count covers the rest.
+    // Named removals, keys clipped to GUARD_KEY_SHOWN code points; one count covers the rest.
     let removed = 0;
     for (const stored of guard.fields) {
         const key = storedKey(stored);
@@ -367,8 +370,10 @@ function applyEntryGuard(fields, existingEntries, isStored, errors) {
         const found = byKey.get(key);
         if (!found) {
             removed += 1;
-            if (removed <= 5) {
-                const shown = key.length > 40 ? `${key.slice(0, 40)}…` : key;
+            if (removed <= GUARD_LISTED) {
+                // Whole code points, so a surrogate pair is never split.
+                const points = Array.from(key);
+                const shown = points.length > GUARD_KEY_SHOWN ? `${points.slice(0, GUARD_KEY_SHOWN).join('')}…` : key;
                 errors.push({ path: 'fields', reason: `Cannot remove field ${shown} while entries exist` });
             }
             continue;
@@ -403,8 +408,10 @@ function applyEntryGuard(fields, existingEntries, isStored, errors) {
         if (narrowed)
             errors.push({ path: `fields[${found.index}].options`, reason: 'Cannot narrow select options while entries exist' });
     }
-    if (removed > 5)
-        errors.push({ path: 'fields', reason: `Cannot remove ${removed - 5} more fields while entries exist` });
+    if (removed > GUARD_LISTED) {
+        const rest = removed - GUARD_LISTED;
+        errors.push({ path: 'fields', reason: `Cannot remove ${rest} more ${rest === 1 ? 'field' : 'fields'} while entries exist` });
+    }
     for (const { field, index } of byKey.values()) {
         if (!storedKeys.has(field.key) && field.required === true)
             errors.push({ path: `fields[${index}].required`, reason: NEED_REQUIRED });
