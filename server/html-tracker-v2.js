@@ -327,6 +327,11 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
       if (!storefront?.v2) return next();
       return storefront.renderPage(req, res, 'product', { params: match.params });
     }
+    // A category path with no public post in it: a page the site already has at that path keeps answering.
+    if (!entity && kind === 'blog-category') {
+      const own = resolvePublicHtml(publicPath, req.path);
+      if (own) return await serveFile(req, res, seed, cms, routes, own);
+    }
     if (!entity) return renderNotFound(req, res, seed, cms);
     if (isSiteEditorRequest(req) && file) {
       return respond(req, res, seed, preparePublicHtml(readFileSync(file, 'utf8'), { editor: true, analytics: false, seed }), { validators: false });

@@ -1280,6 +1280,11 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     // Public site name, contact and profile links. Cacheable. No sign-in. Nothing private.
     router.get('/site-profile', async (_req, res) => {
         const config = await hubConfig.get().catch(() => hubConfig.peek() || {});
+        // Off answers like any other feature that is off, whatever the enforcement mode of the route guard is.
+        if (!featureStore.isEffective(config, 'social.profiles')) {
+            res.status(404).json({ code: 'feature_off', message: 'Not available' });
+            return;
+        }
         const general = generalSettings.read().values;
         res.set('Cache-Control', 'public, max-age=60');
         res.json(siteProfile({
@@ -3062,6 +3067,6 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     scheduler.register({ id: 'seo.linkNetwork', everyMs: PARTNER_LINKS_EVERY_MS }, () => partnerLinks.pull(), { when: () => partnerLinks.scheduled() });
     scheduler.start({ bootDelayMs });
     // For tests and diagnostics; not part of the HTTP API.
-    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, emailAutomations, legal, shop, privacy, customerAccess: privacy.accessLog, shopMode, storefront, store, siteEdits, dataPath: resolvedDataPath, changeRequests, wizards, blogQueue: blogPull, partnerLinks, socialProfiles: () => socialSettings.published() }) });
+    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, emailAutomations, legal, shop, privacy, customerAccess: privacy.accessLog, shopMode, storefront, store, siteEdits, dataPath: resolvedDataPath, changeRequests, wizards, blogQueue: blogPull, partnerLinks, socialProfiles: () => (featureStore.isEffective(hubConfig.peek() || configFallback(), 'social.profiles') ? socialSettings.published() : {}) }) });
     return router;
 }

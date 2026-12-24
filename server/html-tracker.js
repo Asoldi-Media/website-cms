@@ -85,7 +85,8 @@ export function resolveServedHtml(publicPath, urlPath, seed) {
     if (direct)
         return readFileSync(direct, 'utf8');
     const kind = contentKindFromPath(urlPath);
-    if (!kind)
+    // Category paths belong to version 2 sites (html-tracker-v2.js); a version 1 site has no archive page there.
+    if (!kind || kind === 'blog-category')
         return '';
     const route = templateRouteForKind(seed, kind);
     const client = route ? resolvePublicHtml(publicPath, route) : null;
