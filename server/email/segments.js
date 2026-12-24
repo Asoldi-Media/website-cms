@@ -455,7 +455,7 @@ export function createSegmentStore({ dataPath, clock = () => Date.now() } = {}) 
     }
 
     function change(fn) {
-        let held = false;
+        let held;
         try {
             held = acquireWaiting(lock, { waitMs: LOCK_WAIT_MS, stepMs: 5 });
         }

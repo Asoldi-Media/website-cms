@@ -304,7 +304,7 @@ export function createExperimentStore({ dataPath, clock = () => Date.now(), even
 
     function change(fn) {
         return withPathLock(file, async () => {
-            let held = false;
+            let held;
             try {
                 held = acquireWaiting(lock, { waitMs, stepMs: 5 });
             } catch {

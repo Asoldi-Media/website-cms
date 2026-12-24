@@ -255,7 +255,7 @@ export function createApiKeys({ dataPath, clock = () => Date.now(), lockFactory 
 
     /** Read, change and maybe write the key file. One process at a time. Throws when the lock is busy or the file is damaged. */
     async function change(fn) {
-        let held = false;
+        let held;
         try {
             held = acquireWaiting(lock, { waitMs: LOCK_WAIT_MS, stepMs: 5 });
         }
