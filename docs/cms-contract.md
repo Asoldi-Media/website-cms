@@ -29,7 +29,7 @@ attributes changes. New names inside version 2 ride ordinary minor releases, so 
 `cmsCapabilities()` also returns `contractVersion`, `packageVersion` and `seedVersion` (2). Endpoint rows added after
 version 1 carry `since`.
 
-`ROUTE_KEYS` is the 2.3 list, then `legalTerms`, `legalPrivacy`, `legalCookies` and `partners` (all recorded for 2.4.0), then `blogCategory` (recorded for 2.5.0 and live early, with the category archive). The `search` route key is still not in the list. From 2.4.0 the public list also has `POST /api/cms/email/waitlist`, `GET /api/cms/collections`, `GET /api/cms/collections/:handle`, `GET /api/cms/discount/:code` (feature `shop.discounts`) and `GET /api/cms/feeds/google-products.xml` (feature `seo.productFeed`). The review slot names in `server/view-models/reviews.js` stay out of the live slot list until 2.5.0.
+`ROUTE_KEYS` is the 2.3 list, then `legalTerms`, `legalPrivacy`, `legalCookies` and `partners` (all recorded for 2.4.0), then `blogCategory` (live early, with the category archive: in the feelers manifest from 2.4.2, in the registry for 2.5.0). The `search` route key is still not in the list. From 2.4.0 the public list also has `POST /api/cms/email/waitlist`, `GET /api/cms/collections`, `GET /api/cms/collections/:handle`, `GET /api/cms/discount/:code` (feature `shop.discounts`) and `GET /api/cms/feeds/google-products.xml` (feature `seo.productFeed`). The review slot names in `server/view-models/reviews.js` stay out of the live slot list until 2.5.0.
 
 ## Append-only
 
