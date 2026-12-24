@@ -808,15 +808,24 @@ function switchOpen(state) {
     return !Number.isFinite(Date.parse(state?.onAt || ''));
 }
 
-/** True when the event falls in the off window, including the millisecond the feature is turned on. */
-function eventDuringOff(dataPath, evt) {
-    const at = Date.parse(evt?.at || '');
-    if (!Number.isFinite(at)) return false;
+/** The off window in milliseconds: offAt (NaN when there is none) and onAt (NaN while the window is still open). */
+function readWindow(dataPath) {
     const state = readSwitch(dataPath);
     const offAt = Date.parse(state?.offAt || '');
-    if (!Number.isFinite(offAt) || at < offAt) return false;
     let onAt = Date.parse(state?.onAt || '');
     if (!Number.isFinite(onAt)) onAt = Date.parse(pendingOn.get(dataPath) || '');
+    return { offAt, onAt };
+}
+
+/**
+ * True when the event falls in the off window, including the millisecond the feature is turned on.
+ * A window already read by readWindow can be passed in; without one, the window is read here.
+ */
+function eventDuringOff(dataPath, evt, win) {
+    const at = Date.parse(evt?.at || '');
+    if (!Number.isFinite(at)) return false;
+    const { offAt, onAt } = win || readWindow(dataPath);
+    if (!Number.isFinite(offAt) || at < offAt) return false;
     if (!Number.isFinite(onAt)) return true;
     return at <= onAt;
 }
@@ -851,8 +860,10 @@ function parkCursor(dataPath, bus, mode) {
         if (!row) return;
         const events = bus.readEvents();
         const found = row.cursor ? events.findIndex((evt) => evt.id === row.cursor) : -1;
+        // The window cannot change during the walk, so it is read once here rather than once per event.
+        const win = readWindow(dataPath);
         for (let i = found === -1 ? 0 : found + 1; i < events.length; i += 1) {
-            if (!eventDuringOff(dataPath, events[i])) break;
+            if (!eventDuringOff(dataPath, events[i], win)) break;
             row.cursor = events[i].id;
         }
         row.failing = null;

@@ -959,6 +959,216 @@ test('events inside the window at the head of the unread list are skipped withou
   }
 });
 
+test('parking skips a long run of events from the off period and stops at the first one outside it', async () => {
+  const root = tempData();
+  const clock = clockAt();
+  const base = clock.t;
+  const seen = [];
+  let on = true;
+  try {
+    const bus = start(root, {
+      clock,
+      featureOn: () => on,
+      request: async (options) => {
+        seen.push(JSON.parse(options.body).data.orderId);
+        return { status: 200, body: 'ok' };
+      },
+    });
+    await createWebhook(root, { url: 'https://hooks.example.invalid/hook', events: ['order.paid'] });
+    bus.emit('order.paid', { orderId: 'ord_before', number: '1001' });
+    await bus.dispatch();
+    clock.t = base + 1000;
+    on = false;
+    bus.emit('features.changed', { rev: 2, set: { 'integrations.webhooks': false }, by: 'owner' });
+    const run = [];
+    for (let i = 0; i < 300; i += 1) {
+      clock.t = base + 2000 + i;
+      run.push(bus.emit('order.paid', { orderId: `ord_off_${i}`, number: `${2000 + i}` }).id);
+    }
+    // Appended after the run but stamped before the window, so the walk stops on it.
+    clock.t = base + 500;
+    bus.emit('order.paid', { orderId: 'ord_early', number: '1003' });
+    clock.t = base + 5000;
+    bus.emit('order.paid', { orderId: 'ord_after', number: '1004' });
+    clock.t = base + 4000;
+    on = true;
+    bus.emit('features.changed', { rev: 3, set: { 'integrations.webhooks': true }, by: 'owner' });
+    assert.equal(bus.readCursors().subscribers.webhooks.cursor, run.at(-1));
+    await bus.dispatch();
+    assert.deepEqual(seen, ['ord_before', 'ord_early', 'ord_after']);
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an event on the exact edges of the window is handled as before', async () => {
+  const root = tempData();
+  const clock = clockAt();
+  const base = clock.t;
+  const seen = [];
+  let on = true;
+  try {
+    const bus = start(root, {
+      clock,
+      featureOn: () => on,
+      request: async (options) => {
+        seen.push(JSON.parse(options.body).data.orderId);
+        return { status: 200, body: 'ok' };
+      },
+    });
+    await createWebhook(root, { url: 'https://hooks.example.invalid/hook', events: ['order.paid'] });
+    bus.emit('order.paid', { orderId: 'ord_before', number: '1001' });
+    await bus.dispatch();
+    clock.t = base + 1000;
+    on = false;
+    bus.emit('features.changed', { rev: 2, set: { 'integrations.webhooks': false }, by: 'owner' });
+    // The window opens at base + 1000 and is closed by the turn-on at base + 4000.
+    // The walk takes the two edge events and stops at the first one after the window.
+    clock.t = base + 1000;
+    bus.emit('order.paid', { orderId: 'ord_at_off', number: '1002' });
+    clock.t = base + 4000;
+    const atOn = bus.emit('order.paid', { orderId: 'ord_at_on', number: '1003' });
+    clock.t = base + 4001;
+    bus.emit('order.paid', { orderId: 'ord_after_on', number: '1004' });
+    // Already on the bus after the walk stopped, so the delivery path decides each one.
+    clock.t = base + 999;
+    bus.emit('order.paid', { orderId: 'ord_before_off', number: '1005' });
+    clock.t = base + 1000;
+    bus.emit('order.paid', { orderId: 'ord_at_off_late', number: '1006' });
+    clock.t = base + 4000;
+    bus.emit('order.paid', { orderId: 'ord_at_on_late', number: '1007' });
+    on = true;
+    bus.emit('features.changed', { rev: 3, set: { 'integrations.webhooks': true }, by: 'owner' });
+    assert.equal(bus.readCursors().subscribers.webhooks.cursor, atOn.id);
+    await bus.dispatch();
+    assert.deepEqual(seen, ['ord_before', 'ord_after_on', 'ord_before_off']);
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a window that is still open skips every newer event', async () => {
+  const root = tempData();
+  const clock = clockAt();
+  const base = clock.t;
+  const seen = [];
+  try {
+    const bus = start(root, {
+      clock,
+      request: async (options) => {
+        seen.push(JSON.parse(options.body).data.orderId);
+        return { status: 200, body: 'ok' };
+      },
+    });
+    await createWebhook(root, { url: 'https://hooks.example.invalid/hook', events: ['order.paid'] });
+    bus.emit('order.paid', { orderId: 'ord_before', number: '1001' });
+    await bus.dispatch();
+    // An open window (an offAt with no onAt) while the feature is on.
+    const switchFile = path.join(root, 'cms', 'private', 'state', 'webhook-switch.json');
+    mkdirSync(path.dirname(switchFile), { recursive: true });
+    writeFileSync(switchFile, JSON.stringify({ offAt: new Date(base + 1000).toISOString() }));
+    clock.t = base + 500;
+    bus.emit('order.paid', { orderId: 'ord_early', number: '1002' });
+    clock.t = base + 1000;
+    bus.emit('order.paid', { orderId: 'ord_open_1', number: '1003' });
+    clock.t = base + 9000;
+    bus.emit('order.paid', { orderId: 'ord_open_2', number: '1004' });
+    await bus.dispatch();
+    assert.deepEqual(seen, ['ord_before', 'ord_early']);
+    assert.equal(JSON.parse(readFileSync(switchFile, 'utf8')).onAt, undefined);
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a window change between two delivered events is honoured', async () => {
+  const root = tempData();
+  const clock = clockAt();
+  const base = clock.t;
+  const seen = [];
+  const switchFile = path.join(root, 'cms', 'private', 'state', 'webhook-switch.json');
+  try {
+    const bus = start(root, {
+      clock,
+      request: async (options) => {
+        const orderId = JSON.parse(options.body).data.orderId;
+        seen.push(orderId);
+        if (orderId === 'ord_first') {
+          // Written while the first delivery is in flight, so the second event falls inside the new window.
+          mkdirSync(path.dirname(switchFile), { recursive: true });
+          writeFileSync(switchFile, JSON.stringify({ offAt: new Date(base + 1000).toISOString() }));
+        }
+        return { status: 200, body: 'ok' };
+      },
+    });
+    await createWebhook(root, { url: 'https://hooks.example.invalid/hook', events: ['order.paid'] });
+    bus.emit('order.paid', { orderId: 'ord_first', number: '1001' });
+    clock.t = base + 2000;
+    bus.emit('order.paid', { orderId: 'ord_second', number: '1002' });
+    await bus.dispatch();
+    assert.deepEqual(seen, ['ord_first']);
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the window is read once per cursor walk, so removing the switch file mid-walk does not stop it', async () => {
+  const root = tempData();
+  const clock = clockAt();
+  const base = clock.t;
+  const seen = [];
+  let on = true;
+  const switchFile = path.join(root, 'cms', 'private', 'state', 'webhook-switch.json');
+  try {
+    const bus = start(root, {
+      clock,
+      featureOn: () => on,
+      request: async (options) => {
+        seen.push(JSON.parse(options.body).data.orderId);
+        return { status: 200, body: 'ok' };
+      },
+    });
+    await createWebhook(root, { url: 'https://hooks.example.invalid/hook', events: ['order.paid'] });
+    bus.emit('order.paid', { orderId: 'ord_before', number: '1001' });
+    await bus.dispatch();
+    clock.t = base + 1000;
+    on = false;
+    bus.emit('features.changed', { rev: 2, set: { 'integrations.webhooks': false }, by: 'owner' });
+    for (let i = 0; i < 10; i += 1) {
+      clock.t = base + 2000 + i;
+      bus.emit('order.paid', { orderId: `ord_off_${i}`, number: `${2000 + i}` });
+    }
+    clock.t = base + 4000;
+    on = true;
+    // The switch file is removed as the walk reaches the third event after the cursor. A walk that reads
+    // the window once already holds it and runs on; a walk that reads the file for each event stops here.
+    const readEvents = bus.readEvents;
+    bus.readEvents = () => new Proxy(readEvents(), {
+      get(target, key, receiver) {
+        if (key === '3') rmSync(switchFile, { force: true });
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    let turnOn = null;
+    try {
+      turnOn = bus.emit('features.changed', { rev: 3, set: { 'integrations.webhooks': true }, by: 'owner' });
+    }
+    finally {
+      bus.readEvents = readEvents;
+    }
+    assert.equal(existsSync(switchFile), false);
+    // The walk covers the run, then the turn-on event itself: it is stamped at the turn-on time, inside the window.
+    assert.equal(bus.readCursors().subscribers.webhooks.cursor, turnOn.id);
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('an address inside a longer string is exported and blanked', async () => {
   const root = tempData();
   const clock = clockAt();
