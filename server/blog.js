@@ -1,5 +1,6 @@
 /** Blog posts: normalize, decide what is public, and the shape the site reads. */
 import { normalizePostV2 } from './posts/model.js';
+import { localizedPost } from './posts/translations.js';
 
 /** Lower-case slug. Text with no word characters becomes "post". */
 function slugify(value) {
@@ -41,23 +42,34 @@ export function publishDuePost(post, now = new Date(), { hold = null } = {}) {
     }
     return next;
 }
-/** Post fields the public site is allowed to read. No revisions, approval note or stored copy. */
-export function publicPost(post) {
+/**
+ * Post fields the public site is allowed to read. No revisions, approval note, stored copy
+ * or translation map. `locale` lays one usable translation over the post and adds `language`.
+ * A null options argument is the post itself. The site's own language is never overlaid.
+ */
+export function publicPost(post, opts) {
     if (!post)
         return null;
-    return {
-        id: post.id,
-        title: post.title,
-        slug: post.slug,
-        status: post.status,
-        publishedAt: post.publishedAt,
-        authorName: post.authorName,
-        excerpt: post.excerpt,
-        featuredImage: post.featuredImage,
-        blocks: post.blocks,
-        categories: Array.isArray(post.categories) ? post.categories : [],
-        tags: Array.isArray(post.tags) ? post.tags : [],
-        readingMinutes: Number.isInteger(post.readingMinutes) && post.readingMinutes >= 1 ? post.readingMinutes : 1,
+    const locale = opts?.locale;
+    const defaultLocale = opts?.defaultLocale;
+    const asked = locale != null && String(locale).trim() !== '';
+    const source = asked ? localizedPost(post, locale, defaultLocale) : post;
+    const view = {
+        id: source.id,
+        title: source.title,
+        slug: source.slug,
+        status: source.status,
+        publishedAt: source.publishedAt,
+        authorName: source.authorName,
+        excerpt: source.excerpt,
+        featuredImage: source.featuredImage,
+        blocks: source.blocks,
+        categories: Array.isArray(source.categories) ? source.categories : [],
+        tags: Array.isArray(source.tags) ? source.tags : [],
+        readingMinutes: Number.isInteger(source.readingMinutes) && source.readingMinutes >= 1 ? source.readingMinutes : 1,
     };
+    if (asked && source !== post && source.language)
+        view.language = source.language;
+    return view;
 }
 export { slugify };

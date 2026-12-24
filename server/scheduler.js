@@ -184,7 +184,8 @@ export function createScheduler({ dataPath, clock = () => Date.now(), log = cons
                     writeJsonAtomic(schedulerStatePath(dataPath), state);
                     lock.refresh();
                     try {
-                        await job.run({ now: startedAt, lastRunAt: row.lastRunAt || null, boot });
+                        // refresh() keeps this process's lock fresh across a long series of attempts.
+                        await job.run({ now: startedAt, lastRunAt: row.lastRunAt || null, boot, refresh: () => lock.refresh() });
                         ran.push(job.id);
                         const after = readState(dataPath);
                         after.jobs[job.id] = { ...(after.jobs[job.id] || state.jobs[job.id]), lastOkAt: new Date(clock()).toISOString(), lastError: null };

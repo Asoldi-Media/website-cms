@@ -1,6 +1,7 @@
 /**
  * Existing sites keep the behaviour they had before the keys that default on could do anything.
- * A site with no stored data yet is left alone, so a seed's setup features stay the values a new site gets.
+ * A site with no stored data, no visit files and no migration run by an earlier version (siteHadData)
+ * is left alone, so a seed's setup features stay the values a new site gets.
  * A second run finds every pinned key already set and does not write.
  */
 import { siteHadData } from '../feature-store.js';
@@ -124,7 +125,7 @@ export const migration = {
      * @returns {{changed: number}}
      */
     run(ctx) {
-        if (!siteHadData(ctx.dataPath))
+        if (!siteHadData(ctx.dataPath, { version: migration.train }))
             return { changed: 0 };
         const raw = ctx.readJson('features.json', null);
         const enabled = plain(raw?.enabled) ? { ...raw.enabled } : {};

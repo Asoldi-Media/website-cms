@@ -2,6 +2,7 @@
 import { slugify } from '../blog.js';
 import { approvalNote } from './approval.js';
 import { MAX_REVISIONS } from './revisions.js';
+import { normalizeTranslations } from './translations.js';
 import { htmlToText, safeUrl, sanitizePulled, sanitizeRich, sanitizeText } from '../sanitize.js';
 
 /** Statuses a post may be stored as. Anything else is stored as draft. */
@@ -191,6 +192,8 @@ function normalizeApproval(raw) {
  * Revisions and approval are kept when present. A reading of either is never required.
  * `auto` (`{ itemId, contentHash }`) is kept when both fields are present, so a pulled post still
  * names its queue item after a save and a reload.
+ * `translations` is kept only when a language entry has a title and a block; revisions never store it.
+ * A post with no translations is the same shape as before the field existed.
  * @param {unknown} raw
  * @returns {object|null}
  */
@@ -202,7 +205,8 @@ export function normalizePostV2(raw) {
     const statusRaw = String(raw.status || 'draft').trim().toLowerCase();
     const status = POST_STATUSES.includes(statusRaw) ? statusRaw : 'draft';
     const auto = normalizeAuto(raw.auto);
-    const blocks = (Array.isArray(raw.blocks) ? raw.blocks : []).map((block, index) => normalizeBlockV2(block, index, auto ? sanitizePulled : sanitizeRich)).filter(Boolean);
+    const blockSanitizer = auto ? sanitizePulled : sanitizeRich;
+    const blocks = (Array.isArray(raw.blocks) ? raw.blocks : []).map((block, index) => normalizeBlockV2(block, index, blockSanitizer)).filter(Boolean);
     const post = {
         id: String(raw.id || ''),
         title,
@@ -222,6 +226,10 @@ export function normalizePostV2(raw) {
         updatedAt: raw.updatedAt || createdAt,
         revisions: normalizeRevisions(raw.revisions),
     };
+    const translations = normalizeTranslations(raw.translations, { sanitizer: blockSanitizer });
+    const usable = Object.keys(translations).some((code) => translations[code].title && translations[code].blocks.length);
+    if (usable)
+        post.translations = translations;
     const approval = normalizeApproval(raw.approval);
     if (approval)
         post.approval = approval;

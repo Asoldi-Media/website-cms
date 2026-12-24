@@ -520,7 +520,7 @@ export function siteSeedVersion(raw) {
  * Full cms.site.json with defaults for anything missing. A version 1 seed (or no version) gives exactly what earlier
  * CMS versions gave. A version 2 seed also keeps `contract`, `brand`, `publish`, `routes`, `shell`, `theme`, `setup`,
  * `funnel`, the page-system fields of each page, the catalog source, `seo` (an object of at most 64 KB, checked by
- * the SEO validator where it is read) and `keptFromLive`.
+ * the SEO validator where it is read), `keptFromLive` and `blog` (page size, and category links).
  */
 export function normalizeSiteSeed(raw) {
     const src = raw && typeof raw === "object" ? raw : {};
@@ -575,13 +575,23 @@ export function normalizeSiteSeed(raw) {
     const seo = normalizeSeo(src.seo);
     if (seo)
         seed.seo = seo;
-    // Blog listing options (2.4): only a whole page size from 1 to 100 is kept; without one the key is absent.
-    const blogPageSize = Math.floor(Number(src.blog?.pageSize));
-    if (blogPageSize >= 1 && blogPageSize <= 100)
-        seed.blog = { pageSize: blogPageSize };
-    // Category links on a posts page point at /blog?category=<slug>, which nothing serves until archive routes exist; off unless the seed says true.
-    if (src.blog?.categoryLinks === true)
-        seed.blog = { ...(seed.blog || {}), categoryLinks: true };
+    // Blog listing options. pageSize stays a whole number from 1 to 100.
+    // categoryLinks is a boolean only. A blog object that omits it defaults to true now that
+    // category archives exist. An explicit false stays false. A seed with no blog object
+    // keeps the field absent, including a version 1 seed and the 1.x migrator.
+    const blogSrc = obj(src.blog);
+    if (blogSrc) {
+        const blog = {};
+        const blogPageSize = Math.floor(Number(blogSrc.pageSize));
+        if (blogPageSize >= 1 && blogPageSize <= 100)
+            blog.pageSize = blogPageSize;
+        if (blogSrc.categoryLinks === false)
+            blog.categoryLinks = false;
+        else if (blogSrc.categoryLinks === true || !Object.prototype.hasOwnProperty.call(blogSrc, 'categoryLinks'))
+            blog.categoryLinks = true;
+        if (Object.keys(blog).length)
+            seed.blog = blog;
+    }
     const keptFromLive = strings(src.keptFromLive, { max: 20, length: 40 });
     if (keptFromLive.length)
         seed.keptFromLive = keptFromLive;

@@ -14,7 +14,7 @@
  *   fillCart(html, {...})                                    cart.count, cart.link, cart.total, cart.crossSell
  *   applyWhen(html, ctx)                                     data-cms-when
  *   fillRelated(html, {product, products, ...})              product.related
- *   fillPage(html, {kind, ...})                              all of the above for a page kind
+ *   fillPage(html, {kind, ...})                              all of the above for a page kind, then social.link when the page has one
  */
 import { compileHtml, HtmlIndex, indexHtml, Splicer } from './html-splice.js';
 import { formatDate, formatMoney, parseAmount } from './format.js';
@@ -25,6 +25,7 @@ import { esc, htmlToText, renderBlocks, safeUrl, sanitizePulled } from './saniti
 import { forProduct } from './recommendations.js';
 import { productVariants, variantPricing } from './shop/product.js';
 import { fillReviewSlots } from './view-models/reviews.js';
+import { fillSocialSlots } from './social-profiles.js';
 
 const SLOT = 'data-cms-slot';
 
@@ -492,24 +493,40 @@ function postActions(post, ctx) {
   };
 }
 
+function blogCategoryHref(slug, ctx) {
+  const pattern = ctx?.routes?.blogCategory;
+  if (!pattern) return '';
+  return fillRoute(pattern, { slug, id: slug }, '');
+}
+
+function postCategoryHtml(post, ctx) {
+  const slugs = Array.isArray(post?.categories) ? post.categories.filter(Boolean) : [];
+  const links = [];
+  for (const slug of slugs) {
+    const href = blogCategoryHref(slug, ctx);
+    if (!href) continue;
+    links.push(`<a href="${esc(href)}">${esc(categoryLabel(slug))}</a>`);
+  }
+  if (!links.length) return hideAction;
+  return { html: links.join(', ') };
+}
+
 function postItemActions(post, ctx) {
   const href = postHref(ctx, post);
   const when = formatDate(post?.publishedAt, { locale: ctx.locale });
   const cover = coverUrl(post);
   const excerpt = postExcerpt(post);
   const author = compact(post?.authorName);
-  return {
-    map: {
-      'listing.item.name': { text: compact(post?.title) },
-      'listing.item.image': cover ? { src: cover, alt: compact(post?.title) } : hideAction,
-      'listing.item.href': { href },
-      'listing.item.excerpt': excerpt ? { text: excerpt } : hideAction,
-      'listing.item.date': when ? { text: when } : hideAction,
-      'listing.item.author': author ? { text: author } : hideAction,
-    },
-    href,
-    compareValid: false,
+  const map = {
+    'listing.item.name': { text: compact(post?.title) },
+    'listing.item.image': cover ? { src: cover, alt: compact(post?.title) } : hideAction,
+    'listing.item.href': { href },
+    'listing.item.excerpt': excerpt ? { text: excerpt } : hideAction,
+    'listing.item.date': when ? { text: when } : hideAction,
+    'listing.item.author': author ? { text: author } : hideAction,
   };
+  if (ctx?.blogCategoryLinks === true) map['listing.item.category'] = postCategoryHtml(post, ctx);
+  return { map, href, compareValid: false };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -872,7 +889,6 @@ function categoryLabel(slug) {
 
 /** One link per category slug used by the posts, in first-seen order. */
 function postFilterCategories(posts, ctx) {
-  const base = ctx?.routes?.blogIndex || '/blog';
   const seen = new Set();
   const out = [];
   for (const post of posts || []) {
@@ -880,8 +896,10 @@ function postFilterCategories(posts, ctx) {
     for (const raw of post.categories) {
       const slug = slugOf(raw);
       if (!slug || seen.has(slug)) continue;
+      const href = blogCategoryHref(slug, ctx);
+      if (!href) continue;
       seen.add(slug);
-      out.push({ id: slug, name: categoryLabel(slug), href: `${base}?category=${encodeURIComponent(slug)}` });
+      out.push({ id: slug, name: categoryLabel(slug), href });
     }
   }
   return out;
@@ -936,7 +954,7 @@ function planListings(sp, index, { products = [], posts = [], categories = [], c
  * ('catalog' or 'posts'). A `listing.group` element groups a product listing by category.
  * `sort=latest` orders posts newest first. `hide=empty` on a post listing root removes that root when nothing was
  * selected; it does not apply to a posts page that has no listing root. A `listing.filter` on a posts-only page
- * lists each category slug the posts use, once some post stores `categories` as an array and the seed sets `blog.categoryLinks` true (dark by default: the links need an archive route that serves `?category=`).
+ * lists each category slug the posts use, once some post stores `categories` as an array and the seed sets `blog.categoryLinks` true. The link is the blog category route. When that route does not resolve, no category links are written.
  * @param {string|HtmlIndex} html
  * @param {{products?: object[], posts?: object[], categories?: object[], ctx: object, source?: 'catalog'|'posts'}} data
  * @returns {string|HtmlIndex}
@@ -1085,6 +1103,12 @@ function planFinish(sp, index, { ctx, map = null, compare = null }) {
   if (root) sp.setAttr(root, 'data-cms-ssr', '1');
 }
 
+/** social.link icons, after the other slot passes. A page without that slot is returned as it is. */
+function finishSocial(html, ctx) {
+  if (typeof html !== 'string' || !/data-cms-slot\s*=\s*["']social\./i.test(html)) return html;
+  return fillSocialSlots(html, ctx && ctx.social);
+}
+
 /** `<html data-cms-ssr="1">`, so the browser runtime knows the page is filled. */
 export function markSsr(html) {
   const index = ix(html);
@@ -1108,13 +1132,13 @@ export function fillProduct(html, { product, products = [], categories = [], ctx
   const { map, compareValid } = productActions(product, ctx, categories);
   const catalogType = product.productType || ctx.catalogType;
   return {
-    html: runStages(compileHtml(html), [
+    html: finishSocial(runStages(compileHtml(html), [
       (sp, index) => planWhen(sp, index, ctx, catalogType),
       (sp, index) => planPinned(sp, index, { products, categories, ctx }),
       (sp, index) => planRelated(sp, index, { product, products, categories, ctx }),
       (sp, index) => planListings(sp, index, { products, categories, ctx }),
       (sp, index) => planFinish(sp, index, { ctx, map, compare: { valid: compareValid } }),
-    ]),
+    ]), ctx),
   };
 }
 
@@ -1123,12 +1147,12 @@ export function fillPost(html, { post, posts = [], products = [], categories = [
   if (!post) return { notFound: true };
   const map = postActions(post, ctx);
   return {
-    html: runStages(compileHtml(html), [
+    html: finishSocial(runStages(compileHtml(html), [
       (sp, index) => planWhen(sp, index, ctx),
       (sp, index) => planPinned(sp, index, { products, categories, ctx }),
       (sp, index) => planListings(sp, index, { products, posts, categories, ctx }),
       (sp, index) => planFinish(sp, index, { ctx, map }),
-    ]),
+    ]), ctx),
   };
 }
 
@@ -1137,15 +1161,13 @@ export function fillPost(html, { post, posts = [], products = [], categories = [
  * whole page is the listing; pass `kind` as the page kind of the seed.
  */
 export function fillPage(html, { kind = '', products = [], posts = [], categories = [], ctx }) {
-  const source = kind === 'blog-index' ? 'posts' : kind === 'product-index' || kind === 'product-category' ? 'catalog' : '';
-  const page = runStages(compileHtml(html), [
+  const source = kind === 'blog-index' || kind === 'blog-category' ? 'posts' : kind === 'product-index' || kind === 'product-category' ? 'catalog' : '';
+  let page = runStages(compileHtml(html), [
     (sp, index) => planWhen(sp, index, ctx),
     (sp, index) => planPinned(sp, index, { products, categories, ctx }),
     (sp, index) => planListings(sp, index, { products, posts, categories, ctx, source }),
     (sp, index) => planFinish(sp, index, { ctx }),
   ]);
-  if (/data-cms-slot\s*=\s*["']reviews\./i.test(page)) {
-    return { html: fillReviewSlots(page, ctx?.reviews || null) };
-  }
-  return { html: page };
+  if (/data-cms-slot\s*=\s*["']reviews\./i.test(page)) page = fillReviewSlots(page, ctx?.reviews || null);
+  return { html: finishSocial(page, ctx) };
 }

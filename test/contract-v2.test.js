@@ -255,12 +255,16 @@ test('the 2.4.0 rows are live or moved, and the partner route ships beside them'
     }
   }
   assert.equal(live + moved, decided.length);
-  assert.equal(decided.length, 27);
+  assert.equal(decided.length, 26, 'blogCategory shipped early and is checked on its own');
+  const blogCategory = REGISTRY.find((row) => row.kind === 'routeKey' && row.name === 'blogCategory');
+  assert.equal(blogCategory.since, '2.5.0');
+  assert.equal(blogCategory.liveEarly, true);
+  assert.equal(liveNames(caps, 'routeKeys').includes('blogCategory'), true);
   const partners = REGISTRY.find((row) => row.kind === 'routeKey' && row.name === 'partners');
   assert.equal(partners.since, '2.4.0');
   assert.equal(partners.liveEarly, undefined);
   assert.equal(liveNames(caps, 'routeKeys').includes('partners'), true);
-  t.diagnostic(`${lines.join('\n')}\nlive ${live} + moved ${moved} = 27\n+1 partners`);
+  t.diagnostic(`${lines.join('\n')}\nlive ${live} + moved ${moved} = ${decided.length}\n+1 partners`);
 });
 
 test('review slot names stay reserved for 2.5.0 and are not in the live slot list', () => {
@@ -309,22 +313,22 @@ function fixtureCopy(mutate) {
   return rows;
 }
 
-const FROZEN_REGISTRY = JSON.parse(readFileSync(new URL('./fixtures/contract-v2-requests-v2.3.1.json', import.meta.url), 'utf8')).rows;
+const FROZEN_REGISTRY = JSON.parse(readFileSync(new URL('./fixtures/contract-v2-requests-v2.4.0.json', import.meta.url), 'utf8')).rows;
 
-test('the frozen v2.3.1 registry has not drifted except an unreleased since moving forward', () => {
+test('the frozen v2.4.0 registry has not drifted except an unreleased since moving forward', () => {
   assert.deepEqual(registryDrift(FROZEN_REGISTRY, REGISTRY, cmsPackageVersion()), []);
 });
 
 test('negative control: renaming a 2.3.0 row fails the registry probe once, and only an unreleased since may move', () => {
-  assert.equal(cmsPackageVersion(), '2.4.0');
+  assert.equal(cmsPackageVersion(), '2.4.2');
   const renamed = fixtureCopy((rows) => {
     const row = rows.find((item) => item.since === '2.3.0');
     row.name = 'renamed-row';
   });
   assert.equal(registryDrift(REGISTRY, renamed, cmsPackageVersion()).length, 1);
   const deferred = fixtureCopy((rows) => {
-    const row = rows.find((item) => item.since === '2.4.0');
-    row.since = '2.5.0';
+    const row = rows.find((item) => item.since === '2.5.0');
+    row.since = '2.6.0';
   });
   assert.deepEqual(registryDrift(REGISTRY, deferred, cmsPackageVersion()), []);
   const shipped = fixtureCopy((rows) => {

@@ -2,7 +2,7 @@
 
 Client CMS for Asoldi client sites: **users**, **typed ecommerce** (menu / tiers / normal), and hub-driven feature flags (users, ecommerce, blog, social sync, analytics). Install in any client project; mount at `/api/cms`, show UI at `/admin`.
 
-Package version: **2.4.0**. Changes: [CHANGELOG.md](CHANGELOG.md).
+Package version: **2.4.2**. Changes: [CHANGELOG.md](CHANGELOG.md).
 
 Source is plain JavaScript in `server/` and `client/`. Install lines stay `import createCmsRoutes from '@damianhch/client-cms'` and `import { ClientCMS } from '@damianhch/client-cms/ClientCMS'`.
 
@@ -255,5 +255,6 @@ If a client’s domain changes, update the **Domain** in the hub for that site. 
 - [docs/seo.md](docs/seo.md)
 - [docs/site-routes.md](docs/site-routes.md)
 - [docs/storefront.md](docs/storefront.md)
+- [docs/webhooks.md](docs/webhooks.md)
 
 [CONTEXT.md](CONTEXT.md) is the short overview for a new checkout. Changes are in [CHANGELOG.md](CHANGELOG.md).

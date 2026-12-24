@@ -8,7 +8,7 @@ import path from 'node:path';
 import { writeJsonAtomic } from '../server/atomic-write.js';
 import { FEATURE_TREE } from '../server/features.js';
 import { siteHadData } from '../server/feature-store.js';
-import { MIGRATIONS, runMigrations } from '../server/migrations.js';
+import { MIGRATIONS, migrationsLedgerPath, runMigrations } from '../server/migrations.js';
 import { DEFAULT_ON_KEYS, KEY_DISPOSITIONS, MIGRATION_OFF_KEYS, migration } from '../server/migrations/2.4.0-dark-defaults.js';
 import { api, browser, createProduct } from './_shop-harness.js';
 import { storefrontSeed, withStorefrontSite } from './_storefront-site.js';
@@ -23,7 +23,21 @@ function tempRoot() {
   return mkdtempSync(path.join(tmpdir(), 'dark-defaults-'));
 }
 
+/**
+ * These tests build an upgraded site by adding data to a site that booted new. A site that had its
+ * first boot on this version is new for good (firstBoot in the ledger), so drop that record: the
+ * ledger of an earlier release does not have it.
+ */
+function asUpgradedSite(dataPath) {
+  const file = migrationsLedgerPath(dataPath);
+  if (!existsSync(file)) return;
+  const ledger = JSON.parse(readFileSync(file, 'utf8'));
+  delete ledger.firstBoot;
+  writeFileSync(file, JSON.stringify(ledger));
+}
+
 function migrationCtx(dataPath, now = NOW) {
+  asUpgradedSite(dataPath);
   mkdirSync(path.join(dataPath, 'cms'), { recursive: true });
   return {
     dataPath,
@@ -202,6 +216,7 @@ test('a site with no values yet gets the pins, and a site with no data is not to
     assert.notEqual(pinned?.['email.automations.backInStock'], false);
     assert.notEqual(pinned?.['seo.productFeed'], false);
     writeFileSync(path.join(fresh, 'cms', 'posts.json'), '[]\n');
+    asUpgradedSite(fresh);
     assert.equal(siteHadData(fresh), true);
     const second = runMigrations({ dataPath: fresh, version: '2.4.0', now: NOW + 1000, log: quiet });
     assert.equal(second.ran.includes(migration.id), false);
@@ -227,6 +242,7 @@ test('an existing v2 shop with no new feature data keeps its public pages, and a
     const apis = ['/api/cms/config', '/api/cms/features/public', '/api/cms/health'];
     const legal = ['/personvern', '/informasjonskapsler', '/salgsbetingelser'];
     const before = await snap(visitor, [...pages, ...apis, ...legal]);
+    asUpgradedSite(root);
     assert.equal(siteHadData(root), true);
     const ran = migration.run(migrationCtx(root));
     assert.ok(ran.changed > 0);

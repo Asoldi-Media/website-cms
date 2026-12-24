@@ -238,7 +238,10 @@ test('a writer sees the blog and media only; owner-only routes never open for ot
   const ownerOnly = ROUTES.filter((r) => r.owner);
   assert.ok(ownerOnly.length > 0);
   for (const route of ownerOnly) {
-    assert.equal(routeAccess(route, owner), 'ok', route.id);
+    // A feature the legacy flags do not stand for stays off for the owner too. The rank check is separate.
+    const keys = route.feature == null ? [] : [].concat(route.feature);
+    const expected = keys.length && !keys.some((key) => owner.effective.has(key)) ? 'off' : 'ok';
+    assert.equal(routeAccess(route, owner), expected, route.id);
     assert.equal(routeAccess(route, employee), 'forbidden', `${route.id} for employee`);
     assert.equal(routeAccess(route, writer), 'forbidden', `${route.id} for writer`);
     assert.ok(!settingsSections(employee).includes(route));

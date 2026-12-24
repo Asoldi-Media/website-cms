@@ -12,7 +12,7 @@ import { fromMinor, grossFromNet, minorFactor, toMinor } from './shop/money.js';
 import { productVariants, variantPricing, variantStockQty } from './shop/product.js';
 import { normalizeShopSettings, taxRateFor } from './shop/settings.js';
 
-const KINDS = new Set(['blog-post', 'product-page', 'product-index', 'product-category', 'blog-index']);
+const KINDS = new Set(['blog-post', 'product-page', 'product-index', 'product-category', 'blog-index', 'blog-category']);
 const LOCALES = { nb: 'nb_NO', no: 'nb_NO', nn: 'nb_NO', en: 'en_US', sv: 'sv_SE', da: 'da_DK', de: 'de_DE' };
 const META_PREFIX = /^(?:og|twitter|article|product):[\w:.-]+$/;
 const TITLE_MAX = 60;
@@ -33,8 +33,8 @@ function norwegian(seed) {
 
 function labels(seed) {
   return norwegian(seed)
-    ? { home: 'Hjem', products: 'Produkter', blog: 'Blogg' }
-    : { home: 'Home', products: 'Products', blog: 'Blog' };
+    ? { home: 'Hjem', products: 'Produkter', blog: 'Blogg', postsIn: 'Innlegg i {name}' }
+    : { home: 'Home', products: 'Products', blog: 'Blog', postsIn: 'Posts in {name}' };
 }
 
 function ogLocale(seed) {
@@ -73,7 +73,7 @@ function listingName(kind, entity, seed) {
   const given = text(entity?.title) || text(entity?.name) || text(entity?.category?.name);
   if (given) return given;
   const name = labels(seed);
-  return kind === 'blog-index' ? name.blog : name.products;
+  return kind === 'blog-index' || kind === 'blog-category' ? name.blog : name.products;
 }
 
 function documentTitle(kind, entity, seed) {
@@ -92,7 +92,17 @@ function documentTitle(kind, entity, seed) {
     const key = template.includes('{name}') ? 'name' : 'title';
     return fitTemplate(template, { title: productName, name: productName, brand }, key);
   }
+  if (kind === 'blog-category') {
+    const template = categoryTemplate(seed);
+    const categoryName = listingName(kind, entity, seed);
+    const key = template.includes('{name}') ? 'name' : 'title';
+    return fitTemplate(template, { title: categoryName, name: categoryName, brand }, key);
+  }
   return fitTemplate('{name} | {brand}', { title: '', name: listingName(kind, entity, seed), brand }, 'name');
+}
+
+function categoryTemplate(seed) {
+  return text(seed?.seo?.content?.blogCategory?.titleTemplate) || '{name} | {brand}';
 }
 
 function clipDescription(value) {
@@ -114,13 +124,17 @@ function firstBlockText(entity) {
   return '';
 }
 
-function descriptionFor(kind, entity) {
+function descriptionFor(kind, entity, seed) {
   if (text(entity?.seo?.description)) return clipDescription(entity.seo.description);
   if (kind === 'blog-post') {
     if (text(entity?.excerpt)) return clipDescription(entity.excerpt);
     return clipDescription(firstBlockText(entity));
   }
   if (kind === 'product-page') return clipDescription(entity?.subtitle || entity?.description || '');
+  if (kind === 'blog-category') {
+    const categoryName = listingName(kind, entity, seed);
+    return clipDescription(fill(labels(seed).postsIn, { title: categoryName, name: categoryName, brand: brandOf(seed) }));
+  }
   return '';
 }
 
@@ -156,11 +170,34 @@ function routePath(seed, key, params = {}) {
   if (key === 'blogIndex') return '/blog';
   if (key === 'product' && params.slug) return `/products/${encodeURIComponent(params.slug)}`;
   if (key === 'blogPost' && params.slug) return `/blog/${encodeURIComponent(params.slug)}`;
+  if (key === 'blogCategory' && params.slug) return `/blog/category/${encodeURIComponent(params.slug)}`;
   return '';
+}
+
+function pageNumber(value) {
+  const n = typeof value === 'number' ? value : (/^[0-9]+$/.test(String(value ?? '')) ? Number(value) : 0);
+  return Number.isInteger(n) && n >= 1 ? n : 0;
+}
+
+function listingPage(entity, path) {
+  const fromEntity = pageNumber(entity?.page);
+  if (fromEntity) return fromEntity;
+  const query = String(path || '').split('?')[1] || '';
+  const match = /(?:^|&)page=([0-9]+)(?:&|$)/.exec(query.split('#')[0]);
+  return (match && pageNumber(match[1])) || 1;
 }
 
 function entityPath(kind, entity, seed, path) {
   const given = normalizeRoutePath(path);
+  if (kind === 'blog-category') {
+    const slug = text(entity?.slug) || text(entity?.id) || categoryRef(entity).id;
+    const archive = slug ? routePath(seed, 'blogCategory', { slug }) : '';
+    const index = routePath(seed, 'blogIndex');
+    // An archive keeps its own URL, including when every post is in it or the caller passed the blog index.
+    const chosen = given && given !== index ? given : archive;
+    if (!chosen || chosen === index) return '';
+    return chosen;
+  }
   if (given) return given;
   if (kind === 'blog-post') return routePath(seed, 'blogPost', { slug: entity?.slug || '' });
   if (kind === 'product-page') return routePath(seed, 'product', { slug: entity?.id || '' });
@@ -322,8 +359,31 @@ function productLd(entity, origin, canonical, description, shop) {
   });
 }
 
+function archiveCount(entity) {
+  const given = entity?.postCount;
+  if (typeof given === 'number' && Number.isInteger(given) && given >= 0) return given;
+  const items = Array.isArray(entity?.items) ? entity.items : [];
+  let count = 0;
+  for (const item of items) {
+    if (item && typeof item === 'object' && isPostPublic(item)) count += 1;
+  }
+  return count;
+}
+
+function collectionLd(entity, seed, origin, canonical, description) {
+  const list = listLd('blog-category', entity, seed, origin);
+  return compact({
+    '@context': 'https://schema.org',
+    '@type': 'CollectionPage',
+    name: listingName('blog-category', entity, seed),
+    description,
+    url: canonical,
+    mainEntity: list ? { '@type': 'ItemList', itemListElement: list.itemListElement } : undefined,
+  });
+}
+
 function listLd(kind, entity, seed, origin) {
-  const posts = kind === 'blog-index';
+  const posts = kind === 'blog-index' || kind === 'blog-category';
   const elements = [];
   for (const item of Array.isArray(entity?.items) ? entity.items : []) {
     if (!item || typeof item !== 'object') continue;
@@ -407,23 +467,30 @@ export function buildContentHead({ kind, entity = null, seed = null, origin = ''
   const brand = brandOf(seed);
   const base = canonicalBase(seed?.seo?.canonicalOrigin) || canonicalBase(origin);
   const route = entityPath(kind, row, seed, path);
-  const canonical = joinUrl(base, route);
+  const pageNo = kind === 'blog-index' || kind === 'blog-category' ? listingPage(row, path) : 1;
+  const canonical = joinUrl(base, pageNo >= 2 && route ? `${route}?page=${pageNo}` : route);
   const title = documentTitle(kind, row, seed);
-  const description = descriptionFor(kind, row);
+  const description = descriptionFor(kind, row, seed);
   const jsonLd = [];
   if (kind === 'blog-post') jsonLd.push(blogLd(row, seed, base, canonical, description));
   else if (kind === 'product-page') jsonLd.push(productLd(row, base, canonical, description, shop));
+  else if (kind === 'blog-category') jsonLd.push(collectionLd(row, seed, base, canonical, description));
   else {
     const list = listLd(kind, row, seed, base);
     if (list) jsonLd.push(list);
   }
   const crumbs = breadcrumbLd(kind, row, seed, base, canonical);
   if (crumbs) jsonLd.push(crumbs);
+  let robotsOut = robotsFor(seed, route, robots, hostIndexable);
+  // Fewer than two public posts is a thin archive: noindex, and the sitemap leaves it out.
+  if (kind === 'blog-category' && hostIndexable !== false && archiveCount(row) < 2 && !String(robotsOut).startsWith('noindex')) {
+    robotsOut = 'noindex,follow';
+  }
   return {
     title,
     description,
     canonical,
-    robots: robotsFor(seed, route, robots, hostIndexable),
+    robots: robotsOut,
     ogTags: openGraph({ kind, title, description, canonical, image: socialImage(kind, row, base), brand, seed, entity: row }),
     jsonLd,
   };

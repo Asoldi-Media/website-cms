@@ -27,4 +27,6 @@ Paste these on the site. The hub cannot write that tab.
 
 `createCmsRoutes` registers the scheduler job `blog.autoPosts`, which calls `runLocalBlogOnce` in `server/local-blog-job.js` about every six hours, and only when `LOCAL_BLOG_ENABLED` is set. It publishes at most one due post per check. The helper `startLocalBlogScheduler` in that file is not what a site runs.
 
+`LOCAL_BLOG_LEGACY_JOB=off` (`0`, `false` and `no` also work, in any case) stops this job before it reads the store, the ledger, the hub or the model: nothing is written and nothing is called. It prepares for removing the job. Unset, empty or any other value changes nothing. The switch is separate from `blogQueue.enabled`; the queue-pull skip still applies on its own.
+
 The first start also writes three published test posts when `posts.json` does not exist yet (`server/test-posts.js`). Each one has a test image in the media library and on the post. An existing posts file is not changed. Monthly posts still have no image.

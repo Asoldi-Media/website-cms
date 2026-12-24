@@ -258,7 +258,7 @@ async function toggleFeatureUi(page, { origin, headers, ok, note }) {
 
 async function discountCode(page, { origin, headers, ok, fail }) {
   const { data: products } = await json(page, `${origin}/api/cms/products`, { headers });
-  const product = (Array.isArray(products) ? products : []).find((p) => p.kind !== 'booking' && p.kind !== 'giftcard' && p.kind !== 'subscription' && !(p.options || []).length);
+  const product = (Array.isArray(products) ? products : []).find((p) => p.kind !== 'booking' && p.kind !== 'giftcard' && p.kind !== 'subscription' && !(p.options || []).length && !p.plan);
   if (!product) {
     fail('discount-code: no product without options to put in the cart');
     return;

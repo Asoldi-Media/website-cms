@@ -42,6 +42,7 @@ const EXPECTED = {
     legalPrivacy: '/personvern',
     legalCookies: '/informasjonskapsler',
     partners: '/partnere',
+    blogCategory: '/blogg/kategori/:slug',
   },
   en: {
     productIndex: '/products',
@@ -58,6 +59,7 @@ const EXPECTED = {
     legalPrivacy: '/privacy',
     legalCookies: '/cookies',
     partners: '/partners',
+    blogCategory: '/blog/category/:slug',
   },
   sv: {
     productIndex: '/produkter',
@@ -74,6 +76,7 @@ const EXPECTED = {
     legalPrivacy: '/integritetspolicy',
     legalCookies: '/cookies',
     partners: '/partner',
+    blogCategory: '/blogg/kategori/:slug',
   },
   da: {
     productIndex: '/produkter',
@@ -90,6 +93,7 @@ const EXPECTED = {
     legalPrivacy: '/privatlivspolitik',
     legalCookies: '/cookies',
     partners: '/partnere',
+    blogCategory: '/blog/kategori/:slug',
   },
   de: {
     productIndex: '/produkte',
@@ -106,6 +110,7 @@ const EXPECTED = {
     legalPrivacy: '/datenschutz',
     legalCookies: '/cookies',
     partners: '/partner',
+    blogCategory: '/blog/kategorie/:slug',
   },
 };
 

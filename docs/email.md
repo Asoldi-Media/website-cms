@@ -275,7 +275,7 @@ Campaigns stay off until the feature `email.campaigns` is switched on. While it 
 | `GET /api/cms/email/campaigns` | the list, plus whether the hub allows a send |
 | `POST /api/cms/email/campaigns` | a new draft |
 | `GET /api/cms/email/campaigns/:id` | one campaign |
-| `PUT /api/cms/email/campaigns/:id` | edit a draft (`name`, `subject`, `preheader`, `html`, `listIds`) |
+| `PUT /api/cms/email/campaigns/:id` | edit a draft (`name`, `subject`, `preheader`, `html`, `listIds`, `segmentId`, `codes`) |
 | `DELETE /api/cms/email/campaigns/:id` | remove a draft or a cancelled campaign |
 | `POST /api/cms/email/campaigns/:id/preview` | the eligible count and at most five masked addresses |
 | `POST /api/cms/email/campaigns/:id/send` | send now, or at a time |
@@ -283,7 +283,7 @@ Campaigns stay off until the feature `email.campaigns` is switched on. While it 
 | `POST /api/cms/email/campaigns/:id/cancel` | stop a send; stays available when the feature is off |
 | `GET /api/cms/email/campaigns/:id/results` | the hub's results |
 
-The audience is the eligible contacts on the chosen lists, each address once, at most 2,000. The body cannot name recipients. A send is also refused while another campaign is sending or scheduled, or when this one is already sent, failed or cancelled (`not_draft`). An expired campaign can be scheduled again. A send still waiting more than a day after it started, after it was due, or after the hub's retry time, expires instead of going out late. A hub 429 still goes out at the time the hub gives.
+The audience is the eligible contacts on the chosen lists, each address once, at most 2,000. A saved segment narrows that set and never adds a recipient. The body cannot name recipients. A send is also refused while another campaign is sending or scheduled, or when this one is already sent, failed or cancelled (`not_draft`). An expired campaign can be scheduled again. A send still waiting more than a day after it started, after it was due, or after the hub's retry time, expires instead of going out late. A hub 429 still goes out at the time the hub gives.
 
 The campaigns panel lists each campaign and then walks through the mail, the audience, a test send,
 send now or a later time, and the results. Send now and schedule are offered only for a draft or an
@@ -296,6 +296,70 @@ open when campaigns were switched off; a fresh load with campaigns off shows onl
 While campaigns stay off, nothing is sent and the campaign keeps its status. When they are switched
 on again, a send more than a day past its start, its due time or the hub's retry time expires instead
 of going out late. The owner can schedule an expired campaign again, or make a copy.
+
+### Segments
+
+A segment is a saved set of filters (`cms/email/segments.json`): how many orders the contact has,
+how recent the last order is, tags, and list membership. A campaign may name one with `segmentId`.
+The segment only narrows the audience. Recipients stay the eligible contacts on the chosen lists,
+and the filters then keep the ones that match. There is no consent filter: eligibility is always
+required and is not a switch. The file stores the filters only, never an address, a contact name or
+a contact id. A preview is the count and at most five masked addresses.
+
+There is no HTTP route for segments. Callers use the segment store in the server module. A site
+holds at most 50 segments, and a name is at most 80 characters. A filter accepts an order count
+from 0 to 1,000, a last-order window from 1 to 3,650 days, at most 20 tags of 40 characters, and
+at most 50 list ids of 80 characters. Unknown filter keys are dropped when a known key remains. A
+filter set whose keys are all unknown is refused, and the error lists the dropped keys. The only
+empty filter is `{}`: it adds no extra constraint.
+
+A campaign that names no segment sends to the eligible contacts on the chosen lists. A segment
+saved with no filters (`{}`) still drops a lead that has no customer row. A segment id that is not
+stored, or a segment id when no segment store is configured, sends to nobody: the preview reports
+count 0 and `reason: segment_unavailable`, and the send is refused with 409 `segment_unavailable`.
+A stored segment whose filters are missing, not an object, only unknown keys, or not valid is
+unreadable. It matches nobody. The list skips that row and reports `damaged: true`. A later create,
+update or remove is refused and the file is left unchanged.
+
+### Codes, drafts from a post and the estimate
+
+`codes` on a campaign is the discount setting `{ type: 'percent' | 'fixed', value, validDays }`. A percent is a
+whole number from 1 to 100. A fixed amount is a whole number of minor units above zero and at most 100000000 (5000 is 50 kr), and
+`validDays` is 1 to 365, 14 by default. `PUT` takes `codes` on a draft only; `null` takes it off, and a bad setting
+is refused with 400 `bad_value`. The row shows the setting, never a code. The helpers are in
+`server/email/campaign-codes.js`; the engine methods are `createFromPost` and `estimate`, and neither is a route yet.
+
+A code is made at send time, one for each recipient, when that recipient's mail is rendered, after the consent and
+suppression checks. A row is made only when the subject, preheader or html uses a code field, and only after the mail
+has been built and has passed the quality check with the sample code, so a recipient who is not sent to, a campaign
+with codes but no code field and a mail that fails the check cost no discount row. The send-time check and the lint
+see the sample code too. Each code is single use, usable once per
+address, valid for `validDays` from the send, and combines with no other discount. The row id is a keyed hash of the
+campaign and the lower-case address, so a retry of the same step finds the same row. A campaign sent again after it
+expired gets a new window for each code nobody has used yet (the code stays the same); a used code keeps its window.
+A code that is already taken is tried again, up to five times. The discount rows of a campaign are not pruned when they expire; they stay in the shop's discounts until removed there. Every code row has the same title, `Kampanjekode`, so the campaign's name shows nowhere in the cart or the admin.
+The discount rows are read once for each tick of sends (or after 5 seconds, whichever comes first), not once for each recipient, and each new code is one write.
+A step whose code cannot be made is paused (`render_failed`) with the reason on the
+step, and the mail is not sent without its code. That includes a campaign that uses a code field but has lost its
+valid `codes` setting since the send was accepted: the step is paused with `codes_missing` and no empty code goes out.
+
+Two merge fields: `{{discountCode}}` is the code and `{{discountEnds}}` is its last day, as dd.mm.yyyy in Oslo time.
+A `{{#if discountCode}}` or `{{#if discountEnds}}` condition counts as a use of the field, with or without the field itself in the block.
+A mail that uses either field needs a `codes` setting; without one the send, and a test mail, are refused with 422
+`codes_missing`. A preview answers `sampleCode: "SAMPLE-CODE"` and makes no row, and a test mail shows that sample.
+
+A draft from a published post (`createFromPost({ postId })` or `({ slug })`) is a draft campaign with no lists. The
+subject is the title (at most 150 characters), the preheader is the excerpt or the first text paragraph (200), and
+the html is a small body with the title, the excerpt, the reading time and one absolute link to the post's blog page
+(`/blog/<slug>` on the site's origin, https or http on that origin). The slug is cut the way the blog pages cut it.
+Post text is escaped, braces are removed, and the footer is only the sender and unsubscribe placeholders inside the
+footer markers, so the hub's relay removes them and a local send checks them. Draft, pending and scheduled posts give
+`not_published`; a post with no title gives `no_title`; an origin that is not http(s) gives `bad_origin`.
+
+`estimate(id)` gives the audience count and the best-case time of a send: 100 steps per tick, one tick every 5
+minutes, so `ceil(count / 100)` ticks, and 2,000 recipients is 20 ticks, 100 minutes. This is a best case, not a
+promise. Other mail in the queue, a hub 429 pause or the hub's hold can make a send slower. `withinHold` is false
+when the send would take the whole 24-hour hold or more. The estimate sends nothing and writes nothing.
 
 ## Cart recovery
 

@@ -16,7 +16,8 @@ import { evaluateCollection, findCollection, publicCollection } from './collecti
 import { filterOrders, isReadOnlyOrder, rangeFromPreset, unifiedOrders } from './orders.js';
 import { salesReport } from './shop/reports.js';
 import { createDashboard, lowStockCount } from './dashboard.js';
-import { createGeneralSettings } from './settings-store.js';
+import { createGeneralSettings, validateGeneral } from './settings-store.js';
+import { createSocialSettings, siteProfile, validateSocial } from './social-profiles.js';
 import { createShopMode, modeSells } from './shop-mode.js';
 import { legacyFeaturesOf, specFromSeed } from './setup-source.js';
 import { publicLead } from './leads.js';
@@ -30,6 +31,8 @@ import { embedRuntimeScript } from './consent/embeds.js';
 import { CONSENT_COOKIE, CONSENT_MAX_AGE_SEC, readConsent, saveConsent, setVisitorCookie } from './consent/cookies.js';
 import { consentRuntimeScript } from './integrations/consent-runtime.js';
 import { configureMetaCapi, listCapiDeliveries, sendMetaTestEvent, syncMetaCapi } from './integrations/meta-capi.js';
+import { configureWebhooks, mountWebhookAdmin, syncWebhooks } from './integrations/webhooks.js';
+import { mountApiV1 } from './api-v1.js';
 import { createIntegrationSettings, integrationView, setIntegrationsProvider } from './integrations/scripts.js';
 import { clearTouch, rememberTouch } from './attribution.js';
 import { analyticsTrackerScript, rangeFromPreset as analyticsRangeFromPreset, summarizeTrafficEvents } from './analytics-tracker.js';
@@ -669,6 +672,13 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         featureOn: (config) => featureStore.isEffective(config || hubConfig.peek() || configFallback(), 'integrations.metaCapi'),
     });
     hubConfig.onChange(({ config }) => syncMetaCapi(resolvedDataPath, config));
+    configureWebhooks({
+        dataPath: resolvedDataPath,
+        clock,
+        scheduler,
+        featureOn: (config) => featureStore.isEffective(config || hubConfig.peek() || configFallback(), 'integrations.webhooks'),
+    });
+    hubConfig.onChange(({ config }) => syncWebhooks(resolvedDataPath, config));
     const contentTypesStore = createContentTypesStore({ dataPath: resolvedDataPath, onClientEdit: (section) => settingsSpec.stampEdited(section) });
     /** The shop mode (shop-mode.js): its own file, written by the applier and by the owner. */
     const shopMode = createShopMode({ dataPath: resolvedDataPath, seed: () => siteSeed, siteSettings: siteSettingsStore, clock });
@@ -1044,7 +1054,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         const publicIds = new Set(products.map((product) => product.id));
         const categories = store.getAllCategories();
         const fields = store.getCustomFieldSchema();
-        const card = (product) => ({ ...publicProduct(product, { publicIds, fields }), buyable: checkout && isBuyable(product) });
+        const card = (product) => ({ ...publicProduct(product, { publicIds, fields }), buyable: checkout && isBuyable(product, { allowPlans: shop.plansAllowed() }) });
         const body = {
             catalogType,
             name: config.name,
@@ -1231,16 +1241,52 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     });
     // The general settings page and the dashboard (settings-store.js, dashboard.js).
     const generalSettings = createGeneralSettings({ siteSettings: siteSettingsStore, settingsSpec, clock });
+    const socialSettings = createSocialSettings({ siteSettings: siteSettingsStore, settingsSpec, clock });
+    const generalBody = (general, social = socialSettings.read()) => ({ ...general, social: social.values, socialRev: social.rev });
     router.get('/admin/settings/general', adminAuth, (_req, res) => {
-        res.json(generalSettings.read());
+        res.json(generalBody(generalSettings.read()));
     });
     router.put('/admin/settings/general', allow(), (req, res) => {
         if (!requireOwner(req.actor)) {
             res.status(403).json({ message: 'Forbidden' });
             return;
         }
+        const socialSent = req.body && Object.prototype.hasOwnProperty.call(req.body, 'social');
+        if (socialSent) {
+            const socialChecked = validateSocial(req.body.social);
+            const generalChecked = validateGeneral(req.body?.values);
+            if (!socialChecked.ok || !generalChecked.ok) {
+                res.status(400).json({ message: 'Invalid settings', errors: { ...(generalChecked.errors || {}), ...(socialChecked.errors || {}) } });
+                return;
+            }
+            const currentSocial = socialSettings.read();
+            if (req.body.socialRev !== undefined && String(req.body.socialRev) !== currentSocial.rev) {
+                res.status(409).json({ message: 'The settings changed since you opened the page.', ...generalBody(generalSettings.read(), currentSocial) });
+                return;
+            }
+        }
         const result = generalSettings.write(req.body?.values, req.body?.rev);
-        res.status(result.status).json(result.body);
+        if (result.status !== 200 || !socialSent) {
+            res.status(result.status).json(result.status === 200 ? generalBody(result.body) : result.body);
+            return;
+        }
+        const socialResult = socialSettings.write(req.body.social, req.body.socialRev);
+        if (socialResult.status !== 200) {
+            res.status(socialResult.status).json({ ...socialResult.body, values: result.body.values, rev: result.body.rev });
+            return;
+        }
+        res.status(200).json({ ...result.body, social: socialResult.body.values, socialRev: socialResult.body.rev });
+    });
+    // Public site name, contact and profile links. Cacheable. No sign-in. Nothing private.
+    router.get('/site-profile', async (_req, res) => {
+        const config = await hubConfig.get().catch(() => hubConfig.peek() || {});
+        const general = generalSettings.read().values;
+        res.set('Cache-Control', 'public, max-age=60');
+        res.json(siteProfile({
+            config,
+            contact: { email: general.contactEmail, phone: general.phone },
+            social: socialSettings.published(),
+        }));
     });
     const integrationSettings = createIntegrationSettings({ siteSettings: siteSettingsStore, settingsSpec, dataPath: resolvedDataPath });
     router.get('/admin/settings/integrations', adminAuth, (_req, res) => {
@@ -1280,6 +1326,8 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         const result = await sendMetaTestEvent(resolvedDataPath);
         res.status(result.status).json(result.body);
     });
+    // Outbound webhooks (server/integrations/webhooks.js). Owner only, and only while the feature is effective.
+    mountWebhookAdmin(router, { allow, dataPath: resolvedDataPath });
     router.get('/admin/settings/consent', adminAuth, (_req, res) => {
         res.json(integrationSettings.consent.read());
     });
@@ -1437,6 +1485,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
             pageviewTotal: () => analyticsEvents.read(clock() - 90 * 86_400_000, clock()).length,
             posts: () => store.getAllPosts(),
             passwordPending: () => Boolean(readInitialAdminFile(resolvedDataPath)),
+            social: () => socialSettings.published(),
             todos: () => {
                 const orders = dashOrders().filter((o) => !o.test && o.number);
                 const posts = store.getAllPosts();
@@ -1842,7 +1891,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         const publicIds = new Set(active.map((row) => row.id));
         res.json({
             ...publicProduct(product, { publicIds, fields: store.getCustomFieldSchema() }),
-            buyable: checkout && isBuyable(product),
+            buyable: checkout && isBuyable(product, { allowPlans: shop.plansAllowed() }),
             rating: summary.rating,
             ...(summary.aggregateRating ? { aggregateRating: summary.aggregateRating } : {}),
             reviews: summary.publicReviews,
@@ -2811,6 +2860,15 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     const privacy = createPrivacyRegistry({ dataPath: resolvedDataPath, clock });
     privacyHeartbeat = () => privacy.retentionHeartbeat();
     registerBuiltInStores(privacy, { store, shop, events, emailEngine, analyticsEvents, clock });
+    const apiV1 = mountApiV1(router, {
+        dataPath: resolvedDataPath,
+        clock,
+        store,
+        shop,
+        ownerAuth: allow(),
+        featureOn: () => featureStore.isEffective(hubConfig.peek() || configFallback(), 'integrations.apiKeys') === true,
+        privacy,
+    });
     const supportAudit = (entry) => {
         try {
             sso.audit(entry);
@@ -2935,6 +2993,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     // Timed work (scheduler.js): heartbeat, backup prune, event delivery and compaction, the block log, the seed's
     // settings, local posts, the post pull, and the change-request outbox.
     scheduler.register({ id: 'heartbeat', everyMs: HEARTBEAT_EVERY_MS }, () => sendHeartbeat(), { atBoot: true });
+    apiV1.registerJobs(scheduler);
     scheduler.register({ id: 'blog.queuePull', everyMs: SIX_HOURS_MS }, () => blogPull.run(), { atBoot: true, when: () => blogPull.serves() });
     scheduler.register({ id: 'changeRequests.outbox', everyMs: 60 * 1000 }, () => changeRequests.flush(), { when: () => changeRequests.pending() });
     scheduler.register({ id: 'backups.prune', everyMs: 24 * 60 * 60 * 1000 }, ({ now }) => {
@@ -2982,7 +3041,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
                 toldFeatureOff = true;
                 console.log(`[local-blog] ${siteKey} skipped: the feature blog.autoPosts is not on for this site, so no automatic posts are written.`);
             }
-            else if (result?.skipped && !['not-due', 'feature-off', 'queue-pull'].includes(result.skipped))
+            else if (result?.skipped && !['not-due', 'feature-off', 'queue-pull', 'legacy-off'].includes(result.skipped))
                 console.log(`[local-blog] ${siteKey} skipped: ${result.skipped}`);
         });
     }
@@ -3003,6 +3062,6 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     scheduler.register({ id: 'seo.linkNetwork', everyMs: PARTNER_LINKS_EVERY_MS }, () => partnerLinks.pull(), { when: () => partnerLinks.scheduled() });
     scheduler.start({ bootDelayMs });
     // For tests and diagnostics; not part of the HTTP API.
-    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, emailAutomations, legal, shop, privacy, customerAccess: privacy.accessLog, shopMode, storefront, store, siteEdits, dataPath: resolvedDataPath, changeRequests, wizards, blogQueue: blogPull, partnerLinks }) });
+    Object.defineProperty(router, 'cms', { value: Object.freeze({ hubConfig, events, scheduler, featureStore, featureGuard, featureBlocks, settingsSpec, sendHeartbeat, emailEngine, emailState, emailRecovery, emailAutomations, legal, shop, privacy, customerAccess: privacy.accessLog, shopMode, storefront, store, siteEdits, dataPath: resolvedDataPath, changeRequests, wizards, blogQueue: blogPull, partnerLinks, socialProfiles: () => socialSettings.published() }) });
     return router;
 }
