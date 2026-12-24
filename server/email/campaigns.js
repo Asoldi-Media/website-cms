@@ -2,11 +2,14 @@
  * Newsletter and offer campaigns for one site (docs/email.md, docs/email-gdpr.md).
  *
  * A campaign is a draft in {dataPath}/cms/email/campaigns.json. Its audience is the addresses on
- * the chosen lists that are eligible contacts, each address once. Nothing else can be added: the
- * body cannot name recipients. Preview returns the count and at most five masked addresses.
+ * the chosen lists that are eligible contacts, each address once. An optional segmentId names a
+ * saved segment that only narrows that set. When that id is not stored, or no segment store was
+ * given, preview and send answer segment_unavailable and the audience is empty. A stored segment
+ * that cannot be read also matches nobody. Nothing else can be added: the body cannot name
+ * recipients. Preview returns the count and at most five masked addresses.
  *
  * A campaign row, as the routes return it:
- *   { id, name, subject, preheader, html, listIds, status, scheduledAt, sentAt, cancelledAt,
+ *   { id, name, subject, preheader, html, listIds, segmentId, status, scheduledAt, sentAt, cancelledAt,
  *     audienceCount, sentCount, skippedCount, expiredCount, refusedCount, failReasons, paused, createdAt, updatedAt }
  *   status is draft, scheduled, sending, sent, failed, cancelled or expired.
  *   sent: at least one mail went out. failed: none went out, and a row was refused or none expired;
@@ -51,6 +54,7 @@ import { checkClaims } from '../regulated.js';
 import { zonedTimeToUtc } from '../scheduler.js';
 import { newId } from '../shop/db.js';
 import { eligibility } from './email-state.js';
+import { applySegment } from './segments.js';
 import { emailDataDir } from './hub.js';
 import { normalizeAddress } from './index.js';
 import { CAMPAIGN_KIND, INTENT_CONSENT_KEEP_MS, OPEN_STATUSES, appendIntentRows, campaignIntentRow, closeIntentRows, dropClosedCampaignRows, readIntents, readIntentsStrict, registerCampaignRenderer, retimeOpenCampaignRows } from './jobs.js';
@@ -68,7 +72,7 @@ const LIST_CAP = 50;
 const HTML_CAP = 100_000;
 const YEAR_MS = 366 * 24 * 60 * 60_000;
 const LOCKED_FIELDS = Object.freeze(['emails', 'recipients', 'contacts', 'members', 'audience']);
-const WRITABLE = Object.freeze(['name', 'subject', 'preheader', 'html', 'listIds']);
+const WRITABLE = Object.freeze(['name', 'subject', 'preheader', 'html', 'listIds', 'segmentId']);
 const TEXT_FIELDS = Object.freeze(['name', 'subject', 'preheader', 'html', 'text']);
 /** A campaign is not sent more than a day after the latest of its start, the step's due time and the hub's retry. */
 const STALE_HOLD_MS = 24 * 60 * 60 * 1000;
@@ -143,9 +147,9 @@ export function selectAudience({ leads = [], customers = [], listIds = [], suppr
 
 /**
  * Campaigns of one site. deps: dataPath, clock, engine, emailState, customers (shop/customers.js),
- * store (lists and leads), shop, featureCheck(key) -> { effective }, getSeed().
+ * store (lists and leads), segments (saved filters, optional), shop, featureCheck(key) -> { effective }, getSeed().
  */
-export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engine, emailState, customers, store, shop = null, featureCheck = async () => ({ effective: true }), getSeed = () => null } = {}) {
+export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engine, emailState, customers, store, segments = null, shop = null, featureCheck = async () => ({ effective: true }), getSeed = () => null } = {}) {
     const file = emailCampaignsPath(dataPath);
 
     function read() {
@@ -204,13 +208,31 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
         return { allowed: block?.allowed === true, reason: clean(block?.reason, 40) };
     }
 
-    function audienceFor(listIds) {
-        return selectAudience({
-            leads: store?.getAllLeads?.() || [],
-            customers: customers?.all?.() || [],
+    /**
+     * The list audience, then the saved segment when segmentId is set.
+     * { people, reason? }. reason segment_unavailable: no store, or the id is not stored.
+     * A row that cannot be read (get returns null) is an empty audience with no reason.
+     */
+    function audienceFor(listIds, segmentId) {
+        const leads = store?.getAllLeads?.() || [];
+        const rows = customers?.all?.() || [];
+        const people = selectAudience({
+            leads,
+            customers: rows,
             listIds,
             suppressed: (email) => engine.isSuppressed?.(email, CAMPAIGN_KIND) === true,
         });
+        const id = clean(segmentId, 80);
+        if (!id)
+            return { people };
+        if (typeof segments?.get !== 'function')
+            return { people: [], reason: 'segment_unavailable' };
+        const found = segments.get(id);
+        if (found === null)
+            return { people: [] };
+        if (!found?.ok || !found.segment)
+            return { people: [], reason: 'segment_unavailable' };
+        return { people: applySegment({ people, customers: rows, leads, segment: found.segment, now: clock() }) };
     }
 
     function origin() {
@@ -312,6 +334,7 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
             preheader: clean(row.preheader, 200),
             html: String(row.html || '').slice(0, HTML_CAP),
             listIds: Array.isArray(row.listIds) ? row.listIds.map((id) => clean(id, 80)).filter(Boolean).slice(0, LIST_CAP) : [],
+            segmentId: clean(row.segmentId, 80),
             status: clean(row.status, 20),
             scheduledAt: clean(row.scheduledAt, 40),
             sentAt: clean(row.sentAt, 40),
@@ -372,6 +395,14 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
             if (!Array.isArray(body.listIds))
                 return { error: fail(400, 'missing_lists') };
             value.listIds = [...new Set(body.listIds.map((id) => clean(id, 80)).filter(Boolean))].slice(0, LIST_CAP);
+        }
+        if (body.segmentId !== undefined) {
+            if (typeof body.segmentId !== 'string')
+                return { error: fail(400, 'bad_value', { field: 'segmentId' }) };
+            const segmentId = body.segmentId.trim();
+            if (segmentId.length > 80)
+                return { error: fail(400, 'bad_value', { field: 'segmentId' }) };
+            value.segmentId = segmentId;
         }
         return { value };
     }
@@ -546,6 +577,7 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
                 preheader: parsed.value.preheader || '',
                 html: parsed.value.html || '',
                 listIds: parsed.value.listIds || [],
+                segmentId: parsed.value.segmentId || '',
                 status: 'draft',
                 scheduledAt: '',
                 sentAt: '',
@@ -578,6 +610,7 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
                 preheader: clean(source.preheader, 200),
                 html: String(source.html || '').slice(0, HTML_CAP),
                 listIds: Array.isArray(source.listIds) ? source.listIds.map((item) => clean(item, 80)).filter(Boolean).slice(0, LIST_CAP) : [],
+                segmentId: clean(source.segmentId, 80),
                 status: 'draft',
                 scheduledAt: '',
                 sentAt: '',
@@ -649,10 +682,11 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
         const row = read().items.find((item) => item?.id === clean(id, 80));
         if (!row)
             return fail(404, 'not_found');
-        const people = audienceFor(row.listIds);
+        const audience = audienceFor(row.listIds, row.segmentId);
         return ok({
-            count: people.length,
-            samples: people.slice(0, PREVIEW_SAMPLES).map((person) => maskEmail(person.email)).filter(Boolean),
+            count: audience.people.length,
+            samples: audience.people.slice(0, PREVIEW_SAMPLES).map((person) => maskEmail(person.email)).filter(Boolean),
+            ...(audience.reason ? { reason: audience.reason } : {}),
         });
     }
 
@@ -682,11 +716,13 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
             return fail(400, 'missing_subject');
         if (!Array.isArray(existing.listIds) || !existing.listIds.length)
             return fail(400, 'missing_lists');
-        const early = audienceFor(existing.listIds);
-        if (!early.length)
+        const early = audienceFor(existing.listIds, existing.segmentId);
+        if (early.reason)
+            return fail(409, early.reason);
+        if (!early.people.length)
             return fail(409, 'empty_audience');
-        if (early.length > MAX_RECIPIENTS)
-            return fail(409, 'too_many', { count: early.length, limit: MAX_RECIPIENTS });
+        if (early.people.length > MAX_RECIPIENTS)
+            return fail(409, 'too_many', { count: early.people.length, limit: MAX_RECIPIENTS });
         if (read().items.filter((item) => RUNNING.has(item.status)).length >= MAX_RUNNING)
             return fail(409, 'campaign_running');
         const built = await buildMail(existing, { name: '', email: '' }, { now, kind: 'campaign' });
@@ -707,7 +743,10 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
                 return blockedNow;
             if (data.items.filter((item) => RUNNING.has(item.status)).length >= MAX_RUNNING)
                 return fail(409, 'campaign_running');
-            const people = audienceFor(row.listIds);
+            const audience = audienceFor(row.listIds, row.segmentId);
+            if (audience.reason)
+                return fail(409, audience.reason);
+            const people = audience.people;
             if (!people.length)
                 return fail(409, 'empty_audience');
             if (people.length > MAX_RECIPIENTS)
