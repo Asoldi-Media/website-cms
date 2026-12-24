@@ -4,6 +4,7 @@
  */
 import { parseMajor } from './money.js';
 import { descriptionText } from '../description.js';
+import { clampTrialDays, planOffer } from '../view-models/plans.js';
 
 export const PRODUCT_KINDS = ['physical', 'digital', 'service', 'booking', 'subscription', 'giftcard'];
 const DAY = 24 * 60 * 60 * 1000;
@@ -70,11 +71,23 @@ function normalizePriceLog(raw) {
     .slice(-120);
 }
 
+function plannedInterval(raw) {
+  const plan = raw?.plan;
+  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return '';
+  const proto = Object.getPrototypeOf(plan);
+  if (proto !== Object.prototype && proto !== null) return '';
+  if (!Object.hasOwn(plan, 'ctaMode') || plan.ctaMode !== 'buy' || !Object.hasOwn(plan, 'interval')) return '';
+  return plan.interval === 'month' || plan.interval === 'year' ? plan.interval : '';
+}
+
 /** Fields merged into normalizeProduct(). */
 export function normalizeCommerceFields(raw, productType = '') {
   const kindDefault = productType === 'menu' || productType === 'tiers' ? 'service' : 'physical';
-  const planned = raw?.plan?.ctaMode === 'buy' && (raw.plan.interval === 'month' || raw.plan.interval === 'year') ? raw.plan.interval : '';
-  const kind = PRODUCT_KINDS.includes(raw?.kind) ? raw.kind : planned ? 'subscription' : kindDefault;
+  const planned = plannedInterval(raw);
+  // The stored kind stays what the owner chose. A buy plan does not rewrite it: subscriptionTerms() reads the plan at the moment of display or charge,
+  // so removing the plan leaves a one-time product. A product with no valid kind and a buy plan is stored as a service, which a plan may be sold on.
+  // A physical, digital, booking or gift card product keeps its own kind, so a buy plan is refused for it.
+  const kind = PRODUCT_KINDS.includes(raw?.kind) ? raw.kind : planned ? 'service' : kindDefault;
   const options = normalizeOptions(raw?.options);
   const seen = new Set();
   const variants = options.length
@@ -120,11 +133,17 @@ export function normalizeCommerceFields(raw, productType = '') {
       staffIds: (Array.isArray(booking.staffIds) ? booking.staffIds : []).map((s) => clean(s, 60)).filter(Boolean).slice(0, 50),
       requiresConfirmation: Boolean(booking.requiresConfirmation),
     },
-    subscription: {
-      interval: ['day', 'week', 'month', 'year'].includes(subscription.interval) ? subscription.interval : planned || 'month',
-      intervalCount: intOrBlank(subscription.intervalCount, { min: 1, max: 12 }) || 1,
-      trialDays: intOrBlank(subscription.trialDays, { min: 0, max: 730 }) || 0,
-    },
+    subscription: planned
+      ? {
+          interval: planned,
+          intervalCount: 1,
+          trialDays: Object.hasOwn(raw.plan, 'trialDays') ? clampTrialDays(raw.plan.trialDays) : 0,
+        }
+      : {
+          interval: ['day', 'week', 'month', 'year'].includes(subscription.interval) ? subscription.interval : 'month',
+          intervalCount: intOrBlank(subscription.intervalCount, { min: 1, max: 12 }) || 1,
+          trialDays: intOrBlank(subscription.trialDays, { min: 0, max: 730 }) || 0,
+        },
     giftcard: {
       amounts: (Array.isArray(giftcard.amounts) ? giftcard.amounts : String(giftcard.amounts || '').split(','))
         .map((a) => parseMajor(a))
@@ -215,9 +234,18 @@ export function variantStockQty(product, variant) {
   return variant.stockQty;
 }
 
-/** Can this product be put in the cart at all (ignores live holds)? `allowPreorder` false treats preorder like coming soon. */
-export function isBuyable(product, { allowPreorder = true } = {}) {
+/** Kinds a buy plan may be sold as. A gift card, booking, or shipped or downloaded good keeps its own fulfilment. */
+function planKindAllowed(product) {
+  const stored = product.kind || '';
+  return stored === 'subscription' || stored === 'service' || stored === '';
+}
+
+/** Can this product be put in the cart at all (ignores live holds)? `allowPreorder` false treats preorder like coming soon. A plan product is buyable only when it is offered (`allowPlans` exactly true) and its stored kind may carry a buy plan. */
+export function isBuyable(product, { allowPreorder = true, allowPlans = false } = {}) {
   if (!product) return false;
+  const offer = planOffer(product, { subscriptions: allowPlans === true, checkout: true });
+  if (offer && !offer.buyable) return false;
+  if (offer?.buyable && !planKindAllowed(product)) return false;
   if (product.status && product.status !== 'active') return false;
   if (product.availability === 'coming_soon') return false;
   if (product.availability === 'preorder' && allowPreorder === false) return false;
@@ -234,6 +262,30 @@ export function isBuyable(product, { allowPreorder = true } = {}) {
     const qty = variantStockQty(product, v);
     return typeof qty !== 'number' || qty > 0;
   });
+}
+
+/**
+ * The recurring terms a product is shown and charged with, or null when it is a one-time product.
+ * A valid buy plan on a service (or a subscription) sets them; otherwise a stored subscription uses its own terms.
+ * Only the stored kind and the plan decide this, so removing the plan never leaves a subscription behind.
+ */
+export function subscriptionTerms(product) {
+  if (!product) return null;
+  const stored = product.kind || '';
+  if (planKindAllowed(product)) {
+    const offer = planOffer(product, { subscriptions: true, checkout: true });
+    if (offer?.buyable) return { ...offer.subscription };
+  }
+  if (stored === 'subscription') {
+    const own = product.subscription || {};
+    return { interval: own.interval, intervalCount: own.intervalCount, trialDays: own.trialDays };
+  }
+  return null;
+}
+
+/** True when the product is a recurring charge: a stored subscription, or a service with a valid buy plan. */
+export function isSubscription(product) {
+  return subscriptionTerms(product) !== null;
 }
 
 /** True for physical products that ship. */
@@ -268,7 +320,7 @@ export function publicCommerce(product, now = Date.now()) {
     salePrice: product.salePrice,
     saleTo: product.saleTo,
     booking: product.kind === 'booking' ? { durationMinutes: product.booking.durationMinutes } : undefined,
-    subscription: product.kind === 'subscription' ? { interval: product.subscription.interval, intervalCount: product.subscription.intervalCount, trialDays: product.subscription.trialDays } : undefined,
+    subscription: subscriptionTerms(product) || undefined,
     giftcard: product.kind === 'giftcard' ? { amounts: product.giftcard.amounts, allowCustom: product.giftcard.allowCustom, min: product.giftcard.min, max: product.giftcard.max } : undefined,
     reviewsEnabled: product.reviewsEnabled,
   };

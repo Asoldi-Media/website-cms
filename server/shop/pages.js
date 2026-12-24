@@ -6,7 +6,7 @@
  * which is what a version 1 site serves.
  */
 import { formatMinor, fmt, localizeSetting, storefrontStrings } from '../i18n/index.js';
-import { productVariants, variantLabel, variantPricing, variantStockQty } from './product.js';
+import { productVariants, subscriptionTerms, variantLabel, variantPricing, variantStockQty } from './product.js';
 import { WITHDRAWAL_FORM_PATH, legalCard, lineName, notifyFormFragment, sellerLine, totalsTable as totalsHtml } from './fragments.js';
 import { descriptionHtml } from '../catalog.js';
 import { isDescriptionMarkup } from '../description.js';
@@ -69,7 +69,8 @@ function errorList(errors) {
 function priceBlock(product, variant, currency, now, copy) {
   const p = variantPricing(product, variant, now);
   if (p.price == null) return '';
-  const suffix = product.kind === 'subscription' ? ` / ${copy.common.intervals[product.subscription.interval] || copy.common.intervals.month}` : '';
+  const terms = subscriptionTerms(product);
+  const suffix = terms ? ` / ${copy.common.intervals[terms.interval] || copy.common.intervals.month}` : '';
   if (!p.onSale) return `<p class="price">${major(p.price, currency, copy)}${suffix}</p>`;
   const until = product.saleTo ? ` \u00b7 ${esc(fmt(copy.product.saleUntil, { date: new Date(product.saleTo).toLocaleDateString(copy.locale.intl) }))}` : '';
   const before = copy.product.beforePrice.replace('{price}', major(p.beforePrice, currency, copy));
@@ -120,7 +121,7 @@ export function productPage({ product, settings, providers, siteName, cartCount,
       fields.push(`<label>${esc(slotLabel)}</label>${slotHtml}`);
       if (staff.length > 1) fields.push(`<label for="staff">${esc(copy.product.staff)}</label><select id="staff" name="staffId"><option value="">${esc(copy.product.firstAvailable)}</option>${staff.map((person) => `<option value="${esc(person.id)}">${esc(person.name)}</option>`).join('')}</select>`);
     }
-    if (product.kind !== 'giftcard' && product.kind !== 'subscription' && !(product.kind === 'booking' && product.booking.capacity <= 1)) {
+    if (product.kind !== 'giftcard' && !subscriptionTerms(product) && !(product.kind === 'booking' && product.booking.capacity <= 1)) {
       const qty = variantStockQty(product, chosen);
       const max = Math.min(settings.checkout.maxQuantity, product.maxPerOrder || Infinity, product.backorders !== 'yes' && typeof qty === 'number' ? Math.max(1, qty) : Infinity);
       fields.push(`<label for="qty">${esc(product.kind === 'booking' ? copy.product.seats : copy.product.quantity)}</label><input id="qty" type="number" name="quantity" min="1" max="${max}" value="1" required>`);
@@ -139,9 +140,10 @@ ${reviews.map((r) => `<div class="review"><span class="stars">${copy.product.sta
 <label for="rv-n">${esc(copy.product.name)}</label><input id="rv-n" name="name" maxlength="80" required><label for="rv-e">${esc(copy.product.emailHidden)}</label><input id="rv-e" type="email" name="email" maxlength="160" required>
 <label for="rv-t">${esc(copy.product.review)}</label><textarea id="rv-t" name="text" maxlength="2000" required></textarea><p class="muted small">${esc(copy.product.reviewModeration)}</p><button class="btn" type="submit">${esc(copy.product.sendReview)}</button></form></details></div>`
     : '';
-  const subscription = product.kind === 'subscription' && product.subscription.trialDays
-    ? `<p class="muted">${esc(fmt(copy.product.trial, { days: product.subscription.trialDays }))}</p>`
-    : product.kind === 'subscription'
+  const terms = subscriptionTerms(product);
+  const subscription = terms && terms.trialDays
+    ? `<p class="muted">${esc(fmt(copy.product.trial, { days: terms.trialDays }))}</p>`
+    : terms
       ? `<p class="muted">${esc(copy.product.renews)}</p>`
       : '';
   const notifyHtml = notifyFormFragment({ product, strings: copy, notify, notified });

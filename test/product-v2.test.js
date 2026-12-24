@@ -85,7 +85,7 @@ test('normalizeProduct defaults, limits and both mirrors', () => {
   assert.equal(mirrored.modifierGroups[0].max, 2);
   assert.deepEqual(mirrored.modifierGroups[0].options, [{ id: 'h', name: 'Hvit', price: 10 }]);
   assert.equal(mirrored.plan.interval, '');
-  assert.equal(mirrored.plan.ctaMode, 'buy');
+  assert.equal(mirrored.plan.ctaMode, 'contact');
   assert.equal(mirrored.plan.ctaUrl, '');
   assert.deepEqual(mirrored.plan.features, [{ text: 'Fem', included: true }]);
 
@@ -511,7 +511,7 @@ test('a review for a draft product is refused, a page number that is not finite 
   const started = Date.now();
   parseDisplayPrice('1a'.repeat(50000));
   assert.ok(Date.now() - started < 1000);
-  assert.equal(normalizeProduct({ id: 't', name: 'Plan', productType: 'tiers', price: 1499, plan: { ctaMode: 'buy', interval: 'month' } }).kind, 'subscription');
+  assert.equal(normalizeProduct({ id: 't', name: 'Plan', productType: 'tiers', price: 1499, plan: { ctaMode: 'buy', interval: 'month' } }).kind, 'service');
   assert.equal(normalizeProduct({ id: 't', name: 'Plan', productType: 'tiers', price: 1499, plan: { ctaMode: 'contact', interval: 'month' } }).kind, 'service');
   const root = mkdtempSync(path.join(tmpdir(), 'cms-draft-review-'));
   const cms = await bootCms({ dataPath: root, adminSecret: 'test-secret', siteKey: 'draft-review' });

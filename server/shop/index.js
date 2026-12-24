@@ -46,6 +46,8 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
   let emailHooks = NO_EMAIL_HOOKS;
   // shop.preorder. On until createCmsRoutes wires the feature tree; off makes a preorder line unsellable.
   let allowPreorder = () => true;
+  // Plan cards. Off until a caller wires the check; anything but true stays off.
+  let allowPlans = () => false;
 
   function preorderAllowed() {
     try {
@@ -53,6 +55,15 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
     }
     catch {
       return true;
+    }
+  }
+
+  function plansAllowed() {
+    try {
+      return allowPlans() === true;
+    }
+    catch {
+      return false;
     }
   }
 
@@ -137,6 +148,7 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
       available: (productId, variantId) => stock.available(productId, variantId, exceptRef),
       checkBooking: (product, booking, qty) => bookings.check(product, booking, qty, { exceptRef }),
       allowPreorder: preorderAllowed(),
+      allowPlans: plansAllowed(),
     });
     priced.errors.unshift(...errors);
     return priced;
@@ -657,6 +669,10 @@ export function createShop({ store, dataPath, hubUrl, siteKey, hubCredential = n
       allowPreorder = typeof fn === 'function' ? fn : () => true;
     },
     preorderAllowed,
+    setPlansAllowed(fn) {
+      allowPlans = typeof fn === 'function' ? fn : () => false;
+    },
+    plansAllowed,
     get emailHooks() {
       return emailHooks;
     },
