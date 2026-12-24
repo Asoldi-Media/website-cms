@@ -20,6 +20,7 @@ import { balanceOf } from './giftcards.js';
 import { sellerBlock } from './documents.js';
 import { WITHDRAWAL_FORM_PATH } from './fragments.js';
 import { isSignInFileName } from '../secret.js';
+import { isReservedShopFileName } from './product.js';
 
 export { registerReferenceHook, registerVerifier } from '../reviews.js';
 
@@ -231,7 +232,7 @@ ${order.fulfillment.shipments.map((sh) => `<p>${esc(fmt(t.account.shippedOn, { d
     const file = product?.digitalFiles.find((f) => f.id === grant.fileId);
     const path = file ? join(privateDir, file.file) : '';
     // Only a plain file directly in the private folder (never a folder such as secrets/, nor a sign-in file name).
-    if (!file || isSignInFileName(file.file) || !existsSync(path) || !statSync(path).isFile()) return send(req, res, await page({ title: t.account.fileMissingTitle, text: t.account.fileMissingText, ok: false }), 404);
+    if (!file || isSignInFileName(file.file) || isReservedShopFileName(file.file) || !existsSync(path) || !statSync(path).isFile()) return send(req, res, await page({ title: t.account.fileMissingTitle, text: t.account.fileMissingText, ok: false }), 404);
     grant.downloadsLeft -= 1;
     db.save('downloads', rows);
     res.set({ 'Content-Disposition': `attachment; filename="${encodeURIComponent(file.name || file.file)}"`, 'Cache-Control': 'no-store' });

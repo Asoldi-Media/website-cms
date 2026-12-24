@@ -11,8 +11,10 @@ import '../shared/legacy-panel.css';
 import { useLegacyRepair } from '../shared/LegacyPanel.jsx';
 import { FeaturesPage } from './FeaturesPage.jsx';
 import { GeneralPage } from './GeneralPage.jsx';
+import { ApiKeysPage } from './integrations/ApiKeysPage.jsx';
 import { MetaPage } from './integrations/MetaPage.jsx';
 import { ScriptsPage } from './integrations/ScriptsPage.jsx';
+import { WebhooksPage } from './integrations/WebhooksPage.jsx';
 import { PrivacyConsentPage } from './PrivacyConsentPage.jsx';
 import { LegalPagesPage } from './LegalPagesPage.jsx';
 import { PaymentsPanel } from './PaymentsPanel.jsx';
@@ -112,6 +114,16 @@ export function IntegrationsScreen({ ctx, route }) {
 /** #/settings/integrations/meta: Meta purchase reports. */
 export function MetaScreen({ ctx, route }) {
   return (<SettingsFrame ctx={ctx} route={route}><MetaPage ctx={ctx} /></SettingsFrame>);
+}
+
+/** #/settings/integrations/webhooks: outbound event deliveries. */
+export function WebhooksScreen({ ctx, route }) {
+  return (<SettingsFrame ctx={ctx} route={route}><WebhooksPage ctx={ctx} /></SettingsFrame>);
+}
+
+/** #/settings/integrations/api-keys: keys for a cash register or a stock system. */
+export function ApiKeysScreen({ ctx, route }) {
+  return (<SettingsFrame ctx={ctx} route={route}><ApiKeysPage ctx={ctx} /></SettingsFrame>);
 }
 
 /** #/settings/features: the Funksjoner tree. */

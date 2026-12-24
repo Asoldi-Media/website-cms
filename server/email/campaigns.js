@@ -2,11 +2,14 @@
  * Newsletter and offer campaigns for one site (docs/email.md, docs/email-gdpr.md).
  *
  * A campaign is a draft in {dataPath}/cms/email/campaigns.json. Its audience is the addresses on
- * the chosen lists that are eligible contacts, each address once. Nothing else can be added: the
- * body cannot name recipients. Preview returns the count and at most five masked addresses.
+ * the chosen lists that are eligible contacts, each address once. An optional segmentId names a
+ * saved segment that only narrows that set. When that id is not stored, or no segment store was
+ * given, preview and send answer segment_unavailable and the audience is empty. A stored segment
+ * that cannot be read also matches nobody. Nothing else can be added: the body cannot name
+ * recipients. Preview returns the count and at most five masked addresses.
  *
  * A campaign row, as the routes return it:
- *   { id, name, subject, preheader, html, listIds, status, scheduledAt, sentAt, cancelledAt,
+ *   { id, name, subject, preheader, html, listIds, segmentId, status, scheduledAt, sentAt, cancelledAt,
  *     audienceCount, sentCount, skippedCount, expiredCount, refusedCount, failReasons, paused, createdAt, updatedAt }
  *   status is draft, scheduled, sending, sent, failed, cancelled or expired.
  *   sent: at least one mail went out. failed: none went out, and a row was refused or none expired;
@@ -26,6 +29,8 @@
  *   the request is ignored.
  *   The list answer also has allowed and reason: that reason is the hub's allowance (local only when
  *   CMS_LOCAL_OPEN is set), not a field of the campaign row.
+ *   A campaign may carry codes (the discount setting, see campaign-codes.js). One single-use code is made
+ *   per recipient when that mail renders, never at queue time. The row shows the setting, never a code.
  *
  * Send now, or at a time, is refused while the hub's email block says campaigns are not allowed
  * (the reason is returned), while the owner's campaigns switch is off, while another campaign
@@ -50,7 +55,9 @@ import { addressMatcher } from '../privacy/match.js';
 import { checkClaims } from '../regulated.js';
 import { zonedTimeToUtc } from '../scheduler.js';
 import { newId } from '../shop/db.js';
+import { codeFieldsUsed, codeFieldsWithoutValue, codeSpec, draftFromPost, discountIndex, ensureRecipientCode, estimateDelivery, freshCode, HTML_CAP, mergeValuesForCode, sampleCodeValues, SAMPLE_CODE } from './campaign-codes.js';
 import { eligibility } from './email-state.js';
+import { applySegment } from './segments.js';
 import { emailDataDir } from './hub.js';
 import { normalizeAddress } from './index.js';
 import { CAMPAIGN_KIND, INTENT_CONSENT_KEEP_MS, OPEN_STATUSES, appendIntentRows, campaignIntentRow, closeIntentRows, dropClosedCampaignRows, readIntents, readIntentsStrict, registerCampaignRenderer, retimeOpenCampaignRows } from './jobs.js';
@@ -65,10 +72,9 @@ export const MAX_RUNNING = 1;
 /** Preview shows at most this many masked addresses. */
 export const PREVIEW_SAMPLES = 5;
 const LIST_CAP = 50;
-const HTML_CAP = 100_000;
 const YEAR_MS = 366 * 24 * 60 * 60_000;
 const LOCKED_FIELDS = Object.freeze(['emails', 'recipients', 'contacts', 'members', 'audience']);
-const WRITABLE = Object.freeze(['name', 'subject', 'preheader', 'html', 'listIds']);
+const WRITABLE = Object.freeze(['name', 'subject', 'preheader', 'html', 'listIds', 'segmentId', 'codes']);
 const TEXT_FIELDS = Object.freeze(['name', 'subject', 'preheader', 'html', 'text']);
 /** A campaign is not sent more than a day after the latest of its start, the step's due time and the hub's retry. */
 const STALE_HOLD_MS = 24 * 60 * 60 * 1000;
@@ -143,9 +149,9 @@ export function selectAudience({ leads = [], customers = [], listIds = [], suppr
 
 /**
  * Campaigns of one site. deps: dataPath, clock, engine, emailState, customers (shop/customers.js),
- * store (lists and leads), shop, featureCheck(key) -> { effective }, getSeed().
+ * store (lists and leads), segments (saved filters, optional), shop, featureCheck(key) -> { effective }, getSeed().
  */
-export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engine, emailState, customers, store, shop = null, featureCheck = async () => ({ effective: true }), getSeed = () => null } = {}) {
+export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engine, emailState, customers, store, segments = null, shop = null, featureCheck = async () => ({ effective: true }), getSeed = () => null } = {}) {
     const file = emailCampaignsPath(dataPath);
 
     function read() {
@@ -204,13 +210,31 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
         return { allowed: block?.allowed === true, reason: clean(block?.reason, 40) };
     }
 
-    function audienceFor(listIds) {
-        return selectAudience({
-            leads: store?.getAllLeads?.() || [],
-            customers: customers?.all?.() || [],
+    /**
+     * The list audience, then the saved segment when segmentId is set.
+     * { people, reason? }. reason segment_unavailable: no store, or the id is not stored.
+     * A row that cannot be read (get returns null) is an empty audience with no reason.
+     */
+    function audienceFor(listIds, segmentId) {
+        const leads = store?.getAllLeads?.() || [];
+        const rows = customers?.all?.() || [];
+        const people = selectAudience({
+            leads,
+            customers: rows,
             listIds,
             suppressed: (email) => engine.isSuppressed?.(email, CAMPAIGN_KIND) === true,
         });
+        const id = clean(segmentId, 80);
+        if (!id)
+            return { people };
+        if (typeof segments?.get !== 'function')
+            return { people: [], reason: 'segment_unavailable' };
+        const found = segments.get(id);
+        if (found === null)
+            return { people: [] };
+        if (!found?.ok || !found.segment)
+            return { people: [], reason: 'segment_unavailable' };
+        return { people: applySegment({ people, customers: rows, leads, segment: found.segment, now: clock() }) };
     }
 
     function origin() {
@@ -223,6 +247,53 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
 
     function intentId(campaignId, email) {
         return `c_${createHmac('sha256', engine.secrets.deriveKey('campaign')).update(`${campaignId}\n${email}`).digest('hex').slice(0, 24)}`;
+    }
+
+    /** The id of one recipient's code row: a keyed hash of the campaign and the address, so a retry finds the same row. */
+    function codeRowId(campaignId, email) {
+        return `dc_${createHmac('sha256', engine.secrets.deriveKey('campaign-code')).update(`${campaignId}\n${email}`).digest('hex').slice(0, 24)}`;
+    }
+
+    /** The stored code setting when it is valid, else null. Only the setting, never a code. */
+    function storedCodes(row) {
+        const checked = codeSpec(row?.codes);
+        return checked.ok ? checked.spec : null;
+    }
+
+    /** A 422 when the mail uses a code field that the campaign has no setting for, else null. */
+    function codesMissing(row) {
+        const fields = codeFieldsWithoutValue(row);
+        return fields.length ? fail(422, 'codes_missing', { fields, message: 'The mail uses a code field, but the campaign has no codes setting.' }) : null;
+    }
+
+    /**
+     * The discount rows as read for one tick of sends. Reading and rewriting the discounts file for every
+     * recipient would cost more with each row made, so a tick reads it once and ensureRecipientCode keeps the
+     * index up to date as it writes. It is dropped at the end of the tick (sweep) and after a few seconds
+     * whatever happens, so an edit made in the admin is not hidden for long.
+     */
+    const INDEX_MAX_AGE_MS = 5_000;
+    let rowsRead = null;
+    function currentIndex() {
+        const db = shop?.db;
+        if (rowsRead && rowsRead.index.db === db && Date.now() - rowsRead.at < INDEX_MAX_AGE_MS)
+            return rowsRead.index;
+        const index = discountIndex(db);
+        rowsRead = index ? { index, at: Date.now() } : null;
+        return index;
+    }
+
+    /** One recipient's code merge values, made now. { ok: true, values } or { ok: false, error }. */
+    function codeValuesFor(campaign, email, now) {
+        const checked = codeSpec(campaign.codes);
+        if (!checked.ok)
+            return { ok: false, error: 'bad_codes' };
+        const currency = String(shop?.db?.getSettings?.()?.currency || 'nok').toLowerCase();
+        const made = ensureRecipientCode({ shop, campaignId: campaign.id, email, spec: checked.spec, now, currency, rowId: codeRowId, freshCode, index: currentIndex() });
+        if (!made.ok)
+            return made;
+        const values = mergeValuesForCode(made.discount);
+        return values.discountCode ? { ok: true, values } : { ok: false, error: 'code_failed' };
     }
 
     function consentFor(row) {
@@ -305,6 +376,7 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
     }
 
     function publicRow(row, pauses) {
+        const codes = storedCodes(row);
         return {
             id: clean(row.id, 80),
             name: clean(row.name, 120),
@@ -312,6 +384,8 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
             preheader: clean(row.preheader, 200),
             html: String(row.html || '').slice(0, HTML_CAP),
             listIds: Array.isArray(row.listIds) ? row.listIds.map((id) => clean(id, 80)).filter(Boolean).slice(0, LIST_CAP) : [],
+            segmentId: clean(row.segmentId, 80),
+            ...(codes ? { codes } : {}),
             status: clean(row.status, 20),
             scheduledAt: clean(row.scheduledAt, 40),
             sentAt: clean(row.sentAt, 40),
@@ -372,6 +446,26 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
             if (!Array.isArray(body.listIds))
                 return { error: fail(400, 'missing_lists') };
             value.listIds = [...new Set(body.listIds.map((id) => clean(id, 80)).filter(Boolean))].slice(0, LIST_CAP);
+        }
+        if (body.segmentId !== undefined) {
+            if (typeof body.segmentId !== 'string')
+                return { error: fail(400, 'bad_value', { field: 'segmentId' }) };
+            const segmentId = body.segmentId.trim();
+            if (segmentId.length > 80)
+                return { error: fail(400, 'bad_value', { field: 'segmentId' }) };
+            value.segmentId = segmentId;
+        }
+        // null takes the codes setting off again; anything else must be a valid setting.
+        if (body.codes !== undefined) {
+            if (body.codes === null) {
+                value.codes = null;
+            }
+            else {
+                const checked = codeSpec(body.codes);
+                if (!checked.ok)
+                    return { error: fail(400, 'bad_value', { field: 'codes' }) };
+                value.codes = checked.spec;
+            }
         }
         return { value };
     }
@@ -462,7 +556,7 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
         return { dueAt: parsed, future: true };
     }
 
-    async function buildMail(campaign, person, { now, kind, mode }) {
+    async function buildMail(campaign, person, { now, kind, mode, codeValues = {} }) {
         const ctx = await emailState.renderContext();
         const template = await emailState.templateFor('campaign-base', ctx);
         const base = origin();
@@ -488,6 +582,7 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
                 shopUrl: base,
                 email: person?.email || '',
                 preheader: clean(campaign.preheader, 200),
+                ...codeValues,
             },
         });
         return { mail, ctx, base };
@@ -546,6 +641,8 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
                 preheader: parsed.value.preheader || '',
                 html: parsed.value.html || '',
                 listIds: parsed.value.listIds || [],
+                segmentId: parsed.value.segmentId || '',
+                ...(parsed.value.codes ? { codes: parsed.value.codes } : {}),
                 status: 'draft',
                 scheduledAt: '',
                 sentAt: '',
@@ -578,6 +675,8 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
                 preheader: clean(source.preheader, 200),
                 html: String(source.html || '').slice(0, HTML_CAP),
                 listIds: Array.isArray(source.listIds) ? source.listIds.map((item) => clean(item, 80)).filter(Boolean).slice(0, LIST_CAP) : [],
+                segmentId: clean(source.segmentId, 80),
+                ...(storedCodes(source) ? { codes: storedCodes(source) } : {}),
                 status: 'draft',
                 scheduledAt: '',
                 sentAt: '',
@@ -619,6 +718,8 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
             if (row.status !== 'draft')
                 return fail(409, 'not_draft');
             Object.assign(row, parsed.value, { updatedAt: new Date(clock()).toISOString() });
+            if (row.codes === null)
+                delete row.codes;
             write(data);
             const allow = allowance();
             return ok({ campaign: publicRow(row), allowed: allow.allowed, reason: allow.reason });
@@ -649,10 +750,13 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
         const row = read().items.find((item) => item?.id === clean(id, 80));
         if (!row)
             return fail(404, 'not_found');
-        const people = audienceFor(row.listIds);
+        const audience = audienceFor(row.listIds, row.segmentId);
         return ok({
-            count: people.length,
-            samples: people.slice(0, PREVIEW_SAMPLES).map((person) => maskEmail(person.email)).filter(Boolean),
+            count: audience.people.length,
+            samples: audience.people.slice(0, PREVIEW_SAMPLES).map((person) => maskEmail(person.email)).filter(Boolean),
+            ...(audience.reason ? { reason: audience.reason } : {}),
+            // The code is a sample only: no discount row is made by a preview.
+            ...(storedCodes(row) ? { sampleCode: SAMPLE_CODE } : {}),
         });
     }
 
@@ -682,14 +786,21 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
             return fail(400, 'missing_subject');
         if (!Array.isArray(existing.listIds) || !existing.listIds.length)
             return fail(400, 'missing_lists');
-        const early = audienceFor(existing.listIds);
-        if (!early.length)
+        const unsetCodes = codesMissing(existing);
+        if (unsetCodes)
+            return unsetCodes;
+        const early = audienceFor(existing.listIds, existing.segmentId);
+        if (early.reason)
+            return fail(409, early.reason);
+        if (!early.people.length)
             return fail(409, 'empty_audience');
-        if (early.length > MAX_RECIPIENTS)
-            return fail(409, 'too_many', { count: early.length, limit: MAX_RECIPIENTS });
+        if (early.people.length > MAX_RECIPIENTS)
+            return fail(409, 'too_many', { count: early.people.length, limit: MAX_RECIPIENTS });
         if (read().items.filter((item) => RUNNING.has(item.status)).length >= MAX_RUNNING)
             return fail(409, 'campaign_running');
-        const built = await buildMail(existing, { name: '', email: '' }, { now, kind: 'campaign' });
+        // The check and the lint see the sample code, so a mail made of the code fields is judged as it will read.
+        const codes = storedCodes(existing);
+        const built = await buildMail(existing, { name: '', email: '' }, { now, kind: 'campaign', codeValues: codes ? sampleCodeValues(codes, now) : {} });
         if (!built.base)
             return fail(409, 'no_origin');
         if (!built.mail.check.ok)
@@ -707,7 +818,10 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
                 return blockedNow;
             if (data.items.filter((item) => RUNNING.has(item.status)).length >= MAX_RUNNING)
                 return fail(409, 'campaign_running');
-            const people = audienceFor(row.listIds);
+            const audience = audienceFor(row.listIds, row.segmentId);
+            if (audience.reason)
+                return fail(409, audience.reason);
+            const people = audience.people;
             if (!people.length)
                 return fail(409, 'empty_audience');
             if (people.length > MAX_RECIPIENTS)
@@ -792,13 +906,80 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
         const address = normalizeAddress(to || actorEmail);
         if (!address)
             return fail(400, 'bad_recipient');
-        const built = await buildMail(row, { name: '', email: '' }, { now, kind: 'test' });
+        const unsetCodes = codesMissing(row);
+        if (unsetCodes)
+            return unsetCodes;
+        // A test mail shows the sample code; it makes no discount row.
+        const codes = storedCodes(row);
+        const built = await buildMail(row, { name: '', email: '' }, { now, kind: 'test', codeValues: codes ? sampleCodeValues(codes, now) : {} });
         if (!built.base)
             return fail(409, 'no_origin');
         if (!built.mail.check.ok)
             return fail(422, 'quality', { errors: built.mail.check.errors });
         const answer = await engine.sendRendered({ to: address, subject: built.mail.subject, html: built.mail.html, text: built.mail.text });
         return { status: answer.status || 502, body: answer.body || { ok: false } };
+    }
+
+    /** The site's language for a draft's copy: 'en' when the e-mail settings say so, else 'nb'. */
+    async function localeOf() {
+        try {
+            return (await emailState.renderContext())?.emailSettings?.language === 'en' ? 'en' : 'nb';
+        }
+        catch {
+            return 'nb';
+        }
+    }
+
+    /**
+     * A draft campaign from a published post. It goes through create, so every check of a new campaign
+     * applies. Errors are { ok: false, error }: post_not_found, or the draft's own reason.
+     */
+    async function createFromPost({ postId = '', slug = '' } = {}) {
+        const blocked = await gate();
+        if (blocked)
+            return blocked;
+        const id = clean(postId, 80);
+        const key = clean(slug, 200);
+        const post = id ? store?.getPostById?.(id) : key ? store?.getPostBySlug?.(key) : null;
+        if (!post)
+            return { ok: false, error: 'post_not_found' };
+        const made = draftFromPost(post, { origin: origin(), locale: await localeOf() });
+        if (!made.ok)
+            return { ok: false, error: made.error };
+        return create({ name: made.draft.name, subject: made.draft.subject, preheader: made.draft.preheader, html: made.draft.html, listIds: [] });
+    }
+
+    /** The best-case time of a send to this campaign's audience. Sends nothing and writes nothing. */
+    async function estimate(id) {
+        const blocked = await gate();
+        if (blocked)
+            return blocked;
+        const row = read().items.find((item) => item?.id === clean(id, 80));
+        if (!row)
+            return fail(404, 'not_found');
+        const audience = audienceFor(row.listIds, row.segmentId);
+        const count = audience.people.length;
+        const timing = estimateDelivery({ count, now: clock(), holdMs: STALE_HOLD_MS });
+        if (!timing.ok)
+            return fail(409, timing.error);
+        return ok({
+            count,
+            ticks: timing.ticks,
+            minutes: timing.minutes,
+            finishAt: timing.finishAt,
+            withinHold: timing.withinHold,
+            bestCase: timing.bestCase,
+            ...(audience.reason ? { reason: audience.reason } : {}),
+        });
+    }
+
+    /** Record why a step could not be built, on the step, as a failed send does. */
+    function noteStepError(ctx, step, reason) {
+        ctx.update((intentRow) => {
+            const current = (intentRow.steps || []).find((item) => item?.i === step?.i);
+            if (current)
+                current.lastError = reason;
+        });
     }
 
     async function render(intent, step, ctx) {
@@ -839,7 +1020,31 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
                 return null;
             });
         }
-        const built = await buildMail(campaign, row, { now: ctx.now, kind: 'campaign', mode: ctx.mode });
+        // A mail that uses a code field gets its recipient's own code. The mail is built and checked with the sample
+        // code first, so a mail that cannot be sent leaves no discount row; a campaign that uses no code field makes none.
+        let codeValues = {};
+        if (codeFieldsUsed(campaign).length) {
+            const spec = storedCodes(campaign);
+            // The send is refused up front for this; a campaign edited or damaged since then must not send an empty code either.
+            if (!spec) {
+                noteStepError(ctx, step, 'codes_missing');
+                throw Object.assign(new Error('the mail uses a code field, but the campaign has no valid codes setting'), { code: 'codes_missing' });
+            }
+            const trial = await buildMail(campaign, row, { now: ctx.now, kind: 'campaign', mode: ctx.mode, codeValues: sampleCodeValues(spec, ctx.now) });
+            if (!trial.base)
+                throw Object.assign(new Error('the site has no address yet'), { code: 'no_origin' });
+            if (!trial.mail.check.ok)
+                throw Object.assign(new Error('the campaign mail does not pass the quality check'), { code: 'quality' });
+            // This recipient's own code, made only now that the mail is going to them. A retry finds the same row.
+            const made = codeValuesFor(campaign, intent.email, ctx.now);
+            if (!made.ok) {
+                // The step keeps the reason, as a failed send does. The mail is not sent without its code.
+                noteStepError(ctx, step, made.error);
+                throw Object.assign(new Error('the campaign code could not be made'), { code: made.error });
+            }
+            codeValues = made.values;
+        }
+        const built = await buildMail(campaign, row, { now: ctx.now, kind: 'campaign', mode: ctx.mode, codeValues });
         if (!built.base)
             throw Object.assign(new Error('the site has no address yet'), { code: 'no_origin' });
         if (!built.mail.check.ok)
@@ -951,6 +1156,8 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
     }
 
     function sweep(info) {
+        // The end of a tick: the next one reads the discount rows again.
+        rowsRead = null;
         finish(info?.at || new Date(clock()).toISOString());
     }
 
@@ -1028,5 +1235,5 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
     }
     registerCampaignRenderer(engine, { render, sent, sweep });
 
-    return { list, create, copy, get, update, remove, preview, send, cancel, results, testSend, allowance, audienceFor };
+    return { list, create, copy, get, update, remove, preview, send, cancel, results, testSend, allowance, audienceFor, createFromPost, estimate };
 }

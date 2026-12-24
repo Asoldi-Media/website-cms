@@ -236,8 +236,10 @@ export const ROUTE_KEYS_2_3 = Object.freeze([
 ]);
 /** Route keys appended for 2.4.0: the generated legal pages, then the partner page. */
 export const ROUTE_KEYS_2_4 = Object.freeze(['legalTerms', 'legalPrivacy', 'legalCookies', 'partners']);
+/** Route keys appended after 2.4.0, each one together with the page that renders it. */
+export const ROUTE_KEYS_LATER = Object.freeze(['blogCategory']);
 /** Every route key, in order: the 2.3 keys, then the keys appended since. */
-export const ROUTE_KEYS = Object.freeze([...ROUTE_KEYS_2_3, ...ROUTE_KEYS_2_4]);
+export const ROUTE_KEYS = Object.freeze([...ROUTE_KEYS_2_3, ...ROUTE_KEYS_2_4, ...ROUTE_KEYS_LATER]);
 /** `funnel.<step>.mode`: bind the template's own page, synthesize one in the shell, or keep the page as it is. */
 export const FUNNEL_MODES = Object.freeze(['bind', 'synthesize', 'keep']);
 /** Shop modes: sell, show without selling, closed, or no shop. */

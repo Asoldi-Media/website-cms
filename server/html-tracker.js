@@ -65,6 +65,7 @@ export function preparePublicHtml(html, { editor = false, analytics = false, sit
 const CONTENT_KINDS = [
     ['blog-index', '/blog'],
     ['blog-post', '/blog/:slug'],
+    ['blog-category', '/blog/category/:slug'],
     ['product-index', '/products'],
     ['product-page', '/products/:id'],
 ];

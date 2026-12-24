@@ -42,6 +42,7 @@ export const ROUTE_FEATURES = Object.freeze({
     'GET /config': 'core',
     'GET /features': 'core',
     'GET /features/public': 'core',
+    'GET /site-profile': 'core',
     'PUT /features': 'core',
     'GET /hub-enroll-proof': 'core',
     'GET /capabilities': 'core',
@@ -62,6 +63,14 @@ export const ROUTE_FEATURES = Object.freeze({
     'PUT /admin/settings/integrations/meta': 'integrations.metaCapi',
     'GET /admin/settings/integrations/meta/deliveries': 'integrations.metaCapi',
     'POST /admin/settings/integrations/meta/test': 'integrations.metaCapi',
+    'GET /admin/webhooks': 'integrations.webhooks',
+    'POST /admin/webhooks': 'integrations.webhooks',
+    'GET /admin/webhooks/deliveries': 'integrations.webhooks',
+    'POST /admin/webhooks/deliveries/:id/redeliver': 'integrations.webhooks',
+    'PATCH /admin/webhooks/:id': 'integrations.webhooks',
+    'DELETE /admin/webhooks/:id': 'integrations.webhooks',
+    'POST /admin/webhooks/:id/rotate-secret': 'integrations.webhooks',
+    'POST /admin/webhooks/:id/test': 'integrations.webhooks',
     'GET /admin/settings/consent': 'site.consent',
     'PUT /admin/settings/consent': 'site.consent',
     'GET /admin/about': 'core',
@@ -343,6 +352,15 @@ export const ROUTE_FEATURES = Object.freeze({
     'PUT /admin/wizards/:id': 'forms.wizard',
     'GET /wizards/:id': 'forms.wizard',
     'POST /wizards/:id/submit': 'forms.wizard',
+    // API keys for other systems (integrations.apiKeys). Off answers like any other feature that is off.
+    'GET /v1/products': 'integrations.apiKeys',
+    'PATCH /v1/products/:id/stock': 'integrations.apiKeys',
+    'GET /v1/orders': 'integrations.apiKeys',
+    'GET /v1/customers': 'integrations.apiKeys',
+    'GET /admin/api-keys': 'integrations.apiKeys',
+    'POST /admin/api-keys': 'integrations.apiKeys',
+    'GET /admin/api-keys/access-log': 'integrations.apiKeys',
+    'DELETE /admin/api-keys/:id': 'integrations.apiKeys',
 });
 
 function compile(pattern) {

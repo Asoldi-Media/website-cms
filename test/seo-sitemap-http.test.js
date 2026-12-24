@@ -138,6 +138,36 @@ test('sitemap lists indexable pages and bound content, and skips drafts', async 
   rmSync(root, { recursive: true, force: true });
 });
 
+test('sitemap lists a category archive only when two public posts share it, at the newest post date', () => {
+  const siteSeed = seed();
+  siteSeed.routes = {};
+  const posts = [
+    { id: 'a', slug: 'harbor-notes', status: 'published', categories: ['workshop', 'field-notes'], publishedAt: '2026-03-02T08:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+    { id: 'b', slug: 'cedar-bench', status: 'published', categories: ['workshop'], publishedAt: '2026-05-05T08:00:00.000Z', updatedAt: '2026-02-02T00:00:00.000Z' },
+    { id: 'c', slug: 'secret-glaze', status: 'draft', categories: ['field-notes', 'empty-bay'], publishedAt: '2026-06-06T00:00:00.000Z', updatedAt: '2026-06-06T00:00:00.000Z' },
+  ];
+  const xml = buildSitemapXml({ seed: siteSeed, store: storeOf({ posts, products: [], categories: [] }) });
+  const found = locs(xml);
+  assert.equal(found.includes('https://example.com/blogg'), true);
+  assert.equal(found.includes('https://example.com/blogg/kategori/workshop'), true);
+  assert.equal(found.includes('https://example.com/blogg/kategori/field-notes'), false);
+  assert.equal(found.includes('https://example.com/blogg/kategori/empty-bay'), false);
+  assert.equal(found.filter((loc) => loc === 'https://example.com/blogg/kategori/workshop').length, 1);
+  assert.notEqual('https://example.com/blogg/kategori/workshop', 'https://example.com/blogg');
+  assert.equal(xml.includes('<loc>https://example.com/blogg/kategori/workshop</loc><lastmod>2026-05-05T08:00:00Z</lastmod>'), true);
+
+  const quiet = seed({ sitemap: { includePosts: false } });
+  quiet.routes = {};
+  const quietXml = buildSitemapXml({ seed: quiet, store: storeOf({ posts, products: [], categories: [] }) });
+  assert.equal(quietXml.includes('/kategori/'), false);
+  assert.equal(quietXml.includes('/blogg'), false);
+
+  const legacy = { version: 1, pages: [], seo: { version: 1, canonicalOrigin: 'https://example.com' } };
+  const legacyXml = buildSitemapXml({ seed: legacy, store: storeOf({ posts, products: [], categories: [] }) });
+  assert.equal(legacyXml.includes('/kategori/'), false);
+  assert.equal(legacyXml.includes('/blog/category/'), false);
+});
+
 test('a missing pages file falls back, and pages in the seed are used when no file exists', () => {
   const root = mkdtempSync(join(tmpdir(), 'seo-map-file-'));
   const publicPath = join(root, 'public');
