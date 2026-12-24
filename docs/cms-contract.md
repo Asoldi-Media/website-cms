@@ -29,7 +29,7 @@ attributes changes. New names inside version 2 ride ordinary minor releases, so 
 `cmsCapabilities()` also returns `contractVersion`, `packageVersion` and `seedVersion` (2). Endpoint rows added after
 version 1 carry `since`.
 
-`ROUTE_KEYS` is the 2.3 list, then `legalTerms`, `legalPrivacy`, `legalCookies` and `partners` (all recorded for 2.4.0). The `search` route key is still not in the list. From 2.4.0 the public list also has `POST /api/cms/email/waitlist`, `GET /api/cms/collections`, `GET /api/cms/collections/:handle`, `GET /api/cms/discount/:code` (feature `shop.discounts`) and `GET /api/cms/feeds/google-products.xml` (feature `seo.productFeed`). The review slot names in `server/view-models/reviews.js` stay out of the live slot list until 2.5.0.
+`ROUTE_KEYS` is the 2.3 list, then `legalTerms`, `legalPrivacy`, `legalCookies` and `partners` (all recorded for 2.4.0), then `blogCategory` (recorded for 2.5.0 and live early, with the category archive). The `search` route key is still not in the list. From 2.4.0 the public list also has `POST /api/cms/email/waitlist`, `GET /api/cms/collections`, `GET /api/cms/collections/:handle`, `GET /api/cms/discount/:code` (feature `shop.discounts`) and `GET /api/cms/feeds/google-products.xml` (feature `seo.productFeed`). The review slot names in `server/view-models/reviews.js` stay out of the live slot list until 2.5.0.
 
 ## Append-only
 
@@ -56,7 +56,7 @@ version 1 carry `since`.
 - `since` is the release that ships the name. `requester` is the area that asked for it (for example `binding`,
   `storefront`, `platform`, `email`, `seo`, `site-intelligence`); `implementedBy` is the area whose runtime handles it.
   A failing check names both.
-- A row with `"liveEarly": true` belongs to a name that goes live on the next train before its release (the legal page route keys of 2.4): the registry test lets it be live early and still requires it live from its release.
+- A row with `"liveEarly": true` belongs to a name that goes live before its release (the legal page route keys of 2.4, and `blogCategory`, recorded for 2.5.0): the registry test lets it be live early and still requires it live from its release.
 - Rows for a later release are **reserved**: they document what is coming and must not be live yet. The `search`
   route key, for example, is reserved until its search page renderer ships. A reserved row may name a family
   (`reviews.*`); the release that ships it first adds a row for each name in it.
@@ -111,7 +111,7 @@ Never edit or remove an existing row; a correction is a new row plus a note.
 version) normalizes to exactly the bytes earlier releases gave (`test/fixtures/seed-v1`). A version 2 seed also keeps
 `contract`, `brand`, `publish`, `routes` (with `aliases`), `shell`, `theme`, `setup`, `funnel`, the page fields
 `pageType`, `entity`, `kindSource` and `binding`, `catalog.source` and `catalog.confirmedAt`, `seo` (an object of at most
-64 KB), `keptFromLive`, and `blog` when `pageSize` is a whole number from 1 to 100 (`categoryLinks` is kept only when it is `true`). A value that is not valid is dropped, never thrown: theme colours must be hex or `rgb()`,
+64 KB), `keptFromLive`, and `blog`. `pageSize` is kept when it is a whole number from 1 to 100. `categoryLinks` is a boolean: `false` stays false, `true` stays true, and a blog object that omits it becomes `true`. Any other value is dropped. A version 2 seed with no `blog` object does not gain one. A value that is not valid is dropped, never thrown: theme colours must be hex or `rgb()`,
 theme strings are at most 120 characters and cannot leave their CSS declaration, class lists are at most 200
 characters, and routes cannot point into `/api` or `/admin`.
 
@@ -153,3 +153,20 @@ answers with `hub.checkedAt` null.
   `none`; a site without a hub link uses its local or fallback config). Health never calls the hub for it, so it stays
   `''` after a start until the CMS has read its hub config once (any `GET /api/cms/config` or admin request does, and
   so does the scheduler's first heartbeat about 10 seconds after start).
+
+## Keys for other systems
+
+From 2.4.0 a site can issue keys for a cash register or a stock system. The feature is `integrations.apiKeys`.
+While it is not effective, these routes answer the same way as any other feature that is off. The behaviour is
+described in [api-v1.md](api-v1.md).
+
+| Method | Path |
+|---|---|
+| GET | `/api/cms/v1/products` |
+| PATCH | `/api/cms/v1/products/:id/stock` |
+| GET | `/api/cms/v1/orders` |
+| GET | `/api/cms/v1/customers` |
+| GET | `/api/cms/admin/api-keys` |
+| POST | `/api/cms/admin/api-keys` |
+| DELETE | `/api/cms/admin/api-keys/:id` |
+| GET | `/api/cms/admin/api-keys/access-log` |

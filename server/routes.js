@@ -31,6 +31,7 @@ import { CONSENT_COOKIE, CONSENT_MAX_AGE_SEC, readConsent, saveConsent, setVisit
 import { consentRuntimeScript } from './integrations/consent-runtime.js';
 import { configureMetaCapi, listCapiDeliveries, sendMetaTestEvent, syncMetaCapi } from './integrations/meta-capi.js';
 import { configureWebhooks, mountWebhookAdmin, syncWebhooks } from './integrations/webhooks.js';
+import { mountApiV1 } from './api-v1.js';
 import { createIntegrationSettings, integrationView, setIntegrationsProvider } from './integrations/scripts.js';
 import { clearTouch, rememberTouch } from './attribution.js';
 import { analyticsTrackerScript, rangeFromPreset as analyticsRangeFromPreset, summarizeTrafficEvents } from './analytics-tracker.js';
@@ -1052,7 +1053,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         const publicIds = new Set(products.map((product) => product.id));
         const categories = store.getAllCategories();
         const fields = store.getCustomFieldSchema();
-        const card = (product) => ({ ...publicProduct(product, { publicIds, fields }), buyable: checkout && isBuyable(product) });
+        const card = (product) => ({ ...publicProduct(product, { publicIds, fields }), buyable: checkout && isBuyable(product, { allowPlans: shop.plansAllowed() }) });
         const body = {
             catalogType,
             name: config.name,
@@ -1852,7 +1853,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
         const publicIds = new Set(active.map((row) => row.id));
         res.json({
             ...publicProduct(product, { publicIds, fields: store.getCustomFieldSchema() }),
-            buyable: checkout && isBuyable(product),
+            buyable: checkout && isBuyable(product, { allowPlans: shop.plansAllowed() }),
             rating: summary.rating,
             ...(summary.aggregateRating ? { aggregateRating: summary.aggregateRating } : {}),
             reviews: summary.publicReviews,
@@ -2821,6 +2822,15 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     const privacy = createPrivacyRegistry({ dataPath: resolvedDataPath, clock });
     privacyHeartbeat = () => privacy.retentionHeartbeat();
     registerBuiltInStores(privacy, { store, shop, events, emailEngine, analyticsEvents, clock });
+    const apiV1 = mountApiV1(router, {
+        dataPath: resolvedDataPath,
+        clock,
+        store,
+        shop,
+        ownerAuth: allow(),
+        featureOn: () => featureStore.isEffective(hubConfig.peek() || configFallback(), 'integrations.apiKeys') === true,
+        privacy,
+    });
     const supportAudit = (entry) => {
         try {
             sso.audit(entry);
@@ -2945,6 +2955,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
     // Timed work (scheduler.js): heartbeat, backup prune, event delivery and compaction, the block log, the seed's
     // settings, local posts, the post pull, and the change-request outbox.
     scheduler.register({ id: 'heartbeat', everyMs: HEARTBEAT_EVERY_MS }, () => sendHeartbeat(), { atBoot: true });
+    apiV1.registerJobs(scheduler);
     scheduler.register({ id: 'blog.queuePull', everyMs: SIX_HOURS_MS }, () => blogPull.run(), { atBoot: true, when: () => blogPull.serves() });
     scheduler.register({ id: 'changeRequests.outbox', everyMs: 60 * 1000 }, () => changeRequests.flush(), { when: () => changeRequests.pending() });
     scheduler.register({ id: 'backups.prune', everyMs: 24 * 60 * 60 * 1000 }, ({ now }) => {
@@ -2992,7 +3003,7 @@ export default function createCmsRoutes({ hubUrl, siteKey, dataPath, siteSeed: s
                 toldFeatureOff = true;
                 console.log(`[local-blog] ${siteKey} skipped: the feature blog.autoPosts is not on for this site, so no automatic posts are written.`);
             }
-            else if (result?.skipped && !['not-due', 'feature-off', 'queue-pull'].includes(result.skipped))
+            else if (result?.skipped && !['not-due', 'feature-off', 'queue-pull', 'legacy-off'].includes(result.skipped))
                 console.log(`[local-blog] ${siteKey} skipped: ${result.skipped}`);
         });
     }

@@ -30,6 +30,7 @@ export const ROBOTS_BY_KIND = Object.freeze({
   'product-category': 'index,follow',
   'blog-post': 'index,follow',
   'blog-index': 'index,follow',
+  'blog-category': 'index,follow',
   partners: 'index,follow',
   cart: 'noindex,follow',
   checkout: 'noindex,follow',

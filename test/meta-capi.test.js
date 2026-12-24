@@ -381,7 +381,8 @@ test('a failed send does not write the access key into the event log', async (t)
 test('pending rows last 7 days and the send log 30, and an erase removes one person', async (t) => {
     const dir = site();
     t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const now = Date.parse('2026-12-03T12:00:00.000Z');
+    // The stores also read the real clock, so the test follows it instead of a fixed day.
+    const now = Date.now();
     const otherHash = sha(OTHER);
     writeJson(join(dir, 'cms', 'checkouts.json'), [
         { ref: 'chk_old', email: EMAIL_NORM },

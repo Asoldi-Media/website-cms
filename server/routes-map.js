@@ -23,6 +23,7 @@ const PATH_KEYS = Object.freeze([
     'legalPrivacy',
     'legalCookies',
     'partners',
+    'blogCategory',
 ]);
 
 const TABLE = Object.freeze({
@@ -40,6 +41,7 @@ const TABLE = Object.freeze({
     legalPrivacy: Object.freeze({ nb: '/personvern', en: '/privacy', sv: '/integritetspolicy', da: '/privatlivspolitik', de: '/datenschutz' }),
     legalCookies: Object.freeze({ nb: '/informasjonskapsler', en: '/cookies', sv: '/cookies', da: '/cookies', de: '/cookies' }),
     partners: Object.freeze({ nb: '/partnere', en: '/partners', sv: '/partner', da: '/partnere', de: '/partner' }),
+    blogCategory: Object.freeze({ nb: '/blogg/kategori/:slug', en: '/blog/category/:slug', sv: '/blogg/kategori/:slug', da: '/blog/kategori/:slug', de: '/blog/kategorie/:slug' }),
 });
 
 function column(language) {
@@ -75,6 +77,7 @@ const ROUTE_KINDS = Object.freeze({
     legalCookies: Object.freeze(['legal']),
     // Rendered by the CMS, not a template kind. A client page on this path is a collision.
     partners: Object.freeze([]),
+    blogCategory: Object.freeze(['blog-category']),
 });
 
 const FUNNEL_KEYS = Object.freeze(['cart', 'checkout', 'orderConfirmation', 'account', 'booking']);
@@ -82,6 +85,7 @@ const DETAIL_KINDS = Object.freeze([
     Object.freeze(['product', 'product-page']),
     Object.freeze(['blogPost', 'blog-post']),
     Object.freeze(['productCategory', 'product-category']),
+    Object.freeze(['blogCategory', 'blog-category']),
 ]);
 
 /**
@@ -528,11 +532,14 @@ function listOf(store, method) {
     return Array.isArray(rows) ? rows : [];
 }
 
-function pushBuilt(rows, key, params, routes, id, updatedAt) {
+function pushBuilt(rows, key, params, routes, id, updatedAt, extra) {
     const path = buildPath(key, params, routes);
     if (!path)
         return;
-    rows.push({ key, path, id, updatedAt: updatedAt || '' });
+    const row = { key, path, id, updatedAt: updatedAt || '' };
+    if (extra)
+        Object.assign(row, extra);
+    rows.push(row);
 }
 
 /** Product, category and post paths for a sitemap. Version 1 seeds keep `/products` and `/blog`. */
@@ -560,7 +567,57 @@ export function listContentRoutes(seed, store) {
         pushBuilt(rows, 'blogIndex', {}, routes, '', '');
     for (const post of publicPosts)
         pushBuilt(rows, 'blogPost', { slug: post.slug }, routes, post.id || '', post.updatedAt);
+    if (resolved) {
+        for (const row of blogCategoryRows(publicPosts))
+            pushBuilt(rows, 'blogCategory', { slug: row.slug }, routes, row.slug, row.updatedAt, { count: row.count });
+    }
     return rows;
+}
+
+/** One row per category slug on a public post, in first-seen order. `count` is how many public posts name it. */
+function blogCategoryRows(posts) {
+    const order = [];
+    const groups = new Map();
+    for (const post of posts) {
+        if (!Array.isArray(post?.categories))
+            continue;
+        for (const slug of post.categories) {
+            const id = String(slug || '');
+            if (!id)
+                continue;
+            let group = groups.get(id);
+            if (!group) {
+                group = new Set();
+                groups.set(id, group);
+                order.push(id);
+            }
+            group.add(post);
+        }
+    }
+    return order.map((id) => {
+        const group = [...groups.get(id)];
+        return { slug: id, count: group.length, updatedAt: newestStamp(group.map(postStamp)) };
+    });
+}
+
+/** The date a post is known by: publishedAt, or updatedAt when that is missing. */
+function postStamp(post) {
+    if (Number.isFinite(Date.parse(post?.publishedAt)))
+        return post.publishedAt;
+    return Number.isFinite(Date.parse(post?.updatedAt)) ? post.updatedAt : '';
+}
+
+function newestStamp(values) {
+    let best = '';
+    let bestTime = -Infinity;
+    for (const value of values) {
+        const time = Date.parse(value);
+        if (Number.isFinite(time) && time > bestTime) {
+            bestTime = time;
+            best = value;
+        }
+    }
+    return best;
 }
 
 // Page renderers for these keys are added by later releases.

@@ -6,6 +6,7 @@
 import { allocate, grossFromNet, parseMajor, taxFromGross, toMinor } from './money.js';
 import { taxRateFor, zoneForCountry, shippableCountries } from './settings.js';
 import { findVariant, requiresShipping, variantLabel, variantPricing, variantStockQty, isBuyable } from './product.js';
+import { planOffer } from '../view-models/plans.js';
 import { canCombine, codeBlocker, discountClass, inWindow, lineInScope, normalizeCode } from './discounts.js';
 
 function clean(value, max = 200) {
@@ -26,11 +27,22 @@ export function lineKey(item) {
 function buildLine(item, ctx) {
   const product = ctx.getProduct(item.productId);
   if (!product) return { error: 'Produktet finnes ikke lenger.' };
-  if (!isBuyable(product, { allowPreorder: ctx.allowPreorder })) return { error: `${product.name} kan ikke kjøpes nå.` };
+  if (!isBuyable(product, { allowPreorder: ctx.allowPreorder, allowPlans: ctx.allowPlans === true })) return { error: `${product.name} kan ikke kjøpes nå.` };
+  let planSale = null;
+  if (product.plan) {
+    const offer = planOffer(product, { subscriptions: ctx.allowPlans === true, checkout: true });
+    if (offer?.buyable) {
+      const stored = product.kind || '';
+      // A gift card, booking, or shipped or downloaded good keeps its own fulfilment, so it cannot be sold as a plan.
+      if (stored !== 'subscription' && stored !== 'service' && stored !== '') return { error: `${product.name} kan ikke kjøpes nå.` };
+      planSale = offer;
+    }
+  }
   const variant = findVariant(product, item.variantId);
   if (!variant) return { error: `Velg en variant av ${product.name}.` };
   const max = Math.min(ctx.settings.checkout.maxQuantity, product.maxPerOrder || Infinity);
-  const quantity = Math.floor(Number(item.quantity) || 0);
+  let quantity = Math.floor(Number(item.quantity) || 0);
+  if (planSale && quantity >= 1) quantity = 1;
   if (quantity < 1) return { error: `Ugyldig antall for ${product.name}.` };
   if (quantity > max) return { error: `Du kan kjøpe maks ${max} av ${product.name}.` };
 
@@ -87,6 +99,16 @@ function buildLine(item, ctx) {
   const unitMinor = toMinor(unitMajor, ctx.currency);
   const unitGrossMinor = ctx.settings.tax.pricesIncludeTax ? unitMinor : grossFromNet(unitMinor, rate);
   const label = variant.id === 'default' ? '' : variantLabel(variant);
+  let kind = product.kind;
+  let recurring = product.kind === 'subscription' ? { ...product.subscription } : null;
+  if (planSale) {
+    kind = 'subscription';
+    recurring = {
+      interval: planSale.subscription.interval,
+      intervalCount: planSale.subscription.intervalCount,
+      trialDays: planSale.subscription.trialDays,
+    };
+  }
   return {
     line: {
       key: lineKey(item),
@@ -97,7 +119,7 @@ function buildLine(item, ctx) {
       variantLabel: label,
       extras: extras.map((o) => o.name),
       sku: variant.sku || product.sku || '',
-      kind: product.kind,
+      kind,
       taxClass,
       rate,
       quantity,
@@ -110,7 +132,7 @@ function buildLine(item, ctx) {
       weightGrams: Number(variant.weightGrams || product.weightGrams || 0) * quantity,
       booking,
       giftcard,
-      recurring: product.kind === 'subscription' ? { ...product.subscription } : null,
+      recurring,
       digital: product.kind === 'digital' && product.digitalFiles.length > 0,
       ...(product.availability === 'preorder' ? { preorder: true } : {}),
     },
@@ -278,6 +300,7 @@ export function priceCart(input) {
     available: input.available,
     checkBooking: input.checkBooking,
     allowPreorder: input.allowPreorder !== false,
+    allowPlans: input.allowPlans === true,
   };
   const errors = [];
   const lines = [];

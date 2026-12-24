@@ -450,11 +450,12 @@ export function createStorefront(shop, { siteOrigin, emailState = null, seed = n
         item.booking = { start: clean(body.booking?.start ?? body.slot, 40), staffId: clean(body.booking?.staffId ?? body.staffId, 60) };
         if (product.booking.capacity <= 1) item.quantity = 1;
       }
-      if (product.kind === 'subscription') item.quantity = 1;
+      const planLine = product.plan && typeof product.plan === 'object' && !Array.isArray(product.plan) && Object.hasOwn(product.plan, 'ctaMode') && product.plan.ctaMode === 'buy';
+      if (product.kind === 'subscription' || planLine) item.quantity = 1;
       const cart = loadCart(req);
       const key = lineKey(item);
       const existing = cart.items.find((it) => lineKey(it) === key);
-      if (existing) existing.quantity += item.quantity;
+      if (existing) existing.quantity = planLine ? 1 : existing.quantity + item.quantity;
       else cart.items.push(item);
       const priced = shop.priceFor(cart);
       const problem = priced.errors.find((e) => e.scope === 'item' && e.key === key) || priced.errors.find((e) => e.scope === 'cart');
