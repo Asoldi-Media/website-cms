@@ -60,3 +60,7 @@ node scripts/migration-downgrade.mjs --ref v2.3.1 --ref v2.2.2
 ```
 
 The script builds an invented shop, runs every `server/migrations/2.4.0-*.js` migration on a copy, and starts each older server twice (the data from before those migrations, then the migrated copy). Each ref prints `endpoints compared N, differences D`. A difference of 0 means those payloads match. A line that starts with `expected` is one of the pinned keys above reading as off, or `clientRev` moving from 1 to 2. Any other difference, or a ref that compared no endpoints, makes the command fail. `--keep` leaves the temporary copies on disk.
+
+## 2.4.3
+
+Roll back by reverting the CMS-update commit in the site's repository (step 2). This release has no data migration, so the earlier version runs on the data as it is. One thing the code does not undo: the sweep that removes campaign discount codes 30 days after they end deletes those rows from the shop's discounts. Rolling the code back does not bring a removed row back; a backup set made before the sweep does (step 1), and a campaign that is sent again makes new codes in any case.

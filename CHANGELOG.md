@@ -1,6 +1,13 @@
 # Changelog
 
-## 2.4.2 (unreleased)
+## 2.4.3 (2026-12-25)
+
+- Category paths: on a version 2 site, a page the site already has at a category-shaped path (for example `/blogg/kategori/nyheter` or `/blog/category/design`) keeps answering when no public post has that category, instead of becoming a 404. The generated archive replaces that page as soon as a public post has the category. A version 1 site has no category archive and keeps answering 404 on those paths when it has no page there (a page file that exists is still served).
+- A version 2 site with no template file for its blog index shows a category nav under the title when category links are on: one link per blog category that has a public post, to its archive, on every page of the index. A site with a template blog index, and every version 1 site, is unchanged.
+- Discount codes that an email campaign made are removed 30 days after they end. The sweep runs at the end of each email tick, after that tick's mail has gone out, and removes only rows a campaign made (a shop or cart-recovery discount, a row with no end date and a row that has not ended stay). A campaign sent again after its rows are removed gets new codes.
+- A general settings save that sends `languages` that is not a list, or `currency` that is not text, is refused with 400 instead of clearing the saved value. A save that leaves a field out still keeps its stored value.
+
+## 2.4.2 (2026-12-24)
 
 - Existing version 2 sites that have a `blog` block and do not set `categoryLinks` start showing category links on upgrade (post cards, post pages, filter links). `categoryLinks: false` turns them off. An admin save which writes the normalized seed back stores `categoryLinks: true`. An explicit `true` stays true, and a value that is not a boolean is dropped. A version 2 seed with no `blog` object, and every version 1 seed, stay without the field. The seed file is not rewritten on its own; the default is applied when the seed is read.
 - A blog category archive with fewer than two public posts is `noindex,follow`. The sitemap lists a category only when it has at least two public posts and the path is indexable. The canonical URL is the archive itself (page 2 and later add `?page=`), not the blog index. Blog index page 2 and later canonicalise to the index path with `?page=N` (the English default is `/blog?page=N`). The page carries `CollectionPage` JSON-LD whose `mainEntity` is an `ItemList` of the public posts. See [docs/site-routes.md](docs/site-routes.md).
@@ -11,7 +18,6 @@
 - Email campaigns can carry a discount code setting: one single-use code is made for each recipient when that mail renders, and the campaign row stores only the setting, never a code. The row that ties a recipient to a code uses a keyed hash of the campaign and the address, not the address itself.
 - Saved audience segments for campaigns (up to 50): a segment stores filters only, with no address, name or contact id, and narrows the eligible contacts on the campaign's lists. Eligibility and consent stay with the audience selection.
 - `LOCAL_BLOG_LEGACY_JOB=off` (also `0`, `false` or `no`) stops the earlier monthly local blog job on a site that runs the newer blog queue. Unset, empty or any other value keeps the job on.
-- Category paths: on a version 2 site, a page the site already has at a category-shaped path (for example `/blogg/kategori/nyheter` or `/blog/category/design`) keeps answering when no public post has that category, instead of becoming a 404. The generated archive replaces that page as soon as a public post has the category. A version 1 site has no category archive and keeps answering 404 on those paths when it has no page there (a page file that exists is still served).
 - API keys (`integrations.apiKeys`): the owner can issue a key for a cash register or a stock system. The key reads products, stock, orders and customers under `/api/cms/v1`. See [docs/api-v1.md](docs/api-v1.md).
 
 ## 2.4.1 (2026-12-08)
