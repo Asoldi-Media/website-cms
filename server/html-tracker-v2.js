@@ -305,6 +305,12 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
       items = data.posts;
       entity = {};
     }
+    // A category path with no public post in it: a page the site already has at that path keeps answering, with any query
+    // string. It runs before the pager, so a page query on such a path is not a 404 from the archive rules.
+    if (!entity && kind === 'blog-category') {
+      const own = resolvePublicHtml(publicPath, req.path);
+      if (own) return await serveFile(req, res, seed, cms, routes, own);
+    }
     // Paged blog index and category archive: only when the seed names a page size, so a seed without it renders as before.
     let pager = '';
     let pageNumber = 1;
@@ -326,11 +332,6 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
     if (!file && kind === 'product-page') {
       if (!storefront?.v2) return next();
       return storefront.renderPage(req, res, 'product', { params: match.params });
-    }
-    // A category path with no public post in it: a page the site already has at that path keeps answering.
-    if (!entity && kind === 'blog-category') {
-      const own = resolvePublicHtml(publicPath, req.path);
-      if (own) return await serveFile(req, res, seed, cms, routes, own);
     }
     if (!entity) return renderNotFound(req, res, seed, cms);
     if (isSiteEditorRequest(req) && file) {
