@@ -12,6 +12,7 @@
 - Saved audience segments for campaigns (up to 50): a segment stores filters only, with no address, name or contact id, and narrows the eligible contacts on the campaign's lists. Eligibility and consent stay with the audience selection.
 - `LOCAL_BLOG_LEGACY_JOB=off` (also `0`, `false` or `no`) stops the earlier monthly local blog job on a site that runs the newer blog queue. Unset, empty or any other value keeps the job on.
 - Category paths: on a version 2 site, a page the site already has at a category-shaped path (for example `/blogg/kategori/nyheter` or `/blog/category/design`) keeps answering when no public post has that category, instead of becoming a 404. A version 1 site has no category archive and keeps answering 404 on those paths.
+- A version 2 site with no template file for its blog index shows a category nav under the title when category links are on: one link per blog category that has a public post, to its archive, on every page of the index. A site with a template blog index, and every version 1 site, is unchanged.
 - API keys (`integrations.apiKeys`): the owner can issue a key for a cash register or a stock system. The key reads products, stock, orders and customers under `/api/cms/v1`. See [docs/api-v1.md](docs/api-v1.md).
 
 ## 2.4.1 (2026-12-08)

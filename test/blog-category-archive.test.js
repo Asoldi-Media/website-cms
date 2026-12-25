@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { PAGE_KINDS, ROUTE_KEYS } from '../server/capabilities.js';
 import { DEFAULT_ROUTES, buildPath, computeSiteRoutes, matchRoute, resolveRoutes } from '../server/routes-map.js';
 import { normalizeSiteSeed } from '../server/site-seed.js';
+import { blogCategoriesWithPosts, blogIndexFragment } from '../server/content-fragments.js';
 import { withTrackerSite, trackerSeed } from './_tracker-site.js';
 
 const PRIOR_ROUTE_KEYS = Object.freeze([
@@ -414,4 +415,142 @@ test('a bound blog-category template lists the same posts and the category name'
     files: { 'blogg/kategori/example.html': tpl },
     posts,
   });
+});
+
+/** The `[href, text]` pairs of the blog index category nav in document order, or null when the page has no nav. */
+function blogNavLinks(html) {
+  const nav = /<nav aria-label="Blogg"><ul>([\s\S]*?)<\/ul><\/nav>/.exec(html);
+  if (!nav) return null;
+  return [...nav[1].matchAll(/<li><a href="([^"]*)">([^<]*)<\/a><\/li>/g)].map((match) => [match[1], match[2]]);
+}
+
+const sortedHrefs = (links) => links.map(([href]) => href).sort();
+
+test('the blog index lists a category link for each category with a public post, and none for a draft-only or product category', async () => {
+  const rows = [
+    { title: 'Harbor notes', slug: 'harbor-notes', categories: ['workshop'], status: 'published', publishedAt: '2026-03-02T08:00:00.000Z' },
+    { title: 'Cedar bench', slug: 'cedar-bench', categories: ['Field Notes', 'workshop'], status: 'published', publishedAt: '2026-04-04T08:00:00.000Z' },
+    { title: 'Unfinished', slug: 'unfinished', categories: ['drafts-only'], status: 'draft' },
+  ];
+  await withTrackerSite(async ({ get }) => {
+    const res = await get('/blogg');
+    assert.equal(res.status, 200);
+    const links = blogNavLinks(res.text);
+    assert.ok(links, 'the blog index has its category nav');
+    assert.deepEqual(sortedHrefs(links), ['/blogg/kategori/field-notes', '/blogg/kategori/workshop']);
+    assert.deepEqual(links.find(([href]) => href === '/blogg/kategori/field-notes'), ['/blogg/kategori/field-notes', 'Field notes']);
+    assert.equal(res.text.includes('/blogg/kategori/drafts-only'), false);
+    assert.equal(res.text.includes('/blogg/kategori/hats'), false);
+  }, { seed: trackerSeed({ blog: { categoryLinks: true } }), posts: rows, categories: [{ name: 'Hats' }] });
+});
+
+test('the blog index has no category nav when no public post names a category', async () => {
+  const rows = [{ title: 'Plain notes', slug: 'plain-notes', status: 'published', publishedAt: '2026-03-02T08:00:00.000Z' }];
+  await withTrackerSite(async ({ get }) => {
+    const res = await get('/blogg');
+    assert.equal(res.status, 200);
+    assert.match(res.text, /Plain notes/);
+    assert.equal(blogNavLinks(res.text), null);
+  }, { seed: trackerSeed({ blog: { categoryLinks: true } }), posts: rows });
+});
+
+test('the blog index nav sits under the title and above the posts, and every page of a paged index shows it', async () => {
+  const rows = [
+    { title: 'Harbor notes', slug: 'harbor-notes', categories: ['workshop'], status: 'published', publishedAt: '2026-03-02T08:00:00.000Z' },
+    { title: 'Cedar bench', slug: 'cedar-bench', categories: ['workshop'], status: 'published', publishedAt: '2026-01-01T08:00:00.000Z' },
+    { title: 'Kelp harvest', slug: 'kelp-harvest', categories: ['field-notes'], status: 'published', publishedAt: '2026-05-05T08:00:00.000Z' },
+  ];
+  await withTrackerSite(async ({ get }) => {
+    const first = await get('/blogg');
+    const title = first.text.indexOf('<h1>Blogg</h1>');
+    const nav = first.text.indexOf('<nav aria-label="Blogg">');
+    const list = first.text.indexOf('<ul class="cms-posts">');
+    assert.ok(title !== -1 && title < nav && nav < list, 'title, then the nav, then the post list');
+    const expected = ['/blogg/kategori/field-notes', '/blogg/kategori/workshop'];
+    assert.deepEqual(sortedHrefs(blogNavLinks(first.text) || []), expected);
+    for (const n of [2, 3]) {
+      const page = await get(`/blogg?page=${n}`);
+      assert.equal(page.status, 200, `index page ${n}`);
+      assert.deepEqual(sortedHrefs(blogNavLinks(page.text) || []), expected, `index page ${n}`);
+    }
+  }, { seed: trackerSeed({ blog: { pageSize: 1, categoryLinks: true } }), posts: rows });
+});
+
+test('the blog index nav is off when category links are off, and when a page takes the category route', async () => {
+  const rows = [{ title: 'Harbor notes', slug: 'harbor-notes', categories: ['workshop'], status: 'published', publishedAt: '2026-03-02T08:00:00.000Z' }];
+  await withTrackerSite(async ({ get }) => {
+    const res = await get('/blogg');
+    assert.equal(res.status, 200);
+    assert.match(res.text, /Harbor notes/);
+    assert.equal(blogNavLinks(res.text), null);
+    assert.equal(res.text.includes('/blogg/kategori/'), false);
+  }, { seed: trackerSeed({ blog: { categoryLinks: false } }), posts: rows });
+
+  const colliding = trackerSeed({ blog: { categoryLinks: true }, pages: [{ route: '/blogg/kategori/notes', kind: 'services' }] });
+  assert.equal(resolveRoutes(normalizeSiteSeed(colliding)).blogCategory, undefined);
+  await withTrackerSite(async ({ get }) => {
+    const res = await get('/blogg');
+    assert.equal(res.status, 200);
+    assert.match(res.text, /Harbor notes/);
+    assert.equal(blogNavLinks(res.text), null);
+    assert.equal(res.text.includes('/blogg/kategori/'), false);
+  }, { seed: colliding, posts: rows });
+});
+
+test('a site with its own blog index file gets no generated category nav', async () => {
+  const tpl = '<!doctype html><html><head><title>T</title></head><body><main><section data-cms-listing="source=posts"><article data-cms-slot="listing.item"><h2 data-cms-slot="listing.item.name">Demo</h2></article></section></main></body></html>';
+  const rows = [{ title: 'Harbor notes', slug: 'harbor-notes', categories: ['workshop'], status: 'published', publishedAt: '2026-03-02T08:00:00.000Z' }];
+  await withTrackerSite(async ({ get }) => {
+    const res = await get('/blogg');
+    assert.equal(res.status, 200);
+    assert.match(res.text, /Harbor notes/);
+    assert.equal(res.text.includes('Demo'), false);
+    assert.equal(blogNavLinks(res.text), null);
+    assert.equal(res.text.includes('/blogg/kategori/'), false);
+  }, {
+    seed: trackerSeed({ blog: { categoryLinks: true }, pages: [{ route: '/blogg', kind: 'blog-index', title: 'Blog', binding: { mode: 'template' } }] }),
+    files: { 'blogg.html': tpl },
+    posts: rows,
+  });
+});
+
+test('the blog index category nav escapes each name and slug, and an entry without an id or a name gets no link', () => {
+  const html = blogIndexFragment({
+    posts: [],
+    categories: [{ id: 'a"<b', name: 'A <i>"x"</i>' }, { id: '', name: 'Empty id' }, { id: 'no-name', name: '' }],
+    ctx: { blogCategoryLinks: true },
+    routes: DEFAULT_ROUTES.nb,
+  });
+  assert.match(html, /<nav aria-label="Blogg"><ul><li><a href="\/blogg\/kategori\/a%22%3Cb">A &lt;i&gt;&quot;x&quot;&lt;\/i&gt;<\/a><\/li><\/ul><\/nav>/);
+  assert.equal(html.includes('<i>'), false);
+  assert.equal(html.includes('Empty id'), false);
+  assert.equal(html.includes('no-name'), false);
+});
+
+test('the blog index fragment writes no category nav for an empty list, for category links off, for a route that does not resolve, or without categories', () => {
+  const categories = [{ id: 'workshop', name: 'Workshop' }];
+  const on = { blogCategoryLinks: true };
+  assert.equal(blogIndexFragment({ posts: [], categories: [], ctx: on, routes: DEFAULT_ROUTES.nb }).includes('<nav'), false);
+  assert.equal(blogIndexFragment({ posts: [], ctx: on, routes: DEFAULT_ROUTES.nb }).includes('<nav'), false);
+  assert.equal(blogIndexFragment({ posts: [], categories, ctx: { blogCategoryLinks: false }, routes: DEFAULT_ROUTES.nb }).includes('<nav'), false);
+  assert.equal(blogIndexFragment({ posts: [], categories, ctx: on, routes: { ...DEFAULT_ROUTES.nb, blogCategory: undefined } }).includes('<nav'), false);
+  const linked = blogIndexFragment({ posts: [], categories, ctx: on, routes: DEFAULT_ROUTES.nb });
+  assert.match(linked, /<nav aria-label="Blogg"><ul><li><a href="\/blogg\/kategori\/workshop">Workshop<\/a><\/li><\/ul><\/nav>/);
+});
+
+test('blogCategoriesWithPosts lists each stored slug once, in first-seen order, and skips what is not a slug', () => {
+  const list = blogCategoriesWithPosts([
+    { categories: ['workshop', '', 'field-notes'] },
+    { categories: 'pond' },
+    null,
+    { categories: ['workshop', 7, null, 'pond'] },
+    { title: 'No categories' },
+  ]);
+  assert.deepEqual(list, [
+    { id: 'workshop', name: 'Workshop' },
+    { id: 'field-notes', name: 'Field notes' },
+    { id: 'pond', name: 'Pond' },
+  ]);
+  assert.deepEqual(blogCategoriesWithPosts([]), []);
+  assert.deepEqual(blogCategoriesWithPosts(), []);
 });

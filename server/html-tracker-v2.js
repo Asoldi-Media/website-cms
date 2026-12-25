@@ -9,7 +9,7 @@ import { readFileSync, statSync } from 'fs';
 import { extname, join, relative, sep } from 'path';
 import { isPostPublic, slugify } from './blog.js';
 import { findPublicProduct, isPublicProduct } from './catalog.js';
-import { pagerHtml, blogCategoryFragment, blogIndexFragment, categoryFragment, notFoundFragment, postCategoryLabel, postFragment, productIndexFragment, unavailableFragment } from './content-fragments.js';
+import { pagerHtml, blogCategoriesWithPosts, blogCategoryFragment, blogIndexFragment, categoryFragment, notFoundFragment, postCategoryLabel, postFragment, productIndexFragment, unavailableFragment } from './content-fragments.js';
 import { isPublicAnalyticsEnabled } from './analytics-flag.js';
 import { storefrontLanguage, storefrontStrings } from './i18n/index.js';
 import { defaultRobotsForKind, renderInShell } from './page-shell.js';
@@ -361,7 +361,7 @@ export function createV2Tracker({ publicPath, getCms = () => null, resolvePublic
       body = postFragment({ post, ctx, routes, strings: copy });
       title = post.title;
     } else if (kind === 'blog-index') {
-      body = blogIndexFragment({ posts: items, ctx, routes, strings: copy, pager });
+      body = blogIndexFragment({ posts: items, categories: blogCategoriesWithPosts(data.posts), ctx, routes, strings: copy, pager });
       title = copy.content.postsTitle;
     } else if (kind === 'blog-category') {
       body = blogCategoryFragment({ category, posts: items, ctx, routes, strings: copy, pager });

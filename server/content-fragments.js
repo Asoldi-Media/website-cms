@@ -91,11 +91,48 @@ function postListItem(post, ctx, routes) {
   return `<li class="cms-post"><h2><a href="${esc(href)}">${esc(post.title)}</a></h2>${when ? `<p class="cms-post__date">${esc(when)}</p>` : ''}${excerpt ? `<p>${esc(excerpt)}</p>` : ''}${postCategoryLinks(post, ctx, routes)}</li>`;
 }
 
-/** The post listing with title, date and excerpt. `pager` is the nav html of a paged listing. */
-export function blogIndexFragment({ posts = [], ctx, routes, strings, pager = '' } = {}) {
+/**
+ * The blog categories that the given posts name: one `{ id, name }` per stored slug, in first-seen order. The same rule
+ * as the archive route, which answers a slug while some public post carries it in `categories`, so pass the public posts.
+ */
+export function blogCategoriesWithPosts(posts = []) {
+  const seen = new Set();
+  const out = [];
+  for (const post of posts || []) {
+    if (!Array.isArray(post?.categories)) continue;
+    for (const slug of post.categories) {
+      if (typeof slug !== 'string' || slug === '' || seen.has(slug)) continue;
+      seen.add(slug);
+      out.push({ id: slug, name: postCategoryLabel(slug) });
+    }
+  }
+  return out;
+}
+
+/**
+ * The category nav of the blog index: one link per category to its archive, labelled like the product nav. Empty unless
+ * category links are on (`blog.categoryLinks`), and a category whose archive route does not resolve gets no link.
+ */
+function blogCategoryNav(categories, ctx, routes, label) {
+  if (ctx?.blogCategoryLinks !== true) return '';
+  const links = [];
+  for (const category of categories || []) {
+    if (!category?.id || !category.name) continue;
+    const href = blogCategoryHref(category.id, routes);
+    if (!href) continue;
+    links.push(`<li><a href="${esc(href)}">${esc(category.name)}</a></li>`);
+  }
+  return links.length ? `<nav aria-label="${esc(label)}"><ul>${links.join('')}</ul></nav>` : '';
+}
+
+/**
+ * The post listing with title, date and excerpt. `categories` (see blogCategoriesWithPosts) gives the category nav under
+ * the title. `pager` is the nav html of a paged listing.
+ */
+export function blogIndexFragment({ posts = [], categories = [], ctx, routes, strings, pager = '' } = {}) {
   const s = table(strings);
   const items = posts.map((post) => postListItem(post, ctx, routes));
-  return `<h1>${esc(s.content.postsTitle)}</h1>${items.length ? `<ul class="cms-posts">${items.join('')}</ul>${pager}` : `<p>${esc(s.content.noPosts)}</p>`}`;
+  return `<h1>${esc(s.content.postsTitle)}</h1>${blogCategoryNav(categories, ctx, routes, s.content.postsTitle)}${items.length ? `<ul class="cms-posts">${items.join('')}</ul>${pager}` : `<p>${esc(s.content.noPosts)}</p>`}`;
 }
 
 /** One category's posts. The heading names the category. `pager` is the same nav as the blog index. */
