@@ -45,6 +45,10 @@ export function validateGeneral(input) {
         if (sent !== undefined && sent !== null && typeof sent !== 'string')
             errors[field] = 'text';
     }
+    if (input?.languages != null && !Array.isArray(input.languages))
+        errors.languages = 'text';
+    if (input?.currency != null && typeof input.currency !== 'string')
+        errors.currency = 'text';
     if (values.contactEmail && !EMAIL.test(values.contactEmail))
         errors.contactEmail = 'email';
     if (clean(input?.adminAccent, 7) && !values.adminAccent)

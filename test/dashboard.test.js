@@ -91,6 +91,8 @@ test('DB-6 general settings: validation, accent contrast and the normalizer', ()
   assert.equal(validateGeneral({ contactEmail: 'ikke-en-epost' }).errors.contactEmail, 'email');
   assert.equal(validateGeneral({ adminAccent: '#ffff00' }).errors.adminAccent, 'accentContrast');
   assert.equal(validateGeneral({ adminAccent: 'rod' }).errors.adminAccent, 'color');
+  assert.equal(validateGeneral({ languages: 'nb' }).errors.languages, 'text');
+  assert.equal(validateGeneral({ currency: 840 }).errors.currency, 'text');
   const ok = validateGeneral({ siteName: ' Test ', adminAccent: '#B00020', languages: ['nb', 'nb', 'x'] });
   assert.equal(ok.ok, true);
   assert.deepEqual(ok.values.languages, ['nb']);
@@ -160,5 +162,85 @@ test('DB-10 HTTP: the orders file is read once for one dashboard request', async
     const b = await api(base, admin, 'GET', '/admin/dashboard');
     assert.equal(a.data.kpis.webOrders30d, 1);
     assert.equal(b.data.kpis.webOrders30d, 2, 'a later request sees new orders: nothing is kept between requests');
+  });
+});
+
+test('DB-11 HTTP: two saves of different fields on one rev, the second is refused and the first one stays', async () => {
+  await withShop(async ({ base, admin }) => {
+    const first = await api(base, admin, 'GET', '/admin/settings/general');
+    const phone = await api(base, admin, 'PUT', '/admin/settings/general', { rev: first.data.rev, values: { phone: '+4711111111' } });
+    assert.equal(phone.status, 200);
+    const name = await api(base, admin, 'PUT', '/admin/settings/general', { rev: first.data.rev, values: { siteName: 'Annet' } });
+    assert.equal(name.status, 409);
+    assert.deepEqual(Object.keys(name.data).sort(), ['message', 'rev', 'values']);
+    assert.equal(name.data.values.phone, '+4711111111', 'the 409 carries the saved phone');
+    assert.equal(name.data.values.siteName, first.data.values.siteName, 'the 409 carries the stored name, not the refused one');
+    assert.equal(name.data.rev, phone.data.rev);
+    const stored = await api(base, admin, 'GET', '/admin/settings/general');
+    assert.equal(stored.data.values.siteName, first.data.values.siteName, 'the refused name is not stored');
+    assert.equal(stored.data.values.phone, '+4711111111');
+  });
+});
+
+test('DB-12 HTTP: a save without a rev changes only the fields it sends', async () => {
+  await withShop(async ({ base, admin }) => {
+    const first = await api(base, admin, 'GET', '/admin/settings/general');
+    const saved = await api(base, admin, 'PUT', '/admin/settings/general', { rev: first.data.rev, values: { phone: '+4722222222', contactEmail: 'post@example.invalid' } });
+    assert.equal(saved.status, 200);
+    const noRev = await api(base, admin, 'PUT', '/admin/settings/general', { values: { siteName: 'Annet' } });
+    assert.equal(noRev.status, 200);
+    assert.equal(noRev.data.values.siteName, 'Annet');
+    assert.equal(noRev.data.values.phone, '+4722222222', 'an unsent field keeps its stored value');
+    assert.equal(noRev.data.values.contactEmail, 'post@example.invalid');
+    const stored = await api(base, admin, 'GET', '/admin/settings/general');
+    assert.equal(stored.data.values.siteName, 'Annet');
+    assert.equal(stored.data.values.phone, '+4722222222');
+  });
+});
+
+test('DB-13 HTTP: a field sent as null or an empty string is cleared and the other fields stay', async () => {
+  await withShop(async ({ base, admin }) => {
+    const first = await api(base, admin, 'GET', '/admin/settings/general');
+    const full = await api(base, admin, 'PUT', '/admin/settings/general', { rev: first.data.rev, values: { siteName: 'Eksempel', contactEmail: 'post@example.invalid', phone: '+4700000000' } });
+    assert.equal(full.status, 200);
+    const cleared = await api(base, admin, 'PUT', '/admin/settings/general', { rev: full.data.rev, values: { phone: null, contactEmail: '' } });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.data.values.phone, '');
+    assert.equal(cleared.data.values.contactEmail, '');
+    assert.equal(cleared.data.values.siteName, 'Eksempel');
+    assert.notEqual(cleared.data.rev, full.data.rev);
+    const stored = await api(base, admin, 'GET', '/admin/settings/general');
+    assert.equal(stored.data.values.phone, '');
+    assert.equal(stored.data.values.siteName, 'Eksempel');
+  });
+});
+
+test('DB-14 HTTP: a save that fails validation stores nothing and leaves its rev current', async () => {
+  await withShop(async ({ base, admin }) => {
+    const first = await api(base, admin, 'GET', '/admin/settings/general');
+    const saved = await api(base, admin, 'PUT', '/admin/settings/general', { rev: first.data.rev, values: { siteName: 'Eksempel', adminAccent: '#b00020' } });
+    assert.equal(saved.status, 200);
+    const refused = await api(base, admin, 'PUT', '/admin/settings/general', { rev: saved.data.rev, values: { adminAccent: '#ffff00', siteName: 'Annet' } });
+    assert.equal(refused.status, 400);
+    assert.deepEqual(refused.data.errors, { adminAccent: 'accentContrast' });
+    const stored = await api(base, admin, 'GET', '/admin/settings/general');
+    assert.equal(stored.data.values.siteName, 'Eksempel', 'a refused save stores nothing, not even the fields that pass');
+    assert.equal(stored.data.values.adminAccent, '#b00020');
+    assert.equal(stored.data.rev, saved.data.rev);
+    const after = await api(base, admin, 'PUT', '/admin/settings/general', { rev: saved.data.rev, values: { siteName: 'Annet' } });
+    assert.equal(after.status, 200, 'the rev of the refused save is still the current one');
+  });
+});
+
+test('DB-15 HTTP: a wrong-typed languages or currency is refused and the stored ones stay', async () => {
+  await withShop(async ({ base, admin }) => {
+    const first = await api(base, admin, 'GET', '/admin/settings/general');
+    const saved = await api(base, admin, 'PUT', '/admin/settings/general', { rev: first.data.rev, values: { languages: ['nb', 'en'] } });
+    assert.equal(saved.status, 200);
+    const bad = await api(base, admin, 'PUT', '/admin/settings/general', { rev: saved.data.rev, values: { languages: 'nb', currency: 840 } });
+    assert.equal(bad.status, 400);
+    assert.deepEqual(bad.data.errors, { languages: 'text', currency: 'text' });
+    const stored = await api(base, admin, 'GET', '/admin/settings/general');
+    assert.deepEqual(stored.data.values.languages, ['nb', 'en']);
   });
 });
