@@ -7,9 +7,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { generateSystemTemplate } from '../server/email/brand-templates.js';
-import { codeFieldsUsed, codeFieldsWithoutValue, codeSpec, discountIndex, draftFromPost, ensureRecipientCode, estimateDelivery, freshCode, HTML_CAP, mergeValuesForCode, sampleCodeValues, SAMPLE_CODE } from '../server/email/campaign-codes.js';
+import { codeFieldsUsed, codeFieldsWithoutValue, codeSpec, discountIndex, draftFromPost, ensureRecipientCode, estimateDelivery, freshCode, HTML_CAP, mergeValuesForCode, sampleCodeValues, sweepExpiredCampaignCodes, SAMPLE_CODE } from '../server/email/campaign-codes.js';
 import { createEmailCampaigns, emailCampaignsPath } from '../server/email/campaigns.js';
-import { emailIntentsPath, readIntents } from '../server/email/jobs.js';
+import { appendIntentRows, campaignIntentRow, createStepExecutor, emailIntentsPath, readIntents } from '../server/email/jobs.js';
 import { renderEmail } from '../server/email/render.js';
 import { createShopDb } from '../server/shop/db.js';
 import { codeBlocker, normalizeDiscount } from '../server/shop/discounts.js';
@@ -68,11 +68,12 @@ function lead(email) {
   return { id: `lead_${email.split('@')[0].replace(/[^a-z0-9]/gi, 'x')}`, listId: 'list-news', email, name: 'Kari Kunde', marketingAccept: false, createdAt: AT, updatedAt: AT };
 }
 
-/** An in-memory shop: discount rows and the settings the code helpers read. */
+/** An in-memory shop: discount rows and the settings the code helpers read. `writes` counts the saves of the discount rows. */
 function fakeShop({ currency = 'nok', seed = [] } = {}) {
   const rows = [...seed];
-  return {
+  const shop = {
     rows,
+    writes: 0,
     origin: () => ORIGIN,
     db: {
       list: () => rows.map((row) => normalizeDiscount(row)),
@@ -85,9 +86,24 @@ function fakeShop({ currency = 'nok', seed = [] } = {}) {
           rows[at] = row;
         return row;
       },
+      save: (_name, next) => {
+        shop.writes += 1;
+        rows.splice(0, rows.length, ...next);
+      },
       getSettings: () => ({ currency }),
     },
   };
+  return shop;
+}
+
+/** A discount row as the shop keeps it. An empty endsAt is a row with no end date. */
+function discountRow(id, code, endsAt, extra = {}) {
+  return normalizeDiscount({ id, method: 'code', code, title: 'Kampanjekode', type: 'percent', value: 10, usageLimit: 1, usageLimitPerEmail: 1, startsAt: AT, endsAt, ...extra });
+}
+
+/** An ISO time from epoch milliseconds. */
+function iso(ms) {
+  return new Date(ms).toISOString();
 }
 
 function fakeEngine({ suppressed = () => false } = {}) {
@@ -148,12 +164,57 @@ async function queued(dir, { customers, leads, shop, campaign = CODE_CAMPAIGN })
   return { ...made, id: created.body.campaign.id };
 }
 
+/**
+ * A campaign with codes, its recipients queued and the campaign sending, as send() leaves them. send() renders the
+ * mail for its check (that needs the HTML parser dependency), so this writes the same rows and status without the
+ * check. The tick tests stub the render of the recipients (runTick).
+ */
+async function sendingWithoutCheck(dir, emails, shop) {
+  const made = makeCampaigns(dir, { shop });
+  const created = await made.campaigns.create(CODE_CAMPAIGN);
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const id = created.body.campaign.id;
+  appendIntentRows(dir, emails.map((email) => campaignIntentRow({ id: `c_${id}_${email.split('@')[0]}`, email, campaignId: id, dueAt: NOW, now: NOW })));
+  const file = emailCampaignsPath(dir);
+  const data = JSON.parse(readFileSync(file, 'utf8'));
+  Object.assign(data.items.find((item) => item.id === id), { status: 'sending', startedAt: iso(NOW), audienceCount: emails.length });
+  writeFileSync(file, JSON.stringify(data));
+  return { ...made, id };
+}
+
 /** Render the one queued step of a recipient, as the step runner does. */
 async function renderOne(engine, dir, email, now = NOW) {
   const intent = readIntents(dir).items.find((row) => row.kind === 'campaign' && row.email === email);
   assert.ok(intent, `a queued row for ${email}`);
   const ctx = { now, mode: 'local', update: (mutate) => mutate(intent) };
   return engine.renderers.get('campaign').render(intent, intent.steps[0], ctx);
+}
+
+/**
+ * One tick of the step executor, as the engine runs it: the due steps, then the campaign sweep. The hub send answers 200.
+ * The render of a recipient is replaced by a stub that records the discount write count at each render (the real render
+ * needs the HTML parser dependency, which this check does not load); the sweep, the finish and the executor are the real ones.
+ * Returns { result, writesAtRender }.
+ */
+async function runTick(engine, dir, shop, now = NOW) {
+  const writesAtRender = [];
+  const campaign = engine.renderers.get('campaign');
+  engine.renderers.set('campaign', {
+    ...campaign,
+    render: async (intent) => {
+      writesAtRender.push(shop.writes);
+      return { payload: { to: { email: intent.email }, subject: 'Din kode', html: '<p>Kode</p>', text: 'Kode', consent: {}, sender: {}, campaignId: intent.campaignId } };
+    },
+  });
+  const executor = createStepExecutor({
+    dataPath: dir,
+    lease: { fenced: (_held, fn) => fn(), unfenced: (fn) => fn() },
+    renderers: engine.renderers,
+    featureCheck: async () => ({ effective: true }),
+    send: async () => ({ status: 200, body: { ok: true, messageId: 'msg-test' } }),
+  });
+  const result = await executor.run({}, { now, mode: 'local' });
+  return { result, writesAtRender };
 }
 
 /** A test id for a row: a hash of the campaign and the address, like the engine's keyed one. */
@@ -746,4 +807,132 @@ test('300 recipients on the real shop db: one row each, read once, idempotent on
   function rowIdOf(campaignId, email) {
     return `dc_${createHmac('sha256', 'key-campaign-code').update(`${campaignId}\n${email}`).digest('hex').slice(0, 24)}`;
   }
+});
+
+test('the sweep removes a campaign code row that ended more than 30 days ago and keeps every row that does not qualify', () => {
+  const ids = {
+    old: rowIdFor('cmp_old', 'kari@example.invalid'),
+    oldUsed: rowIdFor('cmp_old', 'ola@example.invalid'),
+    recentUsed: rowIdFor('cmp_recent', 'kari@example.invalid'),
+    exactlyGrace: rowIdFor('cmp_edge', 'kari@example.invalid'),
+    undated: rowIdFor('cmp_undated', 'kari@example.invalid'),
+    valid: rowIdFor('cmp_valid', 'kari@example.invalid'),
+    shopMade: 'sh_0123456789abcdef01234567',
+    cartRecoveryShaped: 'dc_0123456789abcdef',
+  };
+  const shop = fakeShop({
+    seed: [
+      discountRow(ids.old, 'CAAAAAAAA', iso(NOW - 31 * DAY)),
+      discountRow(ids.oldUsed, 'CBBBBBBBB', iso(NOW - 45 * DAY), { usedCount: 1, usedBy: { 'ola@example.invalid': 1 } }),
+      discountRow(ids.recentUsed, 'CCCCCCCCC', iso(NOW - 10 * DAY), { usedCount: 1 }),
+      discountRow(ids.exactlyGrace, 'CDDDDDDDD', iso(NOW - 30 * DAY)),
+      discountRow(ids.undated, 'CEEEEEEEE', ''),
+      discountRow(ids.valid, 'CFFFFFFFF', iso(NOW + 5 * DAY)),
+      // The same code shape with another id prefix, and the cart-recovery id shape (the prefix and 16 characters): neither is a campaign row.
+      discountRow(ids.shopMade, 'CGGGGGGGG', iso(NOW - 60 * DAY)),
+      discountRow(ids.cartRecoveryShaped, 'CHHHHHHHH', iso(NOW - 60 * DAY)),
+    ],
+  });
+  assert.deepEqual(sweepExpiredCampaignCodes({ shop, now: NOW }), { removed: 2 });
+  assert.equal(shop.writes, 1, 'the file is written once');
+  assert.deepEqual(
+    shop.rows.map((row) => row.id).sort(),
+    [ids.recentUsed, ids.exactlyGrace, ids.undated, ids.valid, ids.shopMade, ids.cartRecoveryShaped].sort(),
+  );
+});
+
+test('a sweep with no row old enough removes nothing and writes nothing, and an invalid now or grace removes nothing', () => {
+  const young = rowIdFor('cmp_young', 'kari@example.invalid');
+  const shop = fakeShop({ seed: [discountRow(young, 'CAAAAAAAA', iso(NOW - 3 * DAY))] });
+  assert.deepEqual(sweepExpiredCampaignCodes({ shop, now: NOW }), { removed: 0 });
+  assert.deepEqual(sweepExpiredCampaignCodes({ shop, now: NOW, index: discountIndex(shop.db) }), { removed: 0 });
+  assert.equal(shop.writes, 0, 'no row goes, so the file is not written');
+
+  const old = fakeShop({ seed: [discountRow(rowIdFor('cmp_old', 'kari@example.invalid'), 'CBBBBBBBB', iso(NOW - 400 * DAY))] });
+  for (const now of [undefined, NaN, Infinity, '2026-08-15', new Date(NOW)])
+    assert.deepEqual(sweepExpiredCampaignCodes({ shop: old, now }), { removed: 0 }, `now ${String(now)}`);
+  assert.deepEqual(sweepExpiredCampaignCodes({ shop: old, now: NOW, graceDays: -1 }), { removed: 0 });
+  assert.equal(old.rows.length, 1, 'the old row is still there');
+  assert.equal(old.writes, 0);
+});
+
+test('on the real shop db the sweep removes the rows a campaign made past the grace and writes the file once', async () => {
+  await withDir(async (dir) => {
+    const db = createShopDb(dir);
+    let saves = 0;
+    const shop = { db: { ...db, save: (name, rows) => { saves += 1; return db.save(name, rows); } } };
+    const spec = codeSpec(CODES).spec;
+    // Rows made by the code helper itself: one made 50 days ago (ended 36 days ago), one made today (valid).
+    const oldMade = ensureRecipientCode({ shop, campaignId: 'cmp_a', email: 'kari@example.invalid', spec, now: NOW - 50 * DAY, rowId: rowIdFor, freshCode: counted(['CAAAAAAAA']).next });
+    const newMade = ensureRecipientCode({ shop, campaignId: 'cmp_b', email: 'kari@example.invalid', spec, now: NOW, rowId: rowIdFor, freshCode: counted(['CBBBBBBBB']).next });
+    assert.deepEqual([oldMade.ok, newMade.ok], [true, true]);
+    assert.deepEqual(sweepExpiredCampaignCodes({ shop, now: NOW }), { removed: 1 });
+    assert.equal(saves, 1);
+    assert.deepEqual(db.list('discounts').map((row) => row.code), ['CBBBBBBBB']);
+    assert.deepEqual(sweepExpiredCampaignCodes({ shop, now: NOW }), { removed: 0 });
+    assert.equal(saves, 1, 'nothing left to remove, so no second write');
+  });
+});
+
+test('after a sweep the tick index holds neither a removed row nor its code, so a recipient gets a new row', () => {
+  const spec = codeSpec(CODES).spec;
+  const id = rowIdFor('cmp_x', 'kari@example.invalid');
+  const shop = fakeShop({ seed: [discountRow(id, 'CAAAAAAAA', iso(NOW - 40 * DAY))] });
+  const index = discountIndex(shop.db);
+  assert.deepEqual(sweepExpiredCampaignCodes({ shop, now: NOW, index }), { removed: 1 });
+  assert.equal(index.byId.has(id), false, 'the row is gone from the index');
+  assert.equal(index.codes.has('CAAAAAAAA'), false, 'its code is gone from the index');
+  const made = ensureRecipientCode({ shop, campaignId: 'cmp_x', email: 'kari@example.invalid', spec, now: NOW, rowId: rowIdFor, freshCode: counted(['CBBBBBBBB']).next, index });
+  assert.equal(made.ok, true);
+  assert.equal(made.discount.code, 'CBBBBBBBB', 'a new code, not the removed row');
+  assert.equal(shop.rows.length, 1);
+});
+
+test('a tick sends its recipients, then removes the old campaign code rows once, and a later tick with none old writes nothing', async () => {
+  await withDir(async (dir) => {
+    const goneId = rowIdFor('cmp_gone', 'gone@example.invalid');
+    const keptId = rowIdFor('cmp_live', 'live@example.invalid');
+    const shop = fakeShop({ seed: [discountRow(goneId, 'CGHNQRTVW', iso(NOW - 90 * DAY)), discountRow(keptId, 'CKKKKKKKK', iso(NOW + 14 * DAY))] });
+    const { engine } = await sendingWithoutCheck(dir, ['kari@example.invalid', 'ola@example.invalid', 'per@example.invalid'], shop);
+    const first = await runTick(engine, dir, shop);
+    assert.equal(first.result.sent, 3, 'every recipient of the tick went out');
+    assert.equal(first.result.failed, 0);
+    assert.deepEqual(first.writesAtRender, [0, 0, 0], 'the sweep wrote nothing while the recipients were sent');
+    assert.equal(shop.writes, 1, 'the sweep wrote the discount rows once, after the recipients');
+    assert.deepEqual(shop.rows.map((row) => row.id), [keptId], 'the old row is gone and the valid one is kept');
+    const second = await runTick(engine, dir, shop, NOW + 5 * 60_000);
+    assert.equal(second.result.sent, 0);
+    assert.equal(shop.writes, 1, 'nothing was old enough, so no second write');
+  });
+});
+
+test('a sweep that fails at the end of a tick does not stop the tick sending its recipients, and logs one line with no address or code', async () => {
+  await withDir(async (dir) => {
+    const goneCode = 'CHNQRTWXY';
+    const shop = fakeShop({ seed: [discountRow(rowIdFor('cmp_gone', 'gone@example.invalid'), goneCode, iso(NOW - 90 * DAY))] });
+    shop.db.save = () => {
+      throw Object.assign(new Error('the discount rows cannot be written'), { code: 'EROFS' });
+    };
+    const { campaigns, engine, id } = await sendingWithoutCheck(dir, ['kari@example.invalid', 'ola@example.invalid', 'per@example.invalid'], shop);
+    const warned = [];
+    const warn = console.warn;
+    console.warn = (...parts) => {
+      warned.push(parts.join(' '));
+    };
+    let result;
+    try {
+      ({ result } = await runTick(engine, dir, shop));
+    }
+    finally {
+      console.warn = warn;
+    }
+    assert.equal(result.sent, 3, 'every recipient of the tick went out');
+    assert.equal(result.failed, 0);
+    assert.equal((await campaigns.get(id)).body.campaign.status, 'sent', 'the campaign still closes after the failed sweep');
+    const lines = warned.filter((line) => line.includes('campaign code sweep'));
+    assert.deepEqual(lines, ['[cms] The campaign code sweep failed (EROFS).']);
+    const text = lines.join('\n');
+    for (const secret of ['@', goneCode, 'cannot be written', 'kari', 'ola'])
+      assert.equal(text.includes(secret), false, `the log line has no ${secret}`);
+  });
 });

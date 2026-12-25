@@ -337,11 +337,13 @@ see the sample code too. Each code is single use, usable once per
 address, valid for `validDays` from the send, and combines with no other discount. The row id is a keyed hash of the
 campaign and the lower-case address, so a retry of the same step finds the same row. A campaign sent again after it
 expired gets a new window for each code nobody has used yet (the code stays the same); a used code keeps its window.
-A code that is already taken is tried again, up to five times. The discount rows of a campaign are not pruned when they expire; they stay in the shop's discounts until removed there. Every code row has the same title, `Kampanjekode`, so the campaign's name shows nowhere in the cart or the admin.
-The discount rows are read once for each tick of sends (or after 5 seconds, whichever comes first), not once for each recipient, and each new code is one write.
+A code that is already taken is tried again, up to five times. The discount rows of a campaign are removed 30 days after they end (see below). Every code row has the same title, `Kampanjekode`, so the campaign's name shows nowhere in the cart or the admin.
+The discount rows are read once for each tick of sends (or after 5 seconds, whichever comes first), not once for each recipient, and each new code is one write. The end-of-tick sweep adds one more read when the tick held no index, and one when it finds a row to remove.
 A step whose code cannot be made is paused (`render_failed`) with the reason on the
 step, and the mail is not sent without its code. That includes a campaign that uses a code field but has lost its
 valid `codes` setting since the send was accepted: the step is paused with `codes_missing` and no empty code goes out.
+
+Campaign codes stay in the shop's discounts for 30 days after they end and are then removed. The sweep runs at the end of each email tick, after that tick's mail has gone out. It removes only rows a campaign made: a shop or cart-recovery row, a row with no end date and a row that has not yet ended stay, and a used code waits out the same 30 days. A campaign sent again after its rows are removed gets new codes. The discounts file is written once, and only when a row is removed. A failed sweep is logged without an address or a code, and sending is not affected.
 
 Two merge fields: `{{discountCode}}` is the code and `{{discountEnds}}` is its last day, as dd.mm.yyyy in Oslo time.
 A `{{#if discountCode}}` or `{{#if discountEnds}}` condition counts as a use of the field, with or without the field itself in the block.
