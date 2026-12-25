@@ -338,6 +338,7 @@
     "productsTitle": "Products",
     "categoryTitle": "Category: {name}",
     "postsTitle": "Blog",
+    "categoriesLabel": "Categories",
     "partnersTitle": "Partners",
     "noProducts": "No products yet.",
     "noPosts": "No posts yet.",

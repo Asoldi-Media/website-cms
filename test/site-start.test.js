@@ -213,8 +213,9 @@ test('siteSettings reads PORT, the public folder, the seed path, the site key an
   }
 });
 
-test('startSite at package 2.4.3 runs the 2.4.0 migrations on a site that already has data', async () => {
-  assert.equal(cmsPackageVersion(), '2.4.3');
+test('startSite at the current package version runs the 2.4.0 migrations on a site that already has data', async () => {
+  const packageVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+  assert.equal(cmsPackageVersion(), packageVersion);
   const root = mkdtempSync(join(tmpdir(), 'cms-boot-240-'));
   const earlier = mkdtempSync(join(tmpdir(), 'cms-boot-231-'));
   const data = join(root, 'data');
@@ -237,7 +238,7 @@ test('startSite at package 2.4.3 runs the 2.4.0 migrations on a site that alread
       });
       const { port } = server.address();
       const res = await fetch(`http://127.0.0.1:${port}/api/cms/health`);
-      assert.equal((await res.json()).packageVersion, '2.4.3');
+      assert.equal((await res.json()).packageVersion, packageVersion);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

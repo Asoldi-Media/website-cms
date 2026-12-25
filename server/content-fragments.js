@@ -132,7 +132,7 @@ function blogCategoryNav(categories, ctx, routes, label) {
 export function blogIndexFragment({ posts = [], categories = [], ctx, routes, strings, pager = '' } = {}) {
   const s = table(strings);
   const items = posts.map((post) => postListItem(post, ctx, routes));
-  return `<h1>${esc(s.content.postsTitle)}</h1>${blogCategoryNav(categories, ctx, routes, s.content.postsTitle)}${items.length ? `<ul class="cms-posts">${items.join('')}</ul>${pager}` : `<p>${esc(s.content.noPosts)}</p>`}`;
+  return `<h1>${esc(s.content.postsTitle)}</h1>${blogCategoryNav(categories, ctx, routes, s.content.categoriesLabel)}${items.length ? `<ul class="cms-posts">${items.join('')}</ul>${pager}` : `<p>${esc(s.content.noPosts)}</p>`}`;
 }
 
 /** One category's posts. The heading names the category. `pager` is the same nav as the blog index. */

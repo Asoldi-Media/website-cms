@@ -419,7 +419,7 @@ test('a bound blog-category template lists the same posts and the category name'
 
 /** The `[href, text]` pairs of the blog index category nav in document order, or null when the page has no nav. */
 function blogNavLinks(html) {
-  const nav = /<nav aria-label="Blogg"><ul>([\s\S]*?)<\/ul><\/nav>/.exec(html);
+  const nav = /<nav aria-label="Kategorier"><ul>([\s\S]*?)<\/ul><\/nav>/.exec(html);
   if (!nav) return null;
   return [...nav[1].matchAll(/<li><a href="([^"]*)">([^<]*)<\/a><\/li>/g)].map((match) => [match[1], match[2]]);
 }
@@ -463,7 +463,7 @@ test('the blog index nav sits under the title and above the posts, and every pag
   await withTrackerSite(async ({ get }) => {
     const first = await get('/blogg');
     const title = first.text.indexOf('<h1>Blogg</h1>');
-    const nav = first.text.indexOf('<nav aria-label="Blogg">');
+    const nav = first.text.indexOf('<nav aria-label="Kategorier">');
     const list = first.text.indexOf('<ul class="cms-posts">');
     assert.ok(title !== -1 && title < nav && nav < list, 'title, then the nav, then the post list');
     const expected = ['/blogg/kategori/field-notes', '/blogg/kategori/workshop'];
@@ -521,7 +521,7 @@ test('the blog index category nav escapes each name and slug, and an entry witho
     ctx: { blogCategoryLinks: true },
     routes: DEFAULT_ROUTES.nb,
   });
-  assert.match(html, /<nav aria-label="Blogg"><ul><li><a href="\/blogg\/kategori\/a%22%3Cb">A &lt;i&gt;&quot;x&quot;&lt;\/i&gt;<\/a><\/li><\/ul><\/nav>/);
+  assert.match(html, /<nav aria-label="Kategorier"><ul><li><a href="\/blogg\/kategori\/a%22%3Cb">A &lt;i&gt;&quot;x&quot;&lt;\/i&gt;<\/a><\/li><\/ul><\/nav>/);
   assert.equal(html.includes('<i>'), false);
   assert.equal(html.includes('Empty id'), false);
   assert.equal(html.includes('no-name'), false);
@@ -535,7 +535,7 @@ test('the blog index fragment writes no category nav for an empty list, for cate
   assert.equal(blogIndexFragment({ posts: [], categories, ctx: { blogCategoryLinks: false }, routes: DEFAULT_ROUTES.nb }).includes('<nav'), false);
   assert.equal(blogIndexFragment({ posts: [], categories, ctx: on, routes: { ...DEFAULT_ROUTES.nb, blogCategory: undefined } }).includes('<nav'), false);
   const linked = blogIndexFragment({ posts: [], categories, ctx: on, routes: DEFAULT_ROUTES.nb });
-  assert.match(linked, /<nav aria-label="Blogg"><ul><li><a href="\/blogg\/kategori\/workshop">Workshop<\/a><\/li><\/ul><\/nav>/);
+  assert.match(linked, /<nav aria-label="Kategorier"><ul><li><a href="\/blogg\/kategori\/workshop">Workshop<\/a><\/li><\/ul><\/nav>/);
 });
 
 test('blogCategoriesWithPosts lists each stored slug once, in first-seen order, and skips what is not a slug', () => {

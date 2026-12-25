@@ -154,6 +154,27 @@ test('DB-9 HTTP: the general page keeps fields a save does not send and refuses 
   });
 });
 
+test('DB-9b HTTP: a fresh site saves the values it reads back, and a cleared currency or an empty language list is accepted', async () => {
+  await withShop(async ({ base, admin }) => {
+    const first = await api(base, admin, 'GET', '/admin/settings/general');
+    assert.equal(first.status, 200);
+    const same = await api(base, admin, 'PUT', '/admin/settings/general', { rev: first.data.rev, values: first.data.values });
+    assert.equal(same.status, 200, 'the values read are accepted unchanged');
+    let rev = same.data.rev;
+    for (const [label, values] of [
+      ['currency null', { currency: null }],
+      ['currency empty text', { currency: '' }],
+      ['languages empty list', { languages: [] }],
+    ]) {
+      const res = await api(base, admin, 'PUT', '/admin/settings/general', { rev, values });
+      assert.equal(res.status, 200, label);
+      rev = res.data.rev;
+    }
+    const wrong = await api(base, admin, 'PUT', '/admin/settings/general', { rev, values: { currency: 5 } });
+    assert.equal(wrong.status, 400, 'negative control: a currency that is not text is still refused');
+  });
+});
+
 test('DB-10 HTTP: the orders file is read once for one dashboard request', async () => {
   await withShop(async ({ base, admin, root }) => {
     seedOrders(root, [webOrder(1, { purchasedAt: new Date(Date.now() - 3_600_000).toISOString() })]);

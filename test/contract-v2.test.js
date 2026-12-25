@@ -320,7 +320,7 @@ test('the frozen v2.4.0 registry has not drifted except an unreleased since movi
 });
 
 test('negative control: renaming a 2.3.0 row fails the registry probe once, and only an unreleased since may move', () => {
-  assert.equal(cmsPackageVersion(), '2.4.3');
+  assert.equal(cmsPackageVersion(), JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
   const renamed = fixtureCopy((rows) => {
     const row = rows.find((item) => item.since === '2.3.0');
     row.name = 'renamed-row';
