@@ -4,6 +4,7 @@
  *  - codeSpec: the code settings a campaign may carry (a percent, or a fixed amount in minor units).
  *  - ensureRecipientCode: one single-use code for one recipient, made when that mail is rendered and
  *    found again on a retry.
+ *  - sweepExpiredCampaignCodes: removes the campaign code rows that ended long enough ago.
  *  - mergeValuesForCode: the {{discountCode}} and {{discountEnds}} values of a mail.
  *  - draftFromPost: a draft campaign from a published post.
  *  - estimateDelivery: the best-case time a send takes, from the tick rate.
@@ -33,6 +34,10 @@ const CODE_ATTEMPTS = 5;
 const CODE_PREFIX = 'C';
 /** The alphabet the cart-recovery codes use: no I, O, 0 or 1. */
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+/** The prefix of a campaign's code row id. campaigns.js makes the id: this prefix, then 24 lower-case hex characters. */
+export const CODE_ROW_PREFIX = 'dc_';
+const CODE_ROW_ID = new RegExp(`^${CODE_ROW_PREFIX}[0-9a-f]{24}$`);
+const CODE_SHAPE = new RegExp(`^${CODE_PREFIX}[${CODE_ALPHABET}]{8}$`);
 const SUBJECT_MAX = 150;
 const PREHEADER_MAX = 200;
 const NAME_MAX = 120;
@@ -188,6 +193,60 @@ export function ensureRecipientCode({ shop, campaignId, email, spec, now, curren
         return { ok: true, discount };
     }
     return { ok: false, error: 'code_taken' };
+}
+
+/**
+ * True when a discount row is one this feature made: the row id that the campaign's id hash makes (the prefix, then 24
+ * hex characters), a code of the cart-recovery shape (C, then eight characters of the alphabet) and the code method.
+ * Admin and cart-recovery rows share the prefix and the code shape, but their ids are shorter, so they do not match.
+ */
+function isCampaignCodeRow(row) {
+    return isPlainObject(row) && row.method === 'code' && CODE_ROW_ID.test(String(row.id ?? '')) && CODE_SHAPE.test(String(row.code ?? ''));
+}
+
+/**
+ * Removes the campaign code rows that ended more than `graceDays` days before `now`. Only a row isCampaignCodeRow
+ * names, with an end date that is that far back, goes: a shop or cart-recovery row, a row with no end date, a row
+ * still valid and a row that ended more recently stay, and a used code waits out the same grace as an unused one.
+ * `index` is the tick's discountIndex for this db when it
+ * has one. The candidates are read from it; when there are any, the file is read again before the write, so a use
+ * recorded since the index was read is kept. Removed rows leave the index. The file is written once, and only when a
+ * row goes. Removal is by id. Returns { removed }, a count. A `now` that is not a finite number, or a graceDays that is
+ * not a finite number of zero or more, removes nothing. A db error is thrown to the caller.
+ */
+export function sweepExpiredCampaignCodes({ shop, now, graceDays = 30, index = null } = {}) {
+    const db = shop?.db;
+    if (typeof db?.list !== 'function' || typeof db?.save !== 'function')
+        return { removed: 0 };
+    if (!Number.isFinite(now) || !Number.isFinite(graceDays) || graceDays < 0)
+        return { removed: 0 };
+    const cutoff = now - graceDays * DAY_MS;
+    const ended = (row) => {
+        if (!isCampaignCodeRow(row))
+            return false;
+        const at = Date.parse(row.endsAt);
+        return Number.isFinite(at) && at < cutoff;
+    };
+    const live = index && index.db === db ? index : null;
+    const known = live ? [...live.byId.values()] : db.list('discounts');
+    if (!known.some(ended))
+        return { removed: 0 };
+    const rows = live ? db.list('discounts') : known;
+    const gone = new Set(rows.filter(ended).map((row) => row.id));
+    if (!gone.size)
+        return { removed: 0 };
+    const kept = rows.filter((row) => !gone.has(row.id));
+    db.save('discounts', kept);
+    if (live) {
+        for (const id of gone)
+            live.byId.delete(id);
+        live.codes.clear();
+        for (const row of live.byId.values()) {
+            if (row.code)
+                live.codes.add(row.code);
+        }
+    }
+    return { removed: rows.length - kept.length };
 }
 
 /** dd.mm.yyyy of an instant in Oslo time (the date style of the other e-mail codes), or '' for no time. */

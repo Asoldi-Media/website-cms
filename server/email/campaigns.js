@@ -55,7 +55,7 @@ import { addressMatcher } from '../privacy/match.js';
 import { checkClaims } from '../regulated.js';
 import { zonedTimeToUtc } from '../scheduler.js';
 import { newId } from '../shop/db.js';
-import { codeFieldsUsed, codeFieldsWithoutValue, codeSpec, draftFromPost, discountIndex, ensureRecipientCode, estimateDelivery, freshCode, HTML_CAP, mergeValuesForCode, sampleCodeValues, SAMPLE_CODE } from './campaign-codes.js';
+import { CODE_ROW_PREFIX, codeFieldsUsed, codeFieldsWithoutValue, codeSpec, draftFromPost, discountIndex, ensureRecipientCode, estimateDelivery, freshCode, HTML_CAP, mergeValuesForCode, sampleCodeValues, sweepExpiredCampaignCodes, SAMPLE_CODE } from './campaign-codes.js';
 import { eligibility } from './email-state.js';
 import { applySegment } from './segments.js';
 import { emailDataDir } from './hub.js';
@@ -251,7 +251,7 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
 
     /** The id of one recipient's code row: a keyed hash of the campaign and the address, so a retry finds the same row. */
     function codeRowId(campaignId, email) {
-        return `dc_${createHmac('sha256', engine.secrets.deriveKey('campaign-code')).update(`${campaignId}\n${email}`).digest('hex').slice(0, 24)}`;
+        return `${CODE_ROW_PREFIX}${createHmac('sha256', engine.secrets.deriveKey('campaign-code')).update(`${campaignId}\n${email}`).digest('hex').slice(0, 24)}`;
     }
 
     /** The stored code setting when it is valid, else null. Only the setting, never a code. */
@@ -1155,9 +1155,27 @@ export function createEmailCampaigns({ dataPath, clock = () => Date.now(), engin
         finish(info?.at || new Date(clock()).toISOString());
     }
 
+    /**
+     * Removes the campaign code rows that ended more than 30 days ago (campaign-codes.js), with the tick's index when it
+     * holds one. It runs at the end of a tick, after the tick's recipients, and it cannot fail the tick: a failure is
+     * logged with its error code only, never the message, since a message can quote a row.
+     */
+    function sweepCodes(now, index) {
+        try {
+            sweepExpiredCampaignCodes({ shop, now, index });
+        }
+        catch (error) {
+            const reason = /^[A-Z0-9_]{1,40}$/.test(String(error?.code ?? '')) ? error.code : 'error';
+            console.warn(`[cms] The campaign code sweep failed (${reason}).`);
+        }
+    }
+
     function sweep(info) {
-        // The end of a tick: the next one reads the discount rows again.
+        // The end of a tick: the next one reads the discount rows again. The tick's own index, when it is for this db,
+        // goes to the code sweep, which drops the rows it removes from it.
+        const held = rowsRead && rowsRead.index.db === shop?.db ? rowsRead.index : null;
         rowsRead = null;
+        sweepCodes(Math.min(Number.isFinite(info?.now) ? info.now : clock(), clock()), held);
         finish(info?.at || new Date(clock()).toISOString());
     }
 
