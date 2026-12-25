@@ -7,6 +7,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { firstRunToggles, migrateFeatureToggles, readFeatureState, siteHadData } from '../server/feature-store.js';
+import { isTempName } from '../server/atomic-write.js';
+import { isSignInFileName } from '../server/secret.js';
 import { backupDataDir } from '../server/backup.js';
 import { MIGRATIONS, cmsStateDir, migrationsLedgerPath, readMigrationsLedger, restoreRequestPath, runBootMigrations, runMigrations } from '../server/migrations.js';
 import { migration as darkDefaults } from '../server/migrations/2.4.0-dark-defaults.js';
@@ -118,6 +120,25 @@ test('a temp file or a dot file in cms/private does not count', () => {
     put(root, 'cms/private/capi-log.json.tmp-4242-1', '{}');
     put(root, 'cms/private/.keep', '');
     assert.equal(siteHadData(root, { version: '2.4.0' }), false);
+  });
+});
+
+test('in cms/private a sign-in file, the visitor salt, a dot file or a temp file does not count, and another file does', () => {
+  const signIn = ['secrets.json', 'initial-admin.json', 'secrets.json.bak'];
+  for (const name of signIn) assert.equal(isSignInFileName(name), true, `${name} is a sign-in name`);
+  const temp = 'capi-log.json.tmp-4242-1';
+  assert.equal(isTempName(temp), true, 'the temp name is a temp name');
+  // The visitor salt is PRIVATE_BOOKKEEPING_FILES in feature-store.js. That list is not exported, so its name is read from there.
+  const skipped = [...signIn, 'analytics-day-salt.json', '.keep', temp];
+  for (const name of skipped) {
+    withRoot((root) => {
+      put(root, `cms/private/${name}`, '{}');
+      assert.equal(siteHadData(root, { version: '2.4.0' }), false, `${name} does not count`);
+    });
+  }
+  withRoot((root) => {
+    put(root, 'cms/private/change-requests-outbox.json', '[]');
+    assert.equal(siteHadData(root, { version: '2.4.0' }), true, 'another file counts');
   });
 });
 
@@ -234,6 +255,26 @@ test('cms/email JSON stores and files in cms/uploads count as data, and the firs
   });
 });
 
+test('the visit, email and upload folders count only their real files: a dot file, a temp file or an email file that is not JSON does not', () => {
+  const folders = [
+    { folder: 'analytics-events', skipped: ['.keep', '2026-05-30.jsonl.tmp-4242-1'], real: '2026-05-30.jsonl' },
+    { folder: 'email', skipped: ['.keep', 'notes.txt', 'settings.json.tmp-4242-1'], real: 'settings.json' },
+    { folder: 'uploads', skipped: ['.keep', 'photo.jpg.tmp-4242-1'], real: 'photo.jpg' },
+  ];
+  for (const { folder, skipped, real } of folders) {
+    for (const name of skipped) {
+      withRoot((root) => {
+        put(root, `cms/${folder}/${name}`, '');
+        assert.equal(siteHadData(root, { version: '2.4.0' }), false, `cms/${folder}/${name} does not count`);
+      });
+    }
+    withRoot((root) => {
+      put(root, `cms/${folder}/${real}`, '{}\n');
+      assert.equal(siteHadData(root, { version: '2.4.0' }), true, `cms/${folder}/${real} counts`);
+    });
+  }
+});
+
 test('a new site whose first boot failed a migration, then started on a fix release, is still new', () => {
   withRoot((root) => {
     let broken = true;
@@ -260,7 +301,7 @@ test('a new site whose first boot failed a migration, then started on a fix rele
 
 test('the dark-defaults migration run again on a later version (after a restore) leaves an empty new site alone', () => {
   withRoot((root) => {
-    putLedger(root, [{ at: '2026-05-01T10:00:00.000Z', version: '2.4.1', backup: null, ran: [], failed: null }]);
+    putLedger(root, [{ at: '2026-05-01T10:00:00.000Z', version: '2.4.0', backup: null, ran: [], failed: null }]);
     const result = runMigrations({ dataPath: root, version: '2.4.2', migrations: [darkDefaults], now: NOW, log: quiet });
     assert.deepEqual(result.ran, [darkDefaults.id]);
     assert.equal(existsSync(featuresFile(root)), false);
@@ -269,7 +310,7 @@ test('the dark-defaults migration run again on a later version (after a restore)
 
 test('the first-run toggles ask about the 2.3.0 train by default: a run by a later version does not make a site existing', () => {
   withRoot((root) => {
-    putLedger(root, [{ at: '2026-05-01T10:00:00.000Z', version: '2.4.1', ran: [], failed: null }]);
+    putLedger(root, [{ at: '2026-05-01T10:00:00.000Z', version: '2.4.0', ran: [], failed: null }]);
     assert.equal(firstRunToggles(root).existingSite, false);
     assert.equal(migrateFeatureToggles(root).created, true);
     assert.equal(readFeatureState(root).migration.existingSite, false);
@@ -341,6 +382,32 @@ test('the first ledger write records whether the site had data: an empty site fa
     assert.equal(siteHadData(root, { version: '2.4.0' }), true);
     const stored = JSON.parse(readFileSync(featuresFile(root), 'utf8')).enabled;
     for (const key of PINNED) assert.equal(stored[key], false, key);
+  });
+});
+
+test('the first-ledger guard: firstBoot is written when a boot creates the ledger, and only then', () => {
+  // The raw file, not readMigrationsLedger: a malformed firstBoot must show up here.
+  const rawFirstBoot = (root) => JSON.parse(readFileSync(migrationsLedgerPath(root), 'utf8')).firstBoot;
+  withRoot((root) => {
+    put(root, 'cms/orders.json', '[]');
+    const result = runMigrations({ dataPath: root, version: '2.4.0', migrations: [], now: NOW, log: quiet });
+    assert.equal(result.status, 'none');
+    assert.deepEqual(rawFirstBoot(root), { version: '2.4.0', hadData: true }, 'no ledger, a site with data');
+  });
+  withRoot((root) => {
+    runMigrations({ dataPath: root, version: '2.4.0', migrations: [], now: NOW, log: quiet });
+    assert.deepEqual(rawFirstBoot(root), { version: '2.4.0', hadData: false }, 'no ledger, an empty site');
+  });
+  withRoot((root) => {
+    putLedger(root, [{ at: '2026-05-01T10:00:00.000Z', version: '2.4.0', backup: null, ran: [], failed: null }]);
+    runMigrations({ dataPath: root, version: '2.4.1', migrations: [], now: NOW, log: quiet });
+    assert.equal(rawFirstBoot(root), undefined, 'a ledger from 2.4.0 without firstBoot gets none, even for an empty site');
+  });
+  withRoot((root) => {
+    runMigrations({ dataPath: root, version: '2.4.0', migrations: [], now: NOW, log: quiet });
+    put(root, 'cms/orders.json', '[]');
+    runMigrations({ dataPath: root, version: '2.4.1', migrations: [], now: NOW + 1000, log: quiet });
+    assert.deepEqual(rawFirstBoot(root), { version: '2.4.0', hadData: false }, 'a later boot keeps the first record');
   });
 });
 
