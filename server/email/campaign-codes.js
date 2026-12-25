@@ -197,8 +197,9 @@ export function ensureRecipientCode({ shop, campaignId, email, spec, now, curren
 
 /**
  * True when a discount row is one this feature made: the row id that the campaign's id hash makes (the prefix, then 24
- * hex characters), a code of the cart-recovery shape (C, then eight characters of the alphabet) and the code method.
- * Admin and cart-recovery rows share the prefix and the code shape, but their ids are shorter, so they do not match.
+ * hex characters), a code of the campaign shape (C, then eight characters of the alphabet) and the code method.
+ * Admin and cart-recovery rows share only the prefix: a cart-recovery code starts with R, an automation code with W and an
+ * admin code can be anything, and their ids are shorter, so none of them matches.
  */
 function isCampaignCodeRow(row) {
     return isPlainObject(row) && row.method === 'code' && CODE_ROW_ID.test(String(row.id ?? '')) && CODE_SHAPE.test(String(row.code ?? ''));

@@ -936,3 +936,64 @@ test('a sweep that fails at the end of a tick does not stop the tick sending its
       assert.equal(text.includes(secret), false, `the log line has no ${secret}`);
   });
 });
+
+test('a row that was extended or lost its end date in the file after the tick index was read is kept', () => {
+  const id = rowIdFor('cmp_a', 'kari@example.invalid');
+  for (const later of [iso(NOW + 10 * DAY), '']) {
+    const shop = fakeShop({ seed: [discountRow(id, 'CAAAAAAAA', iso(NOW - 40 * DAY))] });
+    const index = discountIndex(shop.db);
+    // Another writer changes the row after the index was read: the sweep must read the file again before it writes.
+    shop.rows[0] = discountRow(id, 'CAAAAAAAA', later);
+    assert.deepEqual(sweepExpiredCampaignCodes({ shop, now: NOW, index }), { removed: 0 }, `end date ${later || 'cleared'}`);
+    assert.equal(shop.rows.length, 1);
+    assert.equal(shop.writes, 0);
+  }
+});
+
+test('the sweep removes only a row with the exact id shape: 24 lower-case hex characters after the prefix', () => {
+  const base = rowIdFor('cmp_c', 'kari@example.invalid');
+  const shop = fakeShop({
+    seed: [
+      discountRow(`${base}a`, 'CAAAAAAAA', iso(NOW - 60 * DAY)),
+      discountRow(`dc_${base.slice(3).toUpperCase().replace(/[0-9]/g, 'A')}`, 'CBBBBBBBB', iso(NOW - 60 * DAY)),
+      discountRow(`dc_${'z'.repeat(24)}`, 'CCCCCCCCC', iso(NOW - 60 * DAY)),
+    ],
+  });
+  assert.deepEqual(sweepExpiredCampaignCodes({ shop, now: NOW }), { removed: 0 });
+  assert.equal(shop.rows.length, 3);
+});
+
+test('the sweep removes only a code of the campaign shape: a C prefix, eight characters of the alphabet, nothing else', () => {
+  const shop = fakeShop({
+    seed: [
+      // A cart-recovery code (R prefix), a code one character too long, and a code with a character outside the alphabet.
+      discountRow(rowIdFor('cmp_d', 'kari@example.invalid'), 'RAAAAAAAA', iso(NOW - 60 * DAY)),
+      discountRow(rowIdFor('cmp_e', 'kari@example.invalid'), 'CAAAAAAAAA', iso(NOW - 60 * DAY)),
+      discountRow(rowIdFor('cmp_f', 'kari@example.invalid'), 'CAAAAAAA1', iso(NOW - 60 * DAY)),
+    ],
+  });
+  assert.deepEqual(sweepExpiredCampaignCodes({ shop, now: NOW }), { removed: 0 });
+  assert.equal(shop.rows.length, 3);
+});
+
+test('a sweep with a grace that is not a finite number of days removes nothing', () => {
+  const shop = fakeShop({ seed: [discountRow(rowIdFor('cmp_g', 'kari@example.invalid'), 'CAAAAAAAA', iso(NOW - 400 * DAY))] });
+  for (const graceDays of [NaN, Infinity, -Infinity, '30', null])
+    assert.deepEqual(sweepExpiredCampaignCodes({ shop, now: NOW, graceDays }), { removed: 0 }, `grace ${String(graceDays)}`);
+  assert.equal(shop.rows.length, 1);
+  assert.equal(shop.writes, 0);
+});
+
+test('the end-of-tick sweep is capped at the clock: a tick time ahead of it, or one that is not a number, removes nothing', async () => {
+  await withDir(async (dir) => {
+    const shop = fakeShop({ seed: [discountRow(rowIdFor('cmp_h', 'kari@example.invalid'), 'CAAAAAAAA', iso(NOW - 10 * DAY))] });
+    const { engine } = makeCampaigns(dir, { shop });
+    const sweep = engine.renderers.get('campaign').sweep;
+    assert.equal(typeof sweep, 'function');
+    sweep({ now: NOW + 60 * DAY, at: iso(NOW + 60 * DAY) });
+    assert.equal(shop.rows.length, 1, 'a later time in the tick does not make a row that ended 10 days ago 30 days old');
+    sweep({ now: Number.NaN });
+    assert.equal(shop.rows.length, 1);
+    assert.equal(shop.writes, 0);
+  });
+});

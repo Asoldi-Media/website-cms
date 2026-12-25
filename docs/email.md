@@ -338,7 +338,7 @@ address, valid for `validDays` from the send, and combines with no other discoun
 campaign and the lower-case address, so a retry of the same step finds the same row. A campaign sent again after it
 expired gets a new window for each code nobody has used yet (the code stays the same); a used code keeps its window.
 A code that is already taken is tried again, up to five times. The discount rows of a campaign are removed 30 days after they end (see below). Every code row has the same title, `Kampanjekode`, so the campaign's name shows nowhere in the cart or the admin.
-The discount rows are read once for each tick of sends (or after 5 seconds, whichever comes first), not once for each recipient, and each new code is one write. The end-of-tick sweep adds one more read when the tick held no index, and one when it finds a row to remove.
+The discount rows are read once for each tick of sends (or after 5 seconds, whichever comes first), not once for each recipient, and each new code is one write. The end-of-tick sweep reads the rows once when the tick held no index, and that one read also serves a removal. When the tick held an index, it reads the file again only when a row looks due to go, before the write: the extra read happens only when an index was held.
 A step whose code cannot be made is paused (`render_failed`) with the reason on the
 step, and the mail is not sent without its code. That includes a campaign that uses a code field but has lost its
 valid `codes` setting since the send was accepted: the step is paused with `codes_missing` and no empty code goes out.
