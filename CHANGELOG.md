@@ -11,7 +11,7 @@
 - Email campaigns can carry a discount code setting: one single-use code is made for each recipient when that mail renders, and the campaign row stores only the setting, never a code. The row that ties a recipient to a code uses a keyed hash of the campaign and the address, not the address itself.
 - Saved audience segments for campaigns (up to 50): a segment stores filters only, with no address, name or contact id, and narrows the eligible contacts on the campaign's lists. Eligibility and consent stay with the audience selection.
 - `LOCAL_BLOG_LEGACY_JOB=off` (also `0`, `false` or `no`) stops the earlier monthly local blog job on a site that runs the newer blog queue. Unset, empty or any other value keeps the job on.
-- Category paths: on a version 2 site, a page the site already has at a category-shaped path (for example `/blogg/kategori/nyheter` or `/blog/category/design`) keeps answering when no public post has that category, instead of becoming a 404. A version 1 site has no category archive and keeps answering 404 on those paths.
+- Category paths: on a version 2 site, a page the site already has at a category-shaped path (for example `/blogg/kategori/nyheter` or `/blog/category/design`) keeps answering when no public post has that category, instead of becoming a 404. The generated archive replaces that page as soon as a public post has the category. A version 1 site has no category archive and keeps answering 404 on those paths when it has no page there (a page file that exists is still served).
 - API keys (`integrations.apiKeys`): the owner can issue a key for a cash register or a stock system. The key reads products, stock, orders and customers under `/api/cms/v1`. See [docs/api-v1.md](docs/api-v1.md).
 
 ## 2.4.1 (2026-12-08)
